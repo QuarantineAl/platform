@@ -10,17 +10,16 @@
 
 name: Deploy platform
 
-# Until this existed, a merge to main reached the hosts only by accident:
-# QuarantineAl/.github's deploy-app.yml opens with `git pull --ff-only` in
-# /opt/quarantine/repo, so a platform change shipped whenever some *other*
-# repo happened to deploy — and `quarantine start` never ran at all, so
-# nothing was reconciled. Anything nobody pulled by hand simply sat in main.
+# This is the only thing that updates /opt/quarantine/repo on a host. App
+# deploys (QuarantineAl/.github's deploy-app.yml) use that checkout as it
+# is, so a platform change reaches prod only when someone deploys the
+# platform there.
 #
 # Unlike an app deploy this builds and pushes nothing. Platform ships shell
 # and compose fragments, and the thing being deployed already lives at
 # /opt/quarantine/repo on the runner's own host (the runner container
 # bind-mounts /opt/quarantine at an identical path and runs as uid 0). The
-# `git pull` IS the deploy; `quarantine start` is what makes it take effect.
+# `git merge` of origin/main IS the deploy; `quarantine start` is what makes it take effect.
 
 on:
   push:

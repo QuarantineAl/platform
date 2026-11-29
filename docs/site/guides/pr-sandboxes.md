@@ -95,7 +95,7 @@ sequenceDiagram
   participant Z as Zitadel
   GH->>R: opened / synchronize / reopened
   R->>GHCR: build + push <app>-<image>:pr-<n> for each image
-  R->>VM: git pull --ff-only, read needs_oidc from catalog.yaml and catalog.org.yaml
+  R->>VM: read needs_oidc from catalog.yaml and catalog.org.yaml
   R->>VM: docker compose -p pr-<n>-<app> --env-file environments/<env>/.env<br/>-f apps/first-party/<app>/compose.yaml --profile <app> up -d  (SUBDOMAIN=pr-<n>-<app>)
   opt needs_oidc
     R->>Z: quarantine app add-redirect <app> https://pr-<n>-<app>.<domain>/oauth2/callback
