@@ -12,13 +12,13 @@
 # file, per its own usage below.
 #
 # Usage:
-#   provisioners/zitadel.sh <repo_root> <env> <plaintext_secrets_file> <name>
+#   provisioners/zitadel.sh <org_root> <env> <plaintext_secrets_file> <name>
 #       Default ("ensure") mode: create-or-heal a Zitadel Application for
 #       catalog app <name> (e.g. "uptime-kuma"), matching this platform's
 #       one-Application-per-catalog-app model. Every catalog app still uses
 #       exactly this — nothing below changes for them.
 #
-#   provisioners/zitadel.sh ensure-features <repo_root> <env> <plaintext_secrets_file>
+#   provisioners/zitadel.sh ensure-features <org_root> <env> <plaintext_secrets_file>
 #       Instance-wide (not per-app): ensures the loginV2.required instance
 #       feature is off, via the live SetInstanceFeatures API. Needed
 #       because ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_REQUIRED (infra/
@@ -28,8 +28,8 @@
 #       on every `quarantine start` (self-healing if ever flipped back via
 #       Console) rather than once, matching every other provisioner here.
 #
-#   provisioners/zitadel.sh signup-status <repo_root> <env> <plaintext_secrets_file>
-#   provisioners/zitadel.sh signup-set    <repo_root> <env> <plaintext_secrets_file> on|off
+#   provisioners/zitadel.sh signup-status <org_root> <env> <plaintext_secrets_file>
+#   provisioners/zitadel.sh signup-set    <org_root> <env> <plaintext_secrets_file> on|off
 #       Self sign-up (the Register button on the login page). It is one
 #       switch for the whole instance: `allowRegister` on the instance's
 #       default login policy. signup-status prints it, and whether our org
@@ -39,8 +39,8 @@
 #       re-reads and dies if anything else changed. Called by
 #       `quarantine signup`; see docs/site/guides/users/self-sign-up.md.
 #
-#   provisioners/zitadel.sh add-redirect <repo_root> <env> <plaintext_secrets_file> <canonical_name> <redirect_uri>
-#   provisioners/zitadel.sh remove-redirect <repo_root> <env> <plaintext_secrets_file> <canonical_name> <redirect_uri>
+#   provisioners/zitadel.sh add-redirect <org_root> <env> <plaintext_secrets_file> <canonical_name> <redirect_uri>
+#   provisioners/zitadel.sh remove-redirect <org_root> <env> <plaintext_secrets_file> <canonical_name> <redirect_uri>
 #       Shared-Application mode: add or remove one redirect URI (and its
 #       derived postLogoutRedirectUri) on <canonical_name>'s ALREADY-EXISTING
 #       Application, instead of creating a new per-invocation Application.
@@ -63,29 +63,29 @@
 #       therefore does a read-modify-write, serialized with flock, keyed on
 #       the Application's id so two PR open/close events racing on the same
 #       Application can't lose an update to each other. The lock file lives
-#       under <repo_root>/.quarantine-locks/ — this ONLY serializes calls
-#       that share that path, which requires <repo_root> to be the same
+#       under <org_root>/.quarantine-locks/ — this ONLY serializes calls
+#       that share that path, which requires <org_root> to be the same
 #       host-persistent, bind-mounted checkout every invocation runs
 #       against (true for the CI runner pool's /opt/quarantine/repo mount;
 #       would NOT hold if a caller ever ran this against a fresh per-job
 #       checkout with no shared filesystem).
 #
-#   provisioners/zitadel.sh list-redirects <repo_root> <env> <plaintext_secrets_file> <canonical_name> [--json]
+#   provisioners/zitadel.sh list-redirects <org_root> <env> <plaintext_secrets_file> <canonical_name> [--json]
 #       Enumerate the redirect URIs currently registered on <canonical_name>'s
 #       shared Application. add-redirect/remove-redirect could write that list
 #       but nothing could read it, which made it unauditable from the CLI —
 #       an increasingly bad property as per-tenant instances add one entry
 #       each. Read-only; never calls UpdateApplication.
 #
-#   provisioners/zitadel.sh user-add    <repo_root> <env> <secrets> <email> [--given-name G] [--family-name F] [--invite] [--password-stdin]
-#   provisioners/zitadel.sh user-list   <repo_root> <env> <secrets> [--query <substr>] [--json]
-#   provisioners/zitadel.sh user-show   <repo_root> <env> <secrets> <email> [--json]
-#   provisioners/zitadel.sh user-remove <repo_root> <env> <secrets> <email>
-#   provisioners/zitadel.sh user-invite <repo_root> <env> <secrets> <email>
-#   provisioners/zitadel.sh user-grant  <repo_root> <env> <secrets> <email> <canonical_name> <role>
-#   provisioners/zitadel.sh user-revoke <repo_root> <env> <secrets> <email> <canonical_name> <role>
-#   provisioners/zitadel.sh app-add-role   <repo_root> <env> <secrets> <canonical_name> <role> [--display-name D] [--group G]
-#   provisioners/zitadel.sh app-list-roles <repo_root> <env> <secrets> <canonical_name> [--json]
+#   provisioners/zitadel.sh user-add    <org_root> <env> <secrets> <email> [--given-name G] [--family-name F] [--invite] [--password-stdin]
+#   provisioners/zitadel.sh user-list   <org_root> <env> <secrets> [--query <substr>] [--json]
+#   provisioners/zitadel.sh user-show   <org_root> <env> <secrets> <email> [--json]
+#   provisioners/zitadel.sh user-remove <org_root> <env> <secrets> <email>
+#   provisioners/zitadel.sh user-invite <org_root> <env> <secrets> <email>
+#   provisioners/zitadel.sh user-grant  <org_root> <env> <secrets> <email> <canonical_name> <role>
+#   provisioners/zitadel.sh user-revoke <org_root> <env> <secrets> <email> <canonical_name> <role>
+#   provisioners/zitadel.sh app-add-role   <org_root> <env> <secrets> <canonical_name> <role> [--display-name D] [--group G]
+#   provisioners/zitadel.sh app-list-roles <org_root> <env> <secrets> <canonical_name> [--json]
 #       Human identity management. Provisioning an instance is only half of
 #       onboarding: the person who logs in lives in Zitadel, and their
 #       membership of a tenant lives in that tenant's oauth2-proxy allowlist
@@ -132,12 +132,12 @@
 #       `--password VALUE` flag. --invite is strongly preferred either way — it keeps this
 #       platform out of the business of handling passwords at all.
 #
-#   provisioners/zitadel.sh machine-add    <repo_root> <env> <secrets> <username> [--display-name D]
-#   provisioners/zitadel.sh machine-list   <repo_root> <env> <secrets> [--query <substr>] [--json]
-#   provisioners/zitadel.sh machine-show   <repo_root> <env> <secrets> <username> [--json]
-#   provisioners/zitadel.sh machine-remove <repo_root> <env> <secrets> <username>
-#   provisioners/zitadel.sh machine-grant  <repo_root> <env> <secrets> <username> <canonical_name> <role>
-#   provisioners/zitadel.sh machine-revoke <repo_root> <env> <secrets> <username> <canonical_name> <role>
+#   provisioners/zitadel.sh machine-add    <org_root> <env> <secrets> <username> [--display-name D]
+#   provisioners/zitadel.sh machine-list   <org_root> <env> <secrets> [--query <substr>] [--json]
+#   provisioners/zitadel.sh machine-show   <org_root> <env> <secrets> <username> [--json]
+#   provisioners/zitadel.sh machine-remove <org_root> <env> <secrets> <username>
+#   provisioners/zitadel.sh machine-grant  <org_root> <env> <secrets> <username> <canonical_name> <role>
+#   provisioners/zitadel.sh machine-revoke <org_root> <env> <secrets> <username> <canonical_name> <role>
 #       Machine (service-account) identity management — the automation-account
 #       counterpart to the human user-* modes above, for the case where
 #       something calls an API with no person behind it (e.g. an n8n workflow
@@ -207,11 +207,11 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
-REPO_ROOT_SELF="$(cd -P "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
+CORE_ROOT="$(cd -P "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 # shellcheck source=../lib/common.sh
-source "${REPO_ROOT_SELF}/lib/common.sh"
+source "${CORE_ROOT}/lib/common.sh"
 # shellcheck source=../lib/catalog.sh
-source "${REPO_ROOT_SELF}/lib/catalog.sh"
+source "${CORE_ROOT}/lib/catalog.sh"
 
 require_bash4
 require_cmd docker sops yq flock
@@ -234,35 +234,35 @@ want_json=false want_invite=false want_password_stdin=false
 # Every mode except the two that predate this block takes the same three
 # leading positionals; parse them once rather than in each branch.
 _take_common() {
-  [[ $# -ge 3 ]] || die "usage: provisioners/zitadel.sh ${MODE} <repo_root> <env> <plaintext_secrets_file> ..."
-  repo_root="$1" env="$2" plaintext_file="$3"
+  [[ $# -ge 3 ]] || die "usage: provisioners/zitadel.sh ${MODE} <org_root> <env> <plaintext_secrets_file> ..."
+  org_root="$1" env="$2" plaintext_file="$3"
 }
 
 case "$MODE" in
   ensure)
-    [[ $# -eq 4 ]] || die "usage: provisioners/zitadel.sh <repo_root> <env> <plaintext_secrets_file> <name>"
-    repo_root="$1" env="$2" plaintext_file="$3" name="$4" ;;
+    [[ $# -eq 4 ]] || die "usage: provisioners/zitadel.sh <org_root> <env> <plaintext_secrets_file> <name>"
+    org_root="$1" env="$2" plaintext_file="$3" name="$4" ;;
   ensure-features)
-    [[ $# -eq 3 ]] || die "usage: provisioners/zitadel.sh ensure-features <repo_root> <env> <plaintext_secrets_file>"
-    repo_root="$1" env="$2" plaintext_file="$3" ;;
+    [[ $# -eq 3 ]] || die "usage: provisioners/zitadel.sh ensure-features <org_root> <env> <plaintext_secrets_file>"
+    org_root="$1" env="$2" plaintext_file="$3" ;;
   signup-status)
-    [[ $# -eq 3 ]] || die "usage: provisioners/zitadel.sh signup-status <repo_root> <env> <plaintext_secrets_file>"
-    repo_root="$1" env="$2" plaintext_file="$3" ;;
+    [[ $# -eq 3 ]] || die "usage: provisioners/zitadel.sh signup-status <org_root> <env> <plaintext_secrets_file>"
+    org_root="$1" env="$2" plaintext_file="$3" ;;
   signup-set)
-    [[ $# -eq 4 ]] || die "usage: provisioners/zitadel.sh signup-set <repo_root> <env> <plaintext_secrets_file> on|off"
-    repo_root="$1" env="$2" plaintext_file="$3"
+    [[ $# -eq 4 ]] || die "usage: provisioners/zitadel.sh signup-set <org_root> <env> <plaintext_secrets_file> on|off"
+    org_root="$1" env="$2" plaintext_file="$3"
     case "$4" in
       on) signup_want=true ;;
       off) signup_want=false ;;
       *) die "signup-set: expected 'on' or 'off', got '$4'" ;;
     esac ;;
   add-redirect|remove-redirect)
-    [[ $# -eq 5 ]] || die "usage: provisioners/zitadel.sh ${MODE} <repo_root> <env> <plaintext_secrets_file> <canonical_name> <redirect_uri>"
-    repo_root="$1" env="$2" plaintext_file="$3" name="$4" redirect_uri="$5"
+    [[ $# -eq 5 ]] || die "usage: provisioners/zitadel.sh ${MODE} <org_root> <env> <plaintext_secrets_file> <canonical_name> <redirect_uri>"
+    org_root="$1" env="$2" plaintext_file="$3" name="$4" redirect_uri="$5"
     [[ -n "$redirect_uri" ]] || die "${MODE}: redirect_uri must not be empty" ;;
   list-redirects|app-list-roles)
     _take_common "$@"; shift 3
-    [[ $# -ge 1 ]] || die "usage: provisioners/zitadel.sh ${MODE} <repo_root> <env> <plaintext_secrets_file> <canonical_name> [--json]"
+    [[ $# -ge 1 ]] || die "usage: provisioners/zitadel.sh ${MODE} <org_root> <env> <plaintext_secrets_file> <canonical_name> [--json]"
     name="$1"; shift
     while [[ $# -gt 0 ]]; do
       case "$1" in
@@ -272,7 +272,7 @@ case "$MODE" in
     done ;;
   app-add-role)
     _take_common "$@"; shift 3
-    [[ $# -ge 2 ]] || die "usage: provisioners/zitadel.sh app-add-role <repo_root> <env> <plaintext_secrets_file> <canonical_name> <role> [--display-name D] [--group G]"
+    [[ $# -ge 2 ]] || die "usage: provisioners/zitadel.sh app-add-role <org_root> <env> <plaintext_secrets_file> <canonical_name> <role> [--display-name D] [--group G]"
     name="$1" role="$2"; shift 2
     while [[ $# -gt 0 ]]; do
       case "$1" in
@@ -283,7 +283,7 @@ case "$MODE" in
     done ;;
   user-add)
     _take_common "$@"; shift 3
-    [[ $# -ge 1 ]] || die "usage: provisioners/zitadel.sh user-add <repo_root> <env> <plaintext_secrets_file> <email> [--given-name G] [--family-name F] [--invite] [--password-stdin]"
+    [[ $# -ge 1 ]] || die "usage: provisioners/zitadel.sh user-add <org_root> <env> <plaintext_secrets_file> <email> [--given-name G] [--family-name F] [--invite] [--password-stdin]"
     email="$1"; shift
     while [[ $# -gt 0 ]]; do
       case "$1" in
@@ -300,7 +300,7 @@ case "$MODE" in
     done ;;
   user-show|user-remove|user-invite)
     _take_common "$@"; shift 3
-    [[ $# -ge 1 ]] || die "usage: provisioners/zitadel.sh ${MODE} <repo_root> <env> <plaintext_secrets_file> <email> [--json]"
+    [[ $# -ge 1 ]] || die "usage: provisioners/zitadel.sh ${MODE} <org_root> <env> <plaintext_secrets_file> <email> [--json]"
     email="$1"; shift
     while [[ $# -gt 0 ]]; do
       case "$1" in
@@ -310,7 +310,7 @@ case "$MODE" in
     done ;;
   user-grant|user-revoke)
     _take_common "$@"; shift 3
-    [[ $# -eq 3 ]] || die "usage: provisioners/zitadel.sh ${MODE} <repo_root> <env> <plaintext_secrets_file> <email> <canonical_name> <role>"
+    [[ $# -eq 3 ]] || die "usage: provisioners/zitadel.sh ${MODE} <org_root> <env> <plaintext_secrets_file> <email> <canonical_name> <role>"
     email="$1" name="$2" role="$3" ;;
   user-list)
     _take_common "$@"; shift 3
@@ -323,7 +323,7 @@ case "$MODE" in
     done ;;
   machine-add)
     _take_common "$@"; shift 3
-    [[ $# -ge 1 ]] || die "usage: provisioners/zitadel.sh machine-add <repo_root> <env> <plaintext_secrets_file> <username> [--display-name D]"
+    [[ $# -ge 1 ]] || die "usage: provisioners/zitadel.sh machine-add <org_root> <env> <plaintext_secrets_file> <username> [--display-name D]"
     username="$1"; shift
     while [[ $# -gt 0 ]]; do
       case "$1" in
@@ -333,7 +333,7 @@ case "$MODE" in
     done ;;
   machine-show|machine-remove)
     _take_common "$@"; shift 3
-    [[ $# -ge 1 ]] || die "usage: provisioners/zitadel.sh ${MODE} <repo_root> <env> <plaintext_secrets_file> <username> [--json]"
+    [[ $# -ge 1 ]] || die "usage: provisioners/zitadel.sh ${MODE} <org_root> <env> <plaintext_secrets_file> <username> [--json]"
     username="$1"; shift
     while [[ $# -gt 0 ]]; do
       case "$1" in
@@ -352,7 +352,7 @@ case "$MODE" in
     done ;;
   machine-grant|machine-revoke)
     _take_common "$@"; shift 3
-    [[ $# -eq 3 ]] || die "usage: provisioners/zitadel.sh ${MODE} <repo_root> <env> <plaintext_secrets_file> <username> <canonical_name> <role>"
+    [[ $# -eq 3 ]] || die "usage: provisioners/zitadel.sh ${MODE} <org_root> <env> <plaintext_secrets_file> <username> <canonical_name> <role>"
     username="$1" name="$2" role="$3" ;;
 esac
 
@@ -400,8 +400,8 @@ ZITADEL_API_CONTAINER="quarantine-zitadel-api"
 ZITADEL_LOGIN_CONTAINER="quarantine-zitadel-login"
 ZITADEL_NETWORK="edge"
 # Reuses the CLI's catalog when started by it; works it out when run alone.
-catalog_init "$repo_root"
-CATALOG_FILE="$(catalog_file "$repo_root")"
+catalog_init "$CORE_ROOT" "$org_root"
+CATALOG_FILE="$(catalog_file "$CORE_ROOT" "$org_root")"
 
 # ONE ZITADEL PROJECT PER APP. Zitadel can only limit who logs in per
 # project ("authorizationRequired": no role in the project, no login through
@@ -439,7 +439,7 @@ if [[ -z "$provisioner_pat" || "$provisioner_pat" == CHANGEME* ]]; then
   provisioner_pat="$(docker exec "$ZITADEL_LOGIN_CONTAINER" cat /zitadel/bootstrap/provisioner.pat 2>/dev/null)" \
     || die "failed to read the provisioner PAT from ${ZITADEL_LOGIN_CONTAINER}:/zitadel/bootstrap/provisioner.pat"
   [[ -n "$provisioner_pat" ]] || die "provisioner PAT file at ${ZITADEL_LOGIN_CONTAINER}:/zitadel/bootstrap/provisioner.pat was empty"
-  secrets_set "$repo_root" "$env" '.core.zitadel.provisioner_pat' "$provisioner_pat"
+  secrets_set "$org_root" "$env" '.core.zitadel.provisioner_pat' "$provisioner_pat"
   log "persisted Zitadel provisioner PAT to secrets.sops.yaml"
 fi
 
@@ -1166,7 +1166,7 @@ if [[ "$MODE" == "machine-add" ]]; then
       || die "failed to generate a client secret for existing machine user '${username}'"
     new_secret="$(printf '%s' "$secret_response" | yq -p json '.clientSecret // ""')"
     [[ -n "$new_secret" ]] || die "AddSecret did not return a clientSecret: ${secret_response}"
-    secrets_set "$repo_root" "$env" "$(machine_secret_key "$username")" "$new_secret"
+    secrets_set "$org_root" "$env" "$(machine_secret_key "$username")" "$new_secret"
     log "Zitadel machine user '${username}' ready — client_id=${username}"
     warn "client_secret (shown once, now persisted to secrets.sops.yaml — retrieve again later with 'quarantine machine show ${username}'):"
     warn "  ${new_secret}"
@@ -1200,7 +1200,7 @@ if [[ "$MODE" == "machine-add" ]]; then
     || die "created machine user '${username}' but failed to generate its client secret — retry with: provisioners/zitadel.sh machine-add ... ${username} (idempotent: will heal, not duplicate)"
   new_secret="$(printf '%s' "$secret_response" | yq -p json '.clientSecret // ""')"
   [[ -n "$new_secret" ]] || die "AddSecret did not return a clientSecret: ${secret_response}"
-  secrets_set "$repo_root" "$env" "$(machine_secret_key "$username")" "$new_secret"
+  secrets_set "$org_root" "$env" "$(machine_secret_key "$username")" "$new_secret"
 
   log "Zitadel machine user '${username}' ready — client_id=${username}"
   warn "client_secret (shown once, now persisted to secrets.sops.yaml — retrieve again later with 'quarantine machine show ${username}'):"
@@ -1297,7 +1297,7 @@ if [[ "$MODE" == "add-redirect" || "$MODE" == "remove-redirect" ]]; then
 
   logout_redirect_uri="$(oauth2_callback_to_origin "$redirect_uri")"
 
-  lock_dir="${repo_root}/.quarantine-locks"
+  lock_dir="${org_root}/.quarantine-locks"
   mkdir -p "$lock_dir"
   lock_file="${lock_dir}/zitadel-app-${app_id}.lock"
 
@@ -1487,7 +1487,7 @@ JS
 # checkout dirty.
 project_id_key=".apps[\"${name}\"].zitadel_project_id"
 if [[ "$(secrets_get "$plaintext_file" "$project_id_key")" != "$project_id" ]]; then
-  secrets_set "$repo_root" "$env" "$project_id_key" "$project_id"
+  secrets_set "$org_root" "$env" "$project_id_key" "$project_id"
 fi
 
 # --- if already provisioned in its own project, we're done -------------------
@@ -1578,8 +1578,8 @@ if [[ -n "$existing_app_id" && "$existing_app_id" != "null" ]]; then
   new_secret="$(printf '%s' "$regen_response" | yq -p json '.clientSecret')"
   [[ -n "$new_secret" && "$new_secret" != "null" ]] || die "GenerateClientSecret did not return a clientSecret: ${regen_response}"
 
-  secrets_set "$repo_root" "$env" "$client_id_key" "$existing_client_id"
-  secrets_set "$repo_root" "$env" "$client_secret_key" "$new_secret"
+  secrets_set "$org_root" "$env" "$client_id_key" "$existing_client_id"
+  secrets_set "$org_root" "$env" "$client_secret_key" "$new_secret"
   log "Zitadel OIDC application ready for '${name}' (client secret regenerated on an app found without persisted credentials)"
   ensure_signup_roles "$existing_client_id"
   exit 0
@@ -1639,8 +1639,8 @@ new_client_secret="$(printf '%s' "$create_app_response" | yq -p json '.oidcConfi
 [[ -n "$new_client_id" && "$new_client_id" != "null" ]] || die "CreateApplication did not return a clientId: ${create_app_response}"
 [[ -n "$new_client_secret" && "$new_client_secret" != "null" ]] || die "CreateApplication did not return a clientSecret: ${create_app_response}"
 
-secrets_set "$repo_root" "$env" "$client_id_key" "$new_client_id"
-secrets_set "$repo_root" "$env" "$client_secret_key" "$new_client_secret"
+secrets_set "$org_root" "$env" "$client_id_key" "$new_client_id"
+secrets_set "$org_root" "$env" "$client_secret_key" "$new_client_secret"
 log "Zitadel OIDC application created for '${name}' in project '${PROJECT_NAME}'"
 
 if [[ -n "$legacy_app_id" ]]; then

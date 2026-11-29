@@ -2,7 +2,7 @@
 # provisioners/garage.sh — make sure an app has its own Garage bucket and
 # access key. Safe to run on every `quarantine start`.
 #
-# Usage: provisioners/garage.sh <repo_root> <env> <plaintext_secrets_file> <name>
+# Usage: provisioners/garage.sh <org_root> <env> <plaintext_secrets_file> <name>
 #   <name>  a catalog.yaml app with needs_bucket: true
 #
 # The bucket is named after the app. The key is generated here (not by
@@ -16,18 +16,18 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
-REPO_ROOT_SELF="$(cd -P "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
+CORE_ROOT="$(cd -P "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 # shellcheck source=../lib/common.sh
-source "${REPO_ROOT_SELF}/lib/common.sh"
+source "${CORE_ROOT}/lib/common.sh"
 
 require_bash4
 require_cmd docker sops yq
 
 if [[ $# -ne 4 ]]; then
-  die "usage: provisioners/garage.sh <repo_root> <env> <plaintext_secrets_file> <name>"
+  die "usage: provisioners/garage.sh <org_root> <env> <plaintext_secrets_file> <name>"
 fi
 
-repo_root="$1"
+org_root="$1"
 env="$2"
 plaintext_file="$3"
 name="$4"
@@ -64,8 +64,8 @@ if [[ -z "$key_id" || "$key_id" == CHANGEME* || -z "$key_secret" || "$key_secret
   # Garage's own format: "GK" + 24 hex chars, and a 64-hex-char secret.
   key_id="GK$(gen_hex 12)"
   key_secret="$(gen_hex 32)"
-  secrets_set "$repo_root" "$env" "$id_path" "$key_id"
-  secrets_set "$repo_root" "$env" "$secret_path" "$key_secret"
+  secrets_set "$org_root" "$env" "$id_path" "$key_id"
+  secrets_set "$org_root" "$env" "$secret_path" "$key_secret"
   log "secrets.sops.yaml was updated — remember to git add/commit/push environments/${env}/secrets.sops.yaml"
 fi
 

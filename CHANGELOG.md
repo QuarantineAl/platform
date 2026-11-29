@@ -5,6 +5,27 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.2.0
+
+### Changed
+
+- The CLI reads core files from its own folder and organization files from
+  the configured repo (no change when they are the same folder). New:
+  `QUARANTINE_CORE` for extensions, `quarantine init --org-dir`. Extensions
+  that source the core library through `extensions/../../lib` should use
+  `${QUARANTINE_CORE}/lib` instead.
+
+### Fixed
+
+- Extension commands are now looked up in the organization's repo, not the
+  CLI's folder. This only matters when the two differ.
+
+### Do this by hand
+
+Nothing is required. If one of your extensions sources the core library
+through `extensions/../../lib`, switch it to
+`"${QUARANTINE_CORE}/lib/common.sh"`.
+
 ## 1.1.1
 
 ### Changed

@@ -2,7 +2,7 @@
 # provisioners/postgres.sh — idempotently ensure a database + role exist on
 # the shared Postgres instance (one per environment).
 #
-# Usage: provisioners/postgres.sh <repo_root> <env> <plaintext_secrets_file> <name>
+# Usage: provisioners/postgres.sh <org_root> <env> <plaintext_secrets_file> <name>
 #   <name>  "zitadel" (core bootstrap) or a catalog.yaml app name (e.g. "uptime-kuma")
 #
 # Not app-specific: reads the target database/role name from <name> itself
@@ -20,18 +20,18 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
-REPO_ROOT_SELF="$(cd -P "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
+CORE_ROOT="$(cd -P "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 # shellcheck source=../lib/common.sh
-source "${REPO_ROOT_SELF}/lib/common.sh"
+source "${CORE_ROOT}/lib/common.sh"
 
 require_bash4
 require_cmd docker sops yq
 
 if [[ $# -ne 4 ]]; then
-  die "usage: provisioners/postgres.sh <repo_root> <env> <plaintext_secrets_file> <name>"
+  die "usage: provisioners/postgres.sh <org_root> <env> <plaintext_secrets_file> <name>"
 fi
 
-repo_root="$1"
+org_root="$1"
 env="$2"
 plaintext_file="$3"
 name="$4"
@@ -76,7 +76,7 @@ password="$(secrets_get "$plaintext_file" "$secret_key")"
 if [[ -z "$password" || "$password" == CHANGEME* ]]; then
   log "generating a new Postgres password for '${name}' (${secret_key})"
   password="$(gen_password 32)"
-  secrets_set "$repo_root" "$env" "$secret_key" "$password"
+  secrets_set "$org_root" "$env" "$secret_key" "$password"
 fi
 
 postgres_container="quarantine-postgres"

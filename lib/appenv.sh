@@ -14,7 +14,9 @@
 #
 # Needs lib/common.sh (die, age_key_path, shred_file, trap_add) sourced first.
 #
-#   appenv_sync <repo_root> <env>
+# <org_root>: the organization's repo (environments/, .sops.yaml, extensions/).
+#
+#   appenv_sync <org_root> <env>
 #       Removes <app>.env files whose <app>.sops.env is gone, then decrypts
 #       every <app>.sops.env. If one fails to decrypt, its old <app>.env is
 #       removed too (it may hold a value someone just replaced), the other
@@ -40,8 +42,8 @@ _appenv_quote() {
 }
 
 appenv_sync() {
-  local repo_root="$1" env="$2"
-  local dir="${repo_root}/environments/${env}/apps"
+  local org_root="$1" env="$2"
+  local dir="${org_root}/environments/${env}/apps"
   local age_key f app tmp plain
   local -a failed=()
 

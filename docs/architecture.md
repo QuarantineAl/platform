@@ -187,6 +187,30 @@ config` validation of `environments/_template/compose.yaml` and every
 
 **`README.md`** — what the platform is and where to start.
 
+## Core root and org root
+
+The CLI works with two folders. On every install today they are the same
+folder, so nothing changes. They can be different folders when an
+organization keeps its own files in its own repository.
+
+- **Core root** is the folder the `quarantine` command lives in (also
+  exported to extensions as `QUARANTINE_CORE`). The platform's own files
+  are read from here: `lib/`, `provisioners/`, `catalog.yaml`,
+  `environments/_template/`, `VERSION`, `infra/` and `apps/third-party/`.
+- **Org root** is the repository named by `repo:` in
+  `/opt/quarantine/quarantine.yaml` (`QUARANTINE_REPO`). The organization's
+  files are read from here: `environments/<env>/`, `.sops.yaml`,
+  `catalog.org.yaml`, `extensions/` and `.quarantine-locks/`.
+
+`quarantine init --org-dir DIR` writes the new environment into the org
+root. Extension commands are looked up in the org root, and hooks and
+commands both get `QUARANTINE_CORE`.
+
+Not finished: assembling the compose files is still relative to the org
+root, so in a separated layout `quarantine start` does not work yet. That
+is the next step. `quarantine upgrade` also refuses while the two folders
+differ.
+
 ## Secrets
 
 See `.sops.yaml` and `environments/_template/secrets.example.yaml` for the

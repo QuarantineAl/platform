@@ -129,14 +129,15 @@ returns its exit status. Before that it sets these variables:
 
 | Variable | Value |
 |---|---|
-| `QUARANTINE_REPO` | The repository checkout, `/opt/quarantine/repo` |
+| `QUARANTINE_REPO` | Your organization's repository checkout, `/opt/quarantine/repo` |
+| `QUARANTINE_CORE` | The folder the `quarantine` command itself lives in, where the platform's `lib/`, `provisioners/` and `catalog.yaml` are. Today this is the same folder as `QUARANTINE_REPO`. |
 | `QUARANTINE_ENV` | The environment name, such as `dev` |
 | `DOMAIN` | The environment's domain |
 | `ACME_EMAIL` | The admin email given to `quarantine init` |
 | `QUARANTINE_CATALOG_FILE` | Both catalogs merged into one file |
 
 A script can use the platform's helpers with
-`source "$QUARANTINE_REPO/lib/common.sh"` (for example `log`, `die`, and
+`source "${QUARANTINE_CORE}/lib/common.sh"` (for example `log`, `die`, and
 `secrets_decrypt_to_tmpfs` to read the secrets).
 
 An example, `quarantine inventory`, which lists the apps an environment
@@ -146,7 +147,8 @@ runs:
 #!/usr/bin/env bash
 # extensions/commands/inventory.sh: `quarantine inventory` lists the apps
 # this environment runs and the version each one is pinned to.
-# The CLI sets QUARANTINE_REPO, QUARANTINE_ENV and DOMAIN before running it.
+# The CLI sets QUARANTINE_CORE, QUARANTINE_REPO, QUARANTINE_ENV and DOMAIN
+# before running it.
 set -euo pipefail
 
 manifest="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml"
@@ -174,11 +176,12 @@ a missing script is skipped.
 | `extensions/hooks/post-start.sh` | At the end of `quarantine start` | Anything that needs the running services |
 | `extensions/hooks/backup-paths.sh` | In `quarantine backup run` | Prints extra host folders to back up, one absolute path per line |
 
-Every hook gets three arguments: the repository path, the environment name,
-and the path of a temporary decrypted copy of `secrets.sops.yaml` (removed
-when the command ends). If `env.sh`, `pre-start.sh` or `post-start.sh` fails,
-`quarantine start` stops. If `backup-paths.sh` fails, the backup goes on
-without its folders and says so.
+Every hook gets three arguments: your organization's repository path, the
+environment name, and the path of a temporary decrypted copy of
+`secrets.sops.yaml` (removed when the command ends). Hooks also get
+`QUARANTINE_CORE`, as above. If `env.sh`, `pre-start.sh` or `post-start.sh`
+fails, `quarantine start` stops. If `backup-paths.sh` fails, the backup goes
+on without its folders and says so.
 
 ## When you need to change the platform itself
 

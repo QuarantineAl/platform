@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Static check: core files are read from the core root, org files from the
+# org root. Core root: QUARANTINE_HOME / QUARANTINE_CORE / CORE_ROOT. Org
+# root: QUARANTINE_REPO / org_root. The old name repo_root meant both, so it
+# must not come back.
+source "$(dirname "$0")/helpers.sh"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root" || exit 1
+
+# A tripwire for the common patterns, not a full proof: a path built some
+# other way will not be caught.
+files=(bin/quarantine lib/*.sh provisioners/*.sh)
+
+# check <msg> <grep args...>: fail, listing file:line, when grep finds anything.
+check() {
+  local msg="$1" hits
+  shift
+  hits="$(grep -nH "$@" "${files[@]}")"
+  if [[ -n "$hits" ]]; then
+    fail "$msg:"
+    printf '    %s\n' "${hits//$'\n'/$'\n'    }" >&2
+  fi
+}
+
+check "the word repo_root or REPO_ROOT_SELF is back" -wE 'repo_root|REPO_ROOT_SELF'
+check "a core file is read from the org root" \
+  -E '(QUARANTINE_REPO|org_root)}?/(provisioners|lib|catalog\.yaml|VERSION|environments/_template)'
+check "an org file is read from the core root" \
+  -E '(QUARANTINE_HOME|QUARANTINE_CORE|CORE_ROOT)}?/(environments/[^_]|extensions/|\.sops\.yaml|catalog\.org\.yaml|\.quarantine-locks)'

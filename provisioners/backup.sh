@@ -33,25 +33,25 @@
 #     exclude_volumes: ["pr-*"]    # optional, shell patterns
 #
 # Usage:
-#   backup.sh init           <repo_root> <env> <secrets> <repository>
-#   backup.sh run            <repo_root> <env> <secrets>
-#   backup.sh list           <repo_root> <env> <secrets>
-#   backup.sh status         <repo_root> <env> <secrets>
-#   backup.sh restore        <repo_root> <env> <secrets> <snapshot> <dir>
-#   backup.sh restore-volume <repo_root> <env> <secrets> <snapshot> <volume>
+#   backup.sh init           <org_root> <env> <secrets> <repository>
+#   backup.sh run            <org_root> <env> <secrets>
+#   backup.sh list           <org_root> <env> <secrets>
+#   backup.sh status         <org_root> <env> <secrets>
+#   backup.sh restore        <org_root> <env> <secrets> <snapshot> <dir>
+#   backup.sh restore-volume <org_root> <env> <secrets> <snapshot> <volume>
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
-REPO_ROOT_SELF="$(cd -P "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
+CORE_ROOT="$(cd -P "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 # shellcheck source=../lib/common.sh
-source "${REPO_ROOT_SELF}/lib/common.sh"
+source "${CORE_ROOT}/lib/common.sh"
 # shellcheck source=../lib/extensions.sh
-source "${REPO_ROOT_SELF}/lib/extensions.sh"
+source "${CORE_ROOT}/lib/extensions.sh"
 
 require_bash4
 
-# backup_extra_paths <repo_root> <env> <plaintext_secrets_file>
+# backup_extra_paths <org_root> <env> <plaintext_secrets_file>
 # Prints the extra host folders to back up, one per line: whatever the
 # organization's extensions/hooks/backup-paths.sh hook prints, keeping only
 # absolute paths of folders that exist. A path with ":" is skipped (Docker
@@ -92,8 +92,8 @@ DEFAULT_EXCLUDES=('*_postgres-data' '*signoz*' 'quarantine-restic-cache')
 # A run older than this many hours makes `status` fail.
 MAX_AGE_HOURS=26
 
-[[ $# -ge 4 ]] || die "usage: provisioners/backup.sh <mode> <repo_root> <env> <plaintext_secrets_file> [args...]"
-mode="$1"; repo_root="$2"; env="$3"; plaintext_file="$4"
+[[ $# -ge 4 ]] || die "usage: provisioners/backup.sh <mode> <org_root> <env> <plaintext_secrets_file> [args...]"
+mode="$1"; org_root="$2"; env="$3"; plaintext_file="$4"
 shift 4
 
 [[ -f "$plaintext_file" ]] || die "plaintext secrets file not found: $plaintext_file"
@@ -256,7 +256,7 @@ sys.exit(1 if failed else 0)
 do_init() {
   [[ $# -eq 1 ]] || die "usage: quarantine backup init <repository>   (e.g. rest:http://10.0.0.1:8000/${env}, sftp:backup@10.0.0.1:/srv/backups/${env}, or a local path)"
   local new_repo="$1"
-  acquire_lock "$repo_root" "$env"
+  acquire_lock "$org_root" "$env"
 
   mkdir -p "$backup_dir"
   chmod 700 "$backup_dir"
@@ -264,7 +264,7 @@ do_init() {
   if [[ -z "$password" ]]; then
     log "generating the backup password (.core.backup.password)"
     password="$(gen_password 48)"
-    secrets_set "$repo_root" "$env" '.core.backup.password' "$password"
+    secrets_set "$org_root" "$env" '.core.backup.password' "$password"
     warn "secrets.sops.yaml changed on this host — commit it through a PR before the next deploy"
   fi
 
@@ -339,7 +339,7 @@ EOF
 
 do_run() {
   require_ready
-  acquire_lock "$repo_root" "${env}-backup"
+  acquire_lock "$org_root" "${env}-backup"
 
   local failed=0 vol
   local -a volumes=() mounts=() paths=()
@@ -394,7 +394,7 @@ do_run() {
   mounts+=(--mount "${staging_dir}:/staging:ro")
   paths+=(/staging)
   local extra_list item
-  if extra_list="$(backup_extra_paths "$repo_root" "$env" "$plaintext_file")"; then
+  if extra_list="$(backup_extra_paths "$org_root" "$env" "$plaintext_file")"; then
     while IFS= read -r item; do
       [[ -n "$item" ]] || continue
       mounts+=(--mount "${item}:/host/$(basename "$item"):ro")
