@@ -27,9 +27,6 @@
 include:
   # --- infra/edge: always on ----------------------------------------------
   - path: ../../infra/edge/traefik/compose.yaml
-  # Only declares the `edge` network now. Each oauth2-proxy-<app> sidecar
-  # lives in its app's compose file and starts with that app's profile.
-  - path: ../../infra/edge/oauth2-proxy/compose.yaml
 
   # --- infra/identity: always on ------------------------------------------
   - path: ../../infra/identity/zitadel/compose.yaml

@@ -133,3 +133,13 @@ to be public (then set `zitadel_role_check: false` and decide access in the
 app). Grant access with
 `quarantine user grant <email> billing billing:access`. See
 [Add a user](../users/add-a-user.md).
+
+Zitadel makes this check, before oauth2-proxy ever sees the person. That is
+why a sidecar can set `OAUTH2_PROXY_EMAIL_DOMAINS` to `"*"`. All sidecars
+share one cookie secret (`core.oauth2_proxy.cookie_secret`); it only signs
+each sidecar's own session cookie.
+
+One case needs more. If several instances of one app share a single Zitadel
+application (for example a shared instance plus one instance per customer),
+their members all hold the same roles and Zitadel cannot tell the instances
+apart. Give each instance's sidecar its own email allowlist as well.

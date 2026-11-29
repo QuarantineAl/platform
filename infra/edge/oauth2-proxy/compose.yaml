@@ -1,54 +1,12 @@
-# infra/edge/oauth2-proxy/compose.yaml — what is left of the forward-auth
-# sidecar file.
+# infra/edge/oauth2-proxy/compose.yaml: kept only for older setups.
 #
-# Each oauth2-proxy-<app> sidecar (for apps with no native OIDC support) now
-# lives in that app's own compose file, next to the app it protects. This
-# file stays because the shared deploy workflows (QuarantineAl/.github) and
-# organization tenant tooling still pass it with -f beside the app
-# file, and it declares the `edge` network. The notes below apply to every
-# sidecar.
+# Each oauth2-proxy-<app> sidecar lives in its app's own compose file. How
+# to add one, and who gets in, is in docs/site/guides/apps/add-oidc.md.
 #
-# One named service per consumer, each with its own profile, OIDC client env
-# vars, redirect URL and uniquely-named Traefik router and middlewares
-# (Traefik merges these project-wide, so names must stay unique). All
-# sidecars share the one `core.oauth2_proxy.cookie_secret`: it only signs
-# each sidecar's own session cookie.
-#
-# Full self-service recipe — single-origin, multi-origin, and PR-sandboxed
-# consumers, the forwarded-identity contract every first-party app's
-# backend must honor, and the CI wiring that calls add-redirect/
-# remove-redirect — lives in docs/adding-oidc-to-your-app.md; read that
-# before adding a new consumer. New sidecars go in the app's own compose
-# file, not here.
-#
-# Adding a THIRD consumer: copy the Uptime Kuma sidecar
-# (apps/third-party/uptime-kuma/compose.yaml; a single, never-sandboxed
-# instance is the simpler starting shape), rename every
-# `-<app>` suffix (service key, container_name, profiles, env var names,
-# router/middleware names) to the new app's name, and point
-# OAUTH2_PROXY_REDIRECT_URL / the router's Host() at that app's own
-# subdomain. Only use a ${SUBDOMAIN}-templated shape instead
-# if the new consumer is also going to run more than one concurrent
-# instance (i.e. it's also PR-sandboxed) — and if so, nothing outside the
-# app's own compose file needs touching: the
-# add-redirect/remove-redirect provisioner modes and the PR-sandbox-up/
-# down.yml wiring are both already generalized over any needs_oidc app.
-#
-# PIN CHECKPOINT: quay.io/oauth2-proxy/oauth2-proxy:v7.15.3 (verified
-# 2026-07-26).
-#
-# WHO GETS IN: Zitadel decides. Every app has its own Zitadel project with
-# "role required to log in" on (catalog.yaml: zitadel_project,
-# zitadel_role_check; provisioners/zitadel.sh keeps it on), so someone who
-# merely registered on the login page is refused by Zitadel before
-# oauth2-proxy ever sees them. That is why the single-app sidecars can
-# use EMAIL_DOMAINS "*". Grant access with
-# `quarantine user grant <email> <app> <app>:access`.
-#
-# The exception is an app whose shared instance, PR sandboxes and tenants
-# all share ONE Zitadel application: its tenant members hold the same app
-# roles, so Zitadel can't tell the instances apart. Each instance of such
-# an app therefore also has an email allowlist in its own sidecar.
+# This file only declares the `edge` network. It stays until the next major
+# release so that environments created before 1.1.0, whose compose.yaml
+# still includes it, keep starting. Remove that include line from your
+# environments (see CHANGELOG.md, 1.1.0); new environments do not have it.
 
 networks:
   edge:

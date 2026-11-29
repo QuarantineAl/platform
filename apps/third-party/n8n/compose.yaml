@@ -194,7 +194,7 @@ services:
       OAUTH2_PROXY_CLIENT_SECRET: ${OIDC_CLIENT_SECRET_N8N}
       OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
       # "*" is safe only because Zitadel already refused anyone without a
-      # role in this app's project: see "WHO GETS IN" in infra/edge/oauth2-proxy/compose.yaml.
+      # role in this app's project: see "Who can sign in" in docs/site/guides/apps/add-oidc.md.
       OAUTH2_PROXY_EMAIL_DOMAINS: "*"
       # Zitadel only checks at login, and this proxy never asks it again
       # during a session. A short session means a revoked role or deleted
