@@ -91,7 +91,6 @@ sequenceDiagram
   R->>R: checkout app at ref
   R->>GHCR: build + push <app>-<image> for each image<br/>tags :<environment> and :<ref>
   R->>R: install sops 3.13.3, yq 4.53.3, age 1.3.1
-  R->>VM: git pull --ff-only
   R->>VM: quarantine app add <app> --version <environment>
   R->>VM: docker compose -p quarantine-<env> -f apps/first-party/<app>/compose.yaml<br/>--profile <app> up -d  (with <APP>_VERSION=<ref>)
   opt create_release
@@ -101,6 +100,11 @@ sequenceDiagram
 
 Points worth knowing:
 
+- It uses the platform checkout on the VM as it is and never updates it. Only
+  a platform deploy (below) does that. So if you change an app's
+  `compose.yaml` in the platform repository, the app gets the change with the
+  next platform deploy of that environment, not with its own deploy. This
+  keeps platform changes off prod until you deploy the platform there.
 - Images get two tags. The deploy runs the **SHA** tag, so a concurrent merge
   cannot swap the build under it. The manifest records the moving
   `:<environment>` tag, so the host checkout stays clean.
@@ -129,8 +133,8 @@ cd /opt/quarantine/repo
 
 :::caution
 `app add` edits the tracked `manifest.yaml`. Commit the change, or the next
-deploy's `git pull --ff-only` fails on the dirty file. The next normal deploy
-sets the version back to `:<environment>`.
+platform deploy can fail when its `git merge` meets the changed file. The next deploy of the
+app sets the version back to `:<environment>`.
 :::
 
 ## Platform deploys: deploy.yml
