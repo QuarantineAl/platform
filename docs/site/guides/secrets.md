@@ -176,8 +176,8 @@ something is generated; the CLI prints
 that change is on `main`:
 
 - the value exists **only on that VM**, and
-- `deploy.yml` refuses to deploy, and `git pull --ff-only` breaks
-  once `main` touches the same file.
+- `deploy.yml` refuses to deploy, and its `git merge` breaks once `main`
+  touches the same file.
 
 Get it into git through a pull request. Copy every file the server
 changed or added, not only `secrets.sops.yaml`: several commands write that
