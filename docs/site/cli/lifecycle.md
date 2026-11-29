@@ -20,7 +20,7 @@ These commands manage the environment as a whole. Run them on the VM, as root.
 ## init
 
 ```text
-quarantine init [--domain DOMAIN] [--env NAME] [--email EMAIL] [--cf-token TOKEN] [--age-key-file PATH]
+quarantine init [--domain DOMAIN] [--env NAME] [--email EMAIL] [--cf-token TOKEN] [--age-key-file PATH] [--org-dir DIR]
 ```
 
 One-time setup of an environment on a host. You run it when
@@ -34,6 +34,7 @@ or rebuilding a host.
 | `--email EMAIL` | ACME account email; also becomes Zitadel's first admin user's email | Yes |
 | `--cf-token TOKEN` | Cloudflare API token (Zone / DNS / Edit and Zone / Zone / Read) for the DNS-01 challenge | Only when new secrets are generated |
 | `--age-key-file PATH` | Restore an existing age private key from a file | Only when restoring and no key is on the host |
+| `--org-dir DIR` | The organization's repository to set up: the environment, the `.sops.yaml` rule and the secrets are written there, and the config's `repo:` points to it. Default: the folder the CLI lives in. The folder must exist. | No |
 | `-h`, `--help` | Print init's usage | |
 
 What it does, in order:

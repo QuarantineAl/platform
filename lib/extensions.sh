@@ -14,8 +14,8 @@
 #                                   `quarantine backup run` (one per line)
 #
 # Every script is run with `bash` (never sourced), so it cannot change the
-# CLI's own functions or variables. Hooks get three arguments: the repo path,
-# the environment name and the path of the decrypted secrets file. A missing
+# CLI's own functions or variables. Hooks get three arguments: the
+# organization's repo path, the environment name and the path of the decrypted secrets file. A missing
 # script is skipped. Names must match ^[a-z][a-z0-9-]*$, so a name can never
 # point outside extensions/.
 #
