@@ -96,7 +96,7 @@ sequenceDiagram
   GH->>R: opened / synchronize / reopened
   R->>GHCR: build + push <app>-<image>:pr-<n> for each image
   R->>VM: git pull --ff-only, read needs_oidc from catalog.yaml and catalog.org.yaml
-  R->>VM: docker compose -p pr-<n>-<app> --env-file environments/<env>/.env<br/>-f apps/first-party/<app>/compose.yaml [-f infra/edge/oauth2-proxy/compose.yaml]<br/>--profile <app> up -d  (SUBDOMAIN=pr-<n>-<app>)
+  R->>VM: docker compose -p pr-<n>-<app> --env-file environments/<env>/.env<br/>-f apps/first-party/<app>/compose.yaml --profile <app> up -d  (SUBDOMAIN=pr-<n>-<app>)
   opt needs_oidc
     R->>Z: quarantine app add-redirect <app> https://pr-<n>-<app>.<domain>/oauth2/callback
   end
@@ -145,7 +145,7 @@ it down the way the workflow does:
 ```bash title="dev server, for PR 153 of billing"
 cd /opt/quarantine/repo
 docker compose --project-name pr-153-billing \
-  -f apps/first-party/billing/compose.yaml -f infra/edge/oauth2-proxy/compose.yaml \
+  -f apps/first-party/billing/compose.yaml \
   --profile billing down -v
 quarantine app remove-redirect billing https://pr-153-billing.dev.qualisoft.example/oauth2/callback
 ```

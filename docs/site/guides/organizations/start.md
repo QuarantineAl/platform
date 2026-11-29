@@ -71,22 +71,29 @@ each of these.
 ## 1. Create your repository
 
 Your repository starts as a copy of a platform release. A **release** is a
-git tag on the public platform repository, such as `v1.0.0`.
+git tag on the public platform repository, such as `v1.1.0`. The commands
+below use `v1.1.0`; the newest one is on the
+[releases page](https://github.com/QuarantineAl/platform/releases).
 
 On your laptop:
 
 ```bash title="Laptop"
 gh repo create QualiSoft/platform --private
-git clone --branch v1.0.0 https://github.com/QuarantineAl/platform.git qualisoft-platform
+git clone --branch v1.1.0 https://github.com/QuarantineAl/platform.git qualisoft-platform
 cd qualisoft-platform
 git switch -c main
 git remote rename origin upstream
 git remote add origin git@github.com:QualiSoft/platform.git
 git push -u origin main
+gh repo set-default QualiSoft/platform
 ```
 
 `upstream` is now the public platform, where updates come from, and
 `origin` is your repository. Check with `git remote -v`.
+
+The last line tells `gh` that pull requests in this folder belong to your
+repository. Without it, `gh pr create` aims at the public platform, because
+that is where the clone came from.
 
 Do not use GitHub's Fork button: a fork of a public repository is always
 public, and your repository will describe your servers and hold your
@@ -122,7 +129,7 @@ line, and leave **Allow write access** off.
 Then install, still as root on the dev server:
 
 ```bash title="Dev server, as root"
-curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/v1.0.0/install.sh \
+curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/v1.1.0/install.sh \
   | QUARANTINE_DEPLOY_KEY=/opt/quarantine/keys/repo_deploy_key \
     QUARANTINE_REPO_URL=git@github.com:QualiSoft/platform.git bash
 ```
@@ -230,7 +237,9 @@ quarantine start
 ```
 
 The first run takes a few minutes, most of it Zitadel preparing its
-database. It is done when it prints:
+database. Warnings like `The "N8N_ENCRYPTION_KEY" variable is not set` are
+about apps you have not switched on; ignore them. It is done when it
+prints:
 
 ```text
 [quarantine] quarantine start complete for environment 'dev'

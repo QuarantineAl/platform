@@ -29,6 +29,15 @@ it as `platform 1.1.0`, and `tests/test_version.sh` fails on any other
 shape. Servers read this file, not git tags: they run shallow clones of an
 organization's repository, which has no tags of its own.
 
+Put the new tag in the start guide, so that a new organization starts from
+this release. It is in two places, the `git clone --branch` line and the
+`install.sh` address, and `tests/test_version.sh` fails if either is behind:
+
+```bash
+sed -i.bak -E 's#(--branch |platform/)v[0-9]+\.[0-9]+\.[0-9]+#\1v1.1.0#' docs/site/guides/organizations/start.md
+rm docs/site/guides/organizations/start.md.bak
+```
+
 Add the entry at the top of [CHANGELOG.md](../CHANGELOG.md), under the
 introduction, with all three headings. Write "Nothing." under a heading
 that has nothing:

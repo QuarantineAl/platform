@@ -10,6 +10,13 @@ assert_eq "1" "$(grep -cE '^[0-9]+\.[0-9]+\.[0-9]+$' "$root/VERSION")" "VERSION 
 assert_eq "$(tr -d '[:space:]' < "$root/VERSION")" "$(grep -m1 '^## ' "$root/CHANGELOG.md" | sed 's/^## //')" \
   "VERSION matches the newest entry in CHANGELOG.md"
 
+# A new organization starts from the newest release: the start guide names
+# it in the clone line and in the install.sh address.
+v="v$(tr -d '[:space:]' < "$root/VERSION")"
+start="$root/docs/site/guides/organizations/start.md"
+assert_eq "1" "$(grep -c -- "git clone --branch $v " "$start")" "start guide clones $v"
+assert_eq "1" "$(grep -c "QuarantineAl/platform/$v/install.sh" "$start")" "start guide installs from $v"
+
 repo="$(mk_repo)"
 mkdir -p "$repo/bin" "$repo/lib"
 cp "$root/bin/quarantine" "$repo/bin/"

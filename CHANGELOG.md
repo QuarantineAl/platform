@@ -5,6 +5,43 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.1.0
+
+### Changed
+
+- A new environment no longer includes `infra/edge/oauth2-proxy/compose.yaml`.
+  The file has held no service for a while, only the `edge` network, which
+  other files declare too. It stays, as a stub, until the next major
+  release, so environments that still include it keep starting. Its notes
+  on who can sign in moved to "Add OIDC to an app" in the docs.
+- The start guide uses this release, and the release steps keep it current.
+
+### Fixed
+
+- `quarantine start` no longer prints "stopping '<app>' (no longer in
+  manifest)" for apps that are not running. On a first start that was every
+  app in the catalog.
+- The start guide now runs `gh repo set-default`. Without it, `gh pr create`
+  in an organization's checkout aimed at the public platform repository.
+
+### Do this by hand
+
+Nothing has to be done to take this release. Before the next major release
+(2.0.0), which deletes the file, remove this line and the two comment lines
+above it from every `environments/<env>/compose.yaml` in your repository,
+through a pull request:
+
+```yaml
+  - path: ../../infra/edge/oauth2-proxy/compose.yaml
+```
+
+If you made your repository before this release, also run this once in your
+checkout, with your own repository's name:
+
+```bash
+gh repo set-default QualiSoft/platform
+```
+
 ## 1.0.1
 
 ### Changed

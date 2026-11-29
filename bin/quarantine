@@ -943,6 +943,14 @@ reconcile_apps() {
     done < <(profile_services "$env" "$catalog_name")
 
     if (( ${#svc_list[@]} > 0 )); then
+      # Nothing of this app is running: nothing to stop, and nothing to
+      # say. Without this, a first start reported "stopping" every app in
+      # the catalog. If the check itself fails, stop anyway, as before.
+      local running
+      if running="$(qcompose "$env" --profile "$catalog_name" ps -q "${svc_list[@]}" 2>/dev/null)" \
+        && [[ -z "$running" ]]; then
+        continue
+      fi
       log "stopping '${catalog_name}' (no longer in manifest): ${svc_list[*]}"
       # Explicit service names, not just --profile: `docker compose
       # --profile X stop` with NO service arguments resolves its scope as
@@ -950,8 +958,7 @@ reconcile_apps() {
       # not "only profile X" — so it would also stop traefik, postgres,
       # and zitadel if they happen to be running. Naming the exact
       # services (computed via profile_services, a set difference
-      # against the unprofiled baseline) avoids that entirely. Stopping a
-      # service that was never created is a harmless no-op (verified).
+      # against the unprofiled baseline) avoids that entirely.
       qcompose "$env" --profile "$catalog_name" stop "${svc_list[@]}"
     fi
   done <<< "$catalog_list"
