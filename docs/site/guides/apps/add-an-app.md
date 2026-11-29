@@ -1,0 +1,98 @@
+---
+title: Add an app
+description: Put a new first-party or third-party app into the catalog and run it in an environment.
+sidebar:
+  order: 1
+---
+
+Adding an app has two phases: a **catalog** change in your organization's
+platform repository (for example `QualiSoft/platform`, through a pull
+request), then enabling it **per environment** with `quarantine app add`.
+`scripts/new-app.sh` scaffolds the mechanical part; the rest is a checklist.
+
+## 1. Scaffold
+
+From a checkout of your platform repository on your laptop (needs Bash 4.4+
+and mikefarah `yq`). Use `first-party` for your own app and `third-party`
+for someone else's image:
+
+```text
+scripts/new-app.sh <name> <kind> [--subdomain <sub>] [--image <ref>]
+
+  <name>   catalog/profile name, lowercase, hyphens ok
+  <kind>   third-party | first-party
+  --subdomain  host prefix, default <name>
+  --image      image reference; default CHANGEME-vendor/<name>
+               (first-party: ghcr.io/CHANGEME-org/<name>)
+```
+
+```bash title="Laptop, in QualiSoft/platform, on a branch"
+scripts/new-app.sh billing first-party --image ghcr.io/qualisoft/billing
+```
+
+It refuses to overwrite an existing `apps/<kind>/<name>/` or catalog entry, and
+creates:
+
+- `apps/<kind>/<name>/compose.yaml`: on the `edge` network, Traefik labels for
+  `<subdomain>.${DOMAIN}`, image pinned as `${<APP>_VERSION:-CHANGEME}`, a
+  placeholder healthcheck, `container_name: quarantine-<name>`, and
+  `profiles: [<name>]`.
+- A catalog entry with `kind: app`, `needs_db: false`, `needs_oidc: false`
+  and a `CHANGEME` note: in `catalog.org.yaml` for a first-party app, in
+  `catalog.yaml` for a third-party one. `catalog.yaml` [belongs to the
+  platform](../organizations/what-goes-where.md#who-owns-which-path), so a third-party app you add there is a change to propose to the
+  platform itself rather than to keep in your own copy.
+
+## 2. Fill in the details
+
+| Item | What to do |
+|---|---|
+| Image and healthcheck | Replace every `CHANGEME` in the compose file. Keep `${<APP>_VERSION}` so `--version` works. Use a real healthcheck; `quarantine start` waits on core services, and CI waits on app health. |
+| `needs_db: true` | `provisioners/postgres.sh` creates a database and role named after the app (hyphens become underscores) and stores the password at `.apps["<name>"].db_password`. To get it into your container, add `generated_secrets: [{key: db_password, env: DATABASE_PASSWORD_<APP>, generator: alnum32}]` and reference `${DATABASE_PASSWORD_<APP>}` (n8n does this). |
+| `needs_bucket: true` | `garage` must be in the same manifest. `quarantine start` brings Garage up first, then `provisioners/garage.sh` creates a bucket named after the app and a key that can only use that bucket, stored at `.apps["<name>"].s3_access_key_id` / `s3_secret_access_key`. Reference `${S3_BUCKET_<APP>}`, `${S3_ACCESS_KEY_ID_<APP>}` and `${S3_SECRET_ACCESS_KEY_<APP>}` in your compose file. Endpoint: `http://garage:3900` inside the platform, `https://s3.${DOMAIN}` outside; region `garage`; turn on path-style addressing in your S3 client. |
+| `needs_oidc: true` | Add `oidc_redirect_uris`. `quarantine start` creates the Zitadel application and exports `OIDC_CLIENT_ID_<APP>` / `OIDC_CLIENT_SECRET_<APP>`. Then follow [Add OIDC to an app](add-oidc.md). |
+| App-owned random secrets | Declare them under `generated_secrets` (`key`, `env`, `generator: hex32` or `alnum32`). Generated once on first `start`, stored in `secrets.sops.yaml`, never regenerated. |
+| Secrets you supply (API keys) | Not generated. Put them in `environments/<env>/apps/<name>.sops.env` and load that app's decrypted `<name>.env` with `env_file` (`required: false`) in its compose file ([Secrets](../secrets.md#secrets-you-supply-for-one-app)). |
+| Compose graph | Add `- path: ../../apps/<kind>/<name>/compose.yaml` to each existing `environments/<env>/compose.yaml` that should be able to run it. A third-party app also goes in `environments/_template/compose.yaml`; a first-party app does not (the template lists no organization apps). Environment copies are not re-synced from the template. |
+
+`<APP>` is the name upper-cased with hyphens turned into underscores
+(`my-app` becomes `MY_APP`).
+
+Open a pull request. CI (`lint-and-validate.yml`) runs shellcheck, checks
+the catalog (both files), and runs `docker compose config` on the template
+graph.
+
+## 3. Enable it in an environment
+
+After the PR is merged, on the VM (dev first):
+
+```bash title="dev server"
+cd /opt/quarantine/repo && git pull --ff-only     # or wait for deploy.yml
+quarantine app add billing --version 1.2.3
+quarantine start
+quarantine status
+docker logs -f quarantine-billing
+```
+
+`app add` stops with an error if `environments/dev/compose.yaml` has no
+`include:` line for the app's compose file; add it first (step 2).
+
+`app add` only edits `environments/dev/manifest.yaml`. Commit that change (and
+`secrets.sops.yaml` if `start` generated secrets) in a PR, or the host's
+checkout stays dirty and the next deploy refuses to run.
+
+Create a DNS record only if `<subdomain>.<domain>` is not already covered by the
+wildcard record.
+
+## First-party apps and CI
+
+A first-party app's images are built and deployed by its own repository's
+workflows. Two-image apps (backend + frontend) can call the reusable
+`deploy-app.yml`; apps of another shape need their own workflows. See [Deploys](deploy.md).
+
+## Removing an app from an environment
+
+```bash
+quarantine app remove billing
+quarantine start          # stops its containers; volumes and Zitadel app are kept
+```

@@ -1,0 +1,185 @@
+# Lint and validate. Two independent, narrow checks:
+#
+#   1. shellcheck — every shell script in the repo, at warning severity
+#      with -x (follow sourced files where possible). severity=warning
+#      already excludes the one accepted info-level finding (SC1091 in
+#      every script that `source`s ../lib/common.sh via a
+#      dynamically-resolved path shellcheck can't follow at lint time —
+#      known, accepted, not fixable, not worth a special-case suppression
+#      syntax on top of the severity filter that already handles it).
+#
+#   2. compose-validate — reads the app catalog (catalog.yaml plus
+#      catalog.org.yaml when present) the way the CLI does, then runs
+#      `docker compose config` with every profile on
+#      environments/_template/compose.yaml and on each
+#      environments/<env>/compose.yaml that exists, to structurally
+#      validate the assembled compose graph (include: resolution, var
+#      interpolation, profile gating) parses and merges cleanly. This needs
+#      *some* value for every ${VAR} the included fragments reference —
+#      those vars only get real values once `quarantine init`/`start` has
+#      generated an actual environment .env from secrets.sops.yaml, which
+#      doesn't exist in CI — so this step uses dummy placeholder values
+#      from tests/fixtures/ci.env, plus extensions/tests/ci.env for an
+#      organization's own apps when it exists. This validates shape
+#      only: it does not (and can't, without a live target host) confirm
+#      the stack actually boots, that Traefik gets real certs, or that any
+#      provisioner/OIDC/DB wiring behaves — see docs/architecture.md for
+#      what's still missing.
+#
+# `quarantine` itself (init/start/app add/remove/status/upgrade/destroy)
+# isn't exercised end-to-end here — there's no CI stand-in yet for a real
+# target server with Docker, open :80/:443, and a Cloudflare-delegated
+# domain. That is still tested by hand.
+
+name: lint-and-validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shellcheck:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: shellcheck every shell script in the repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep this list in step with the repo — a script added without a
+          # line here is simply never linted (this has happened before).
+          scripts=(
+            install.sh
+            bin/quarantine
+            provisioners/postgres.sh
+            provisioners/garage.sh
+            provisioners/zitadel.sh
+            provisioners/backup.sh
+            scripts/new-app.sh
+            scripts/export-core.sh
+            scripts/check-core-tree.sh
+            scripts/install-deps.sh
+            scripts/docs-relative-links.sh
+            lib/common.sh
+            lib/catalog.sh
+            lib/envfile.sh
+            lib/appenv.sh
+            lib/extensions.sh
+            lib/versions.sh
+            lib/repoaccess.sh
+            infra/ci/github-runner/watchdog.sh
+            tests/run.sh
+            tests/helpers.sh
+            tests/compose-snapshot.sh
+            tests/test_harness.sh
+            tests/test_catalog.sh
+            tests/test_envfile.sh
+            tests/test_runner_configure.sh
+            tests/test_secrets_set.sh
+            tests/test_appenv.sh
+            tests/test_extensions.sh
+            tests/test_cli_extensions.sh
+            tests/test_version.sh
+            tests/test_app_add.sh
+            tests/test_export_core.sh
+            tests/test_backup_paths.sh
+            tests/test_install_deps.sh
+            tests/test_deploy_workflow.sh
+            tests/test_repoaccess.sh
+            tests/test_docs.sh
+          )
+          # The organization's extensions are picked up by folder, so a new
+          # one is linted without editing this list.
+          shopt -s nullglob
+          scripts+=(extensions/commands/*.sh extensions/hooks/*.sh extensions/lib/*.sh extensions/tests/*.sh)
+          # -x: follow sourced files where shellcheck can resolve the path.
+          # severity=warning: fail on warning-or-above only — this is what
+          # excludes the one accepted info-level SC1091 finding described
+          # above without needing a per-file/per-line suppression.
+          shellcheck --severity=warning -x "${scripts[@]}"
+
+  compose-validate:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Same checks the CLI makes: valid YAML, no app in both files, and
+      # every compose_path exists.
+      - name: Check the app catalog
+        shell: bash
+        run: |
+          set -euo pipefail
+          source lib/common.sh
+          source lib/catalog.sh
+          catalog_init "$PWD"
+          # Read into a variable first: a yq error inside `< <(...)` would
+          # be ignored, and a broken catalog.yaml would pass.
+          paths="$(yq eval '.apps[].compose_path' "$QUARANTINE_CATALOG_FILE")"
+          missing=0
+          while IFS= read -r path; do
+            [[ -n "$path" ]] || continue
+            [[ -f "$path" ]] || { echo "::error::catalog compose_path not found: $path"; missing=1; }
+          done <<< "$paths"
+          exit "$missing"
+
+      # The template always; each environment's compose.yaml that exists
+      # (an organization's environments include its own apps).
+      - name: docker compose config (all profiles)
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(environments/_template/compose.yaml)
+          for f in environments/*/compose.yaml; do
+            [[ "$f" == environments/_template/* ]] || files+=("$f")
+          done
+          # Dummy values: the core's, then the organization's own when it
+          # has them (same as tests/compose-snapshot.sh).
+          env_files=(--env-file "$GITHUB_WORKSPACE/tests/fixtures/ci.env")
+          if [[ -f extensions/tests/ci.env ]]; then
+            env_files+=(--env-file "$GITHUB_WORKSPACE/extensions/tests/ci.env")
+          fi
+          for f in "${files[@]}"; do
+            echo "::group::$f"
+            docker compose \
+              "${env_files[@]}" \
+              --profile '*' \
+              -f "$f" \
+              config --quiet
+            echo "::endgroup::"
+          done
+
+  tests:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # bin/quarantine refuses to run without sops and age-keygen, and
+      # tests/test_secrets_set.sh uses both. Same sops pin as install.sh.
+      - name: Install sops and age
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^SOPS_VERSION="\(.*\)"$/\1/p' install.sh)"
+          sha="$(sed -n 's/^SOPS_SHA256_AMD64="\(.*\)"$/\1/p' install.sh)"
+          curl -fsSL -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${version}/sops-v${version}.linux.amd64"
+          echo "${sha}  /tmp/sops" | sha256sum -c -
+          sudo install -m 0755 /tmp/sops /usr/local/bin/sops
+          sudo apt-get update -q && sudo apt-get install -y -q age
+
+      # Runs every tests/test_*.sh. See tests/helpers.sh for the helpers.
+      - name: Run tests
+        shell: bash
+        run: tests/run.sh

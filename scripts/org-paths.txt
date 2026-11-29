@@ -1,0 +1,15 @@
+# Paths that belong to the organization running this platform, not to the
+# core. scripts/export-core.sh leaves them out of the core tree and
+# scripts/check-core-tree.sh fails if one shows up there.
+# One path per line, relative to the repo root. A trailing / means a folder.
+environments/dev/
+environments/prod/
+environments/test/
+apps/first-party/
+extensions/
+catalog.org.yaml
+.sops.yaml
+.github/workflows/deploy.yml
+docs.yaml
+docs/superpowers/
+docs/org/

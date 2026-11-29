@@ -1,0 +1,1813 @@
+#!/usr/bin/env bash
+# bin/quarantine — the CLI. See docs/architecture.md for the overall
+# design; this file implements the command surface only.
+#
+# Conventions:
+#   - QUARANTINE_HOME is where THIS script resolves to (following
+#     symlinks — install.sh symlinks this file into PATH from wherever it
+#     clones the repo). Used only by `init`, before any config exists.
+#   - Every other command loads /opt/quarantine/quarantine.yaml (override:
+#     QUARANTINE_CONFIG_FILE) via load_config, which sets QUARANTINE_REPO,
+#     QUARANTINE_ENV, DOMAIN, ACME_EMAIL for the rest of the run.
+#   - All compose invocations go through qcompose() (lib/common.sh) —
+#     never call `docker compose` directly here.
+#   - Secrets are decrypted once per command (to tmpfs, wiped on EXIT) and
+#     threaded through as a plaintext-file argument; nothing here ever
+#     writes decrypted secrets to a non-tmpfs path.
+
+set -euo pipefail
+
+_resolve_real_dir() {
+  local src="$1" dir
+  while [[ -h "$src" ]]; do
+    dir="$(cd -P "$(dirname "$src")" >/dev/null 2>&1 && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="${dir}/${src}"
+  done
+  cd -P "$(dirname "$src")" >/dev/null 2>&1 && pwd
+}
+
+QUARANTINE_BIN_DIR="$(_resolve_real_dir "${BASH_SOURCE[0]}")"
+QUARANTINE_HOME="$(cd -P "${QUARANTINE_BIN_DIR}/.." >/dev/null 2>&1 && pwd)"
+
+# shellcheck source=../lib/common.sh
+source "${QUARANTINE_HOME}/lib/common.sh"
+# shellcheck source=../lib/catalog.sh
+source "${QUARANTINE_HOME}/lib/catalog.sh"
+# shellcheck source=../lib/envfile.sh
+source "${QUARANTINE_HOME}/lib/envfile.sh"
+# shellcheck source=../lib/appenv.sh
+source "${QUARANTINE_HOME}/lib/appenv.sh"
+# shellcheck source=../lib/extensions.sh
+source "${QUARANTINE_HOME}/lib/extensions.sh"
+# shellcheck source=../lib/repoaccess.sh
+source "${QUARANTINE_HOME}/lib/repoaccess.sh"
+
+require_bash4
+require_cmd docker yq sops age-keygen curl git flock
+docker compose version >/dev/null 2>&1 || die "docker compose (v2 plugin) is required"
+
+QUARANTINE_CONFIG_FILE="${QUARANTINE_CONFIG_FILE:-/opt/quarantine/quarantine.yaml}"
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+
+# load_config — reads QUARANTINE_CONFIG_FILE, exports QUARANTINE_REPO,
+# QUARANTINE_ENV, DOMAIN, ACME_EMAIL for every command except `init`.
+load_config() {
+  [[ -f "$QUARANTINE_CONFIG_FILE" ]] || die "no config at ${QUARANTINE_CONFIG_FILE} — run 'quarantine init' first"
+  QUARANTINE_REPO="$(yq_get "$QUARANTINE_CONFIG_FILE" '.repo')"
+  QUARANTINE_ENV="$(yq_get "$QUARANTINE_CONFIG_FILE" '.env')"
+  DOMAIN="$(yq_get "$QUARANTINE_CONFIG_FILE" '.domain')"
+  ACME_EMAIL="$(yq_get "$QUARANTINE_CONFIG_FILE" '.email')"
+  [[ -n "$QUARANTINE_REPO" && -n "$QUARANTINE_ENV" && -n "$DOMAIN" ]] \
+    || die "invalid/incomplete config at ${QUARANTINE_CONFIG_FILE}"
+  [[ -d "$QUARANTINE_REPO" ]] || die "configured repo not found: ${QUARANTINE_REPO}"
+  export QUARANTINE_REPO QUARANTINE_ENV DOMAIN ACME_EMAIL
+  # Work out the app catalog once; provisioners inherit the same file.
+  catalog_init "$QUARANTINE_REPO"
+}
+
+# catalog_names — every app name in the catalog, one per line.
+catalog_names() {
+  yq eval '.apps[].name' "$(catalog_file "$QUARANTINE_REPO")"
+}
+
+# catalog_field <name> <field> — one field of one catalog entry.
+catalog_field() {
+  local name="$1" field="$2"
+  yq eval ".apps[] | select(.name == \"${name}\") | .${field}" "$(catalog_file "$QUARANTINE_REPO")"
+}
+
+# ---------------------------------------------------------------------------
+# init
+# ---------------------------------------------------------------------------
+
+init_usage() {
+  cat <<'EOF'
+Usage: quarantine init [--domain DOMAIN] [--env NAME] [--email EMAIL] [--cf-token TOKEN] [--age-key-file PATH]
+
+One-time, interactive setup (--domain/--env/--email/--cf-token required for
+non-interactive/CI use; --age-key-file additionally required non-interactively
+when restoring an environment whose secrets.sops.yaml already exists and no
+age key is yet present on this host):
+preflight, age key restore-or-generate, environment creation from
+_template, initial secrets generate-or-restore, writes
+/opt/quarantine/quarantine.yaml, and a best-effort (non-blocking) DNS check.
+EOF
+}
+
+cmd_init() {
+  local domain="" env_name="" email="" cf_token="" age_key_file_in=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --domain) domain="${2:?--domain requires a value}"; shift 2 ;;
+      --env) env_name="${2:?--env requires a value}"; shift 2 ;;
+      --email) email="${2:?--email requires a value}"; shift 2 ;;
+      --cf-token) cf_token="${2:?--cf-token requires a value}"; shift 2 ;;
+      --age-key-file) age_key_file_in="${2:?--age-key-file requires a value}"; shift 2 ;;
+      -h|--help) init_usage; return 0 ;;
+      *) die "unknown argument to init: $1" ;;
+    esac
+  done
+
+  local repo_root="$QUARANTINE_HOME"
+  [[ -d "${repo_root}/.git" ]] || warn "no ${repo_root}/.git found — proceeding anyway, but 'quarantine upgrade' needs a git checkout"
+  # init runs before any config exists, so load_config has not done this.
+  catalog_init "$repo_root"
+
+  if [[ -z "$env_name" ]]; then
+    if [[ -t 0 ]]; then
+      read -r -p "Environment name [prod]: " env_name
+      env_name="${env_name:-prod}"
+    else
+      die "--env is required when not running interactively"
+    fi
+  fi
+  [[ "$env_name" =~ ^[a-z][a-z0-9-]*$ ]] || die "invalid environment name '${env_name}': lowercase letters, digits, hyphens only, must start with a letter"
+
+  acquire_lock "$repo_root" "$env_name"
+
+  if [[ -z "$domain" ]]; then
+    if [[ -t 0 ]]; then
+      read -r -p "Domain (e.g. example.com): " domain
+    else
+      die "--domain is required when not running interactively"
+    fi
+  fi
+  [[ -n "$domain" ]] || die "domain must not be empty"
+
+  if [[ -z "$email" ]]; then
+    if [[ -t 0 ]]; then
+      read -r -p "ACME/admin email: " email
+    else
+      die "--email is required when not running interactively"
+    fi
+  fi
+  [[ -n "$email" ]] || die "email must not be empty"
+
+  local env_dir="${repo_root}/environments/${env_name}"
+  local template_dir="${repo_root}/environments/_template"
+  local secrets_file="${repo_root}/environments/${env_name}/secrets.sops.yaml"
+
+  mkdir -p "$QUARANTINE_KEYS_DIR"
+  local age_key
+  age_key="$(age_key_path "$env_name")"
+
+  if [[ -f "$age_key" ]]; then
+    log "using existing age key at ${age_key}"
+  elif [[ -n "$age_key_file_in" ]]; then
+    [[ -f "$age_key_file_in" ]] || die "--age-key-file path not found: ${age_key_file_in}"
+    # Pre-create at 0600 before writing content: a plain `cat > file` only
+    # sets the default (umask-derived) mode when CREATING the file, leaving
+    # a world-readable window on a permissive umask until a later chmod.
+    install -m 600 /dev/null "$age_key"
+    cat "$age_key_file_in" > "$age_key"
+    log "restored age key for '${env_name}' from ${age_key_file_in}"
+  else
+    local choice="g"
+    if [[ -t 0 ]]; then
+      read -r -p "No age key found for '${env_name}'. [g]enerate new or [r]estore from backup? [g]: " choice
+      choice="${choice:-g}"
+    fi
+    case "$choice" in
+      r|R)
+        log "paste the age private key, then press Ctrl-D:"
+        install -m 600 /dev/null "$age_key"
+        cat > "$age_key"
+        ;;
+      *)
+        log "generating a new age key for '${env_name}'"
+        age-keygen -o "$age_key" 2>/dev/null
+        chmod 600 "$age_key"
+        ;;
+    esac
+  fi
+
+  local age_public
+  age_public="$(age-keygen -y "$age_key")"
+
+  if [[ ! -d "$env_dir" ]]; then
+    log "creating environment '${env_name}' from _template"
+    mkdir -p "$env_dir"
+    cp "${template_dir}/compose.yaml" "${env_dir}/compose.yaml"
+    cp "${template_dir}/manifest.yaml" "${env_dir}/manifest.yaml"
+  else
+    log "environment '${env_name}' already exists at ${env_dir}"
+  fi
+
+  if [[ -f "$secrets_file" ]]; then
+    log "secrets.sops.yaml already exists for '${env_name}' — verifying it decrypts"
+    local verify_tmp
+    verify_tmp="$(secrets_decrypt_to_tmpfs "$repo_root" "$env_name")"
+    trap_add "shred_file '${verify_tmp}'"
+    verify_secrets_complete "$verify_tmp"
+    shred_file "$verify_tmp"
+    log "secrets verified OK (restore flow)"
+    # Only now, having proven this age key actually decrypts the existing
+    # ciphertext, sync .sops.yaml's recipient for this path — never before
+    # verification, since writing it first would let a wrong/stale key
+    # permanently overwrite a working recipient with no rollback.
+    ensure_sops_rule "$repo_root" "$env_name" "$age_public"
+  else
+    # No secrets exist yet: the rule must be in place before generate_secrets
+    # can encrypt anything, since sops resolves the recipient purely from
+    # .sops.yaml, not from SOPS_AGE_KEY_FILE.
+    ensure_sops_rule "$repo_root" "$env_name" "$age_public"
+    generate_secrets "$repo_root" "$env_name" "$cf_token"
+    log "remember to git add/commit/push environments/${env_name}/secrets.sops.yaml (and .sops.yaml if this is the first environment of its name)"
+  fi
+
+  mkdir -p "$(dirname "$QUARANTINE_CONFIG_FILE")"
+  cat > "$QUARANTINE_CONFIG_FILE" <<EOF
+repo: ${repo_root}
+env: ${env_name}
+domain: ${domain}
+email: ${email}
+EOF
+  chmod 600 "$QUARANTINE_CONFIG_FILE"
+  log "wrote ${QUARANTINE_CONFIG_FILE}"
+
+  local public_ip
+  public_ip="$(resolve_public_ip)"
+  if [[ -n "$public_ip" ]]; then
+    check_dns "${domain}" "$public_ip" || true
+    check_dns "auth.${domain}" "$public_ip" || true
+  else
+    warn "could not determine this host's public IP — skipping DNS check"
+  fi
+
+  log "init complete for environment '${env_name}'. Next: quarantine start"
+}
+
+# ensure_sops_rule <repo_root> <env> <age_public_key>
+# Idempotent by AGE VALUE, not just path presence: the repo ships
+# placeholder creation_rules for environments/dev/.* and environments/prod/.*
+# (age1CHANGEME...) so a fresh clone's .sops.yaml already has a rule
+# matching those two path_regexes — checking presence alone would treat
+# that placeholder as "already configured" and never write the real,
+# just-generated key. Comparing the actual age value catches that case (and
+# a stale key left over from a prior key rotation) and updates the rule in
+# place instead of silently skipping it.
+ensure_sops_rule() {
+  local repo_root="$1" env="$2" age_public="$3"
+  local sops_file="${repo_root}/.sops.yaml"
+  local path_regex="environments/${env}/.*"
+  local existing_age
+
+  [[ -f "$sops_file" ]] || die ".sops.yaml not found at ${sops_file}"
+
+  existing_age="$(yq eval ".creation_rules[] | select(.path_regex == \"${path_regex}\") | .age" "$sops_file")"
+
+  if [[ "$existing_age" == "$age_public" ]]; then
+    log ".sops.yaml already has the correct rule for '${env}'"
+    return 0
+  fi
+
+  if [[ -z "$existing_age" ]]; then
+    yq eval -i ".creation_rules += [{\"path_regex\": \"${path_regex}\", \"age\": \"${age_public}\"}]" "$sops_file"
+    log "added .sops.yaml rule for '${env}'"
+  else
+    yq eval -i "(.creation_rules[] | select(.path_regex == \"${path_regex}\") | .age) = \"${age_public}\"" "$sops_file"
+    log "updated .sops.yaml rule for '${env}' to the current age key (previous value was stale or a placeholder)"
+  fi
+}
+
+# Keys that generate_secrets always fills with a real (non-empty,
+# non-placeholder) value — everything in secrets.example.yaml EXCEPT the
+# OIDC client id/secret keys, which are legitimately empty until
+# provisioners/zitadel.sh runs. Shared by generate_secrets (which
+# sets them) and verify_secrets_complete (which checks a restored file
+# actually has them).
+REQUIRED_SECRET_KEYS=(
+  '.core.postgres.admin_password'
+  '.core.zitadel.masterkey'
+  '.core.zitadel.admin_password'
+  '.core.zitadel.db_password'
+  '.core.traefik.cloudflare_api_token'
+  '.core.oauth2_proxy.cookie_secret'
+)
+
+# verify_secrets_complete <plaintext_file>
+# Dies if any REQUIRED_SECRET_KEYS entry is missing, empty, or still a
+# template "CHANGEME..." placeholder. Used by cmd_init's restore-flow
+# verification, which otherwise only proves the file DECRYPTS — not that
+# it's actually complete under the current schema (a backup taken before a
+# key was added, or hand-encrypted straight from secrets.example.yaml
+# without filling it in, would otherwise pass silently and fail piecemeal,
+# confusingly, much later during `quarantine start`).
+verify_secrets_complete() {
+  local plaintext="$1" key val
+  local -a bad=()
+  for key in "${REQUIRED_SECRET_KEYS[@]}"; do
+    val="$(secrets_get "$plaintext" "$key")"
+    [[ -z "$val" || "$val" == CHANGEME* ]] && bad+=("$key")
+  done
+  if (( ${#bad[@]} > 0 )); then
+    die "secrets.sops.yaml is missing or has placeholder values for: ${bad[*]} — this backup may predate the current schema (see environments/_template/secrets.example.yaml)"
+  fi
+}
+
+# generate_secrets <repo_root> <env> <cf_token>
+# Builds a fresh secrets.sops.yaml from environments/_template/secrets.example.yaml:
+# every key is explicitly classified as generated, operator-supplied, or
+# deferred to a later step — see the comment block below for the full
+# list, kept in lockstep with secrets.example.yaml's structure. Plaintext
+# only ever exists in a 0600 tmpfs tempfile, shredded on EXIT.
+generate_secrets() {
+  local repo_root="$1" env="$2" cf_token="$3"
+  local template="${repo_root}/environments/_template/secrets.example.yaml"
+  local secrets_file="${repo_root}/environments/${env}/secrets.sops.yaml"
+  local age_key
+  age_key="$(age_key_path "$env")"
+
+  [[ -f "$template" ]] || die "secrets template not found: $template"
+
+  if [[ -z "$cf_token" ]]; then
+    if [[ -t 0 ]]; then
+      read -r -s -p "Cloudflare API token (Zone / DNS / Edit and Zone / Zone / Read, scoped to this domain): " cf_token
+      echo >&2
+    else
+      die "--cf-token is required when not running interactively (no existing secrets to restore)"
+    fi
+  fi
+  [[ -n "$cf_token" ]] || die "Cloudflare API token must not be empty"
+
+  local tmp_dir="/dev/shm"
+  [[ -d "$tmp_dir" && -w "$tmp_dir" ]] || tmp_dir="${TMPDIR:-/tmp}"
+  local tmp
+  tmp="$(mktemp "${tmp_dir%/}/quarantine-secrets-gen.XXXXXX")"
+  chmod 600 "$tmp"
+  trap_add "shred_file '${tmp}'"
+
+  cp "$template" "$tmp"
+
+  # --- generated (random, 32 chars, plain alphanumeric) -------------------
+  # Driven off REQUIRED_SECRET_KEYS (minus the two keys special-cased
+  # below) rather than its own separately-maintained list, so this can
+  # never drift out of sync with verify_secrets_complete's notion of
+  # what's required (see that function's comment for why that drift is a
+  # real, previously-hit failure mode).
+  local key generated
+  for key in "${REQUIRED_SECRET_KEYS[@]}"; do
+    case "$key" in
+      '.core.zitadel.admin_password'|'.core.traefik.cloudflare_api_token') continue ;;
+    esac
+    generated="$(gen_password 32)"
+    [[ -n "$generated" ]] || die "gen_password produced an empty value for ${key} (is /dev/urandom available?)"
+    yq eval -i "${key} = \"${generated}\"" "$tmp"
+  done
+
+  # --- generated, complexity-required (Zitadel's own password policy
+  # rejects a plain-alphanumeric first-instance admin password for
+  # lacking a symbol) --------------------------------------------------
+  generated="$(gen_password_complex 32)"
+  [[ -n "$generated" ]] || die "gen_password_complex produced an empty value for .core.zitadel.admin_password"
+  yq eval -i ".core.zitadel.admin_password = \"${generated}\"" "$tmp"
+
+  # --- operator-supplied --------------------------------------------------
+  # strenv(), not string interpolation into the expression: cf_token is
+  # arbitrary operator input (unlike the generated values above), and a
+  # literal `"` in it would otherwise break out of the intended yq string
+  # literal. strenv() injects an environment variable's value as a string
+  # without needing any expression-syntax escaping at all.
+  QUARANTINE_CF_TOKEN_VALUE="$cf_token" yq eval -i \
+    '.core.traefik.cloudflare_api_token = strenv(QUARANTINE_CF_TOKEN_VALUE)' "$tmp"
+
+  # --- deferred: filled in once Zitadel is up and provisioners run, or
+  # (github_runner.pat) supplied later by hand for the dev environment only
+  # — see secrets.example.yaml's own comment on that key -------------------
+  for key in \
+    '.core.zitadel.provisioner_pat' \
+    '.core.github_runner.pat'
+  do
+    yq eval -i "${key} = \"\"" "$tmp"
+  done
+
+  # Every catalog app with needs_oidc:true gets its own deferred
+  # apps.<name>.oidc_client_id/oidc_client_secret pair — driven off
+  # catalog.yaml, not a hardcoded per-app list (this used to only cover
+  # uptime-kuma). Same reasoning as the version_vars derivation in
+  # generate_env_file below: a new needs_oidc app needs this function
+  # untouched.
+  local oidc_apps oidc_app
+  oidc_apps="$(yq eval '.apps[] | select(.needs_oidc == true) | .name' "$(catalog_file "$repo_root")")" \
+    || die "failed to read catalog.yaml for needs_oidc apps — check for syntax errors"
+  while IFS= read -r oidc_app; do
+    [[ -z "$oidc_app" ]] && continue
+    yq eval -i ".apps[\"${oidc_app}\"].oidc_client_id = \"\"" "$tmp"
+    yq eval -i ".apps[\"${oidc_app}\"].oidc_client_secret = \"\"" "$tmp"
+  done <<< "$oidc_apps"
+
+  # --filename-override tells sops which path to match .sops.yaml's
+  # creation_rules against — sops otherwise matches against the path of
+  # the file it's actually reading, which is this tmpfs tempfile, not the
+  # real destination, and would fail to find a matching rule at all.
+  #
+  # Encrypt to a tempfile IN THE SAME DIRECTORY as secrets_file, then
+  # atomically rename it into place — never redirect `sops --encrypt`
+  # straight into secrets_file. A bare `>` redirect truncates/creates the
+  # destination before sops produces any output, so an interruption
+  # (SIGINT/SIGKILL/disk-full) mid-encrypt leaves a truncated file at the
+  # real path; cmd_init would then see it "exists" on the next run and take
+  # the restore-verify branch instead of ever regenerating, failing with a
+  # misleading "check age key" error instead of the real cause. Same-
+  # directory tempfile + mv guarantees the rename is atomic (same
+  # filesystem), so the destination is either the old state or the fully
+  # new one — never a partial write.
+  local encrypted_tmp
+  encrypted_tmp="$(mktemp "${secrets_file}.XXXXXX")"
+  if ! SOPS_AGE_KEY_FILE="$age_key" sops --encrypt \
+    --config "${repo_root}/.sops.yaml" \
+    --input-type yaml --output-type yaml \
+    --filename-override "$secrets_file" \
+    "$tmp" > "$encrypted_tmp"; then
+    rm -f "$encrypted_tmp"
+    die "sops encryption failed for '${env}' — no partial file was left at ${secrets_file}"
+  fi
+  chmod 600 "$encrypted_tmp"
+  mv "$encrypted_tmp" "$secrets_file"
+  log "generated and encrypted secrets for '${env}'"
+}
+
+# ---------------------------------------------------------------------------
+# start
+# ---------------------------------------------------------------------------
+
+cmd_start() {
+  load_config
+  local repo_root="$QUARANTINE_REPO" env="$QUARANTINE_ENV"
+  local env_dir="${repo_root}/environments/${env}"
+  local manifest="${env_dir}/manifest.yaml"
+
+  [[ -d "$env_dir" ]] || die "environment '${env}' not found at ${env_dir} — run 'quarantine init' first"
+  [[ -f "$manifest" ]] || die "no manifest.yaml for environment '${env}': ${manifest}"
+
+  acquire_lock "$repo_root" "$env"
+
+  ensure_edge_network
+
+  local plaintext
+  plaintext="$(secrets_decrypt_to_tmpfs "$repo_root" "$env")"
+  trap_add "shred_file '${plaintext}'"
+
+  generate_env_file "$repo_root" "$env" "$plaintext" "$manifest"
+  # Per-app secrets: environments/<env>/apps/<app>.sops.env -> <app>.env
+  appenv_sync "$repo_root" "$env"
+
+  _start_hook pre-start "$repo_root" "$env" "$plaintext"
+
+  log "starting traefik"
+  qcompose "$env" up -d traefik
+  wait_healthy "quarantine-traefik"
+
+  log "starting postgres"
+  qcompose "$env" up -d postgres
+  wait_healthy "quarantine-postgres"
+
+  "${repo_root}/provisioners/postgres.sh" "$repo_root" "$env" "$plaintext" zitadel
+
+  log "starting zitadel"
+  qcompose "$env" up -d zitadel-api zitadel-login
+  wait_healthy "quarantine-zitadel-api"
+  wait_healthy "quarantine-zitadel-login"
+
+  "${repo_root}/provisioners/zitadel.sh" ensure-features "$repo_root" "$env" "$plaintext"
+
+  # Observability (otel-collector + the six-service SigNoz stack) is OPT-IN
+  # per environment, via `observability: true` in that environment's
+  # manifest.yaml. It used to come up unconditionally on every start, which
+  # is ~1.48 GiB of the ~2.0 GiB shared-infra footprint — the single largest
+  # line item on a host that also has to fit its apps, and dead weight on
+  # an environment nobody is currently instrumenting.
+  #
+  # DELIBERATELY SKIP-ONLY: `false` means "do not bring it up", never "tear
+  # it down". This is a considered deviation from how manifest apps are
+  # reconciled a few lines below, where dropping an app also stops it. The
+  # reason is blast radius: observability is frequently brought up by hand
+  # while debugging something, and a reconcile loop that silently killed a
+  # running SigNoz stack — on prod, mid-investigation, as a side effect of an
+  # unrelated `quarantine start` — is a far worse failure than leaving seven
+  # containers running. Turning it off is therefore two explicit steps: set
+  # the flag false, then stop it yourself. `quarantine status` still lists
+  # those containers and `quarantine destroy` still removes them, precisely
+  # so a stack running against a false flag stays visible and removable.
+  local observability_enabled
+  observability_enabled="$(yq_get "$manifest" '.observability')"
+  if [[ "$observability_enabled" == "true" ]]; then
+    log "starting observability"
+    qcompose "$env" --profile observability up -d
+  else
+    log "observability not enabled for '${env}' — skipping (set 'observability: true' in environments/${env}/manifest.yaml to enable)"
+    log "note: this never stops observability that is already running — 'quarantine status' will still show it"
+  fi
+
+  # No manifest flag for this on purpose: whether the CI runner exists for
+  # an environment is decided by that environment's own compose.yaml
+  # include graph (infra/ci/github-runner/ is added by hand per environment
+  # — see that fragment's own comment), never by a toggle here. Checking the
+  # assembled service list is what actually reflects that.
+  #
+  # Matches `runner` AND any `runner-<suffix>` service (e.g.
+  # runner-platform-deploy, a second isolated instance for this repo's own
+  # deploy.yml — see infra/ci/github-runner/compose.yaml's own
+  # comment on why a second runner pool exists at all), not just the one
+  # literal name: the same "assembled service list decides, not a hardcoded
+  # name" reasoning above applies equally to every runner-shaped service
+  # here, and a second one silently never starting because this only ever
+  # checked for exactly "runner" would be exactly the kind of drift that
+  # reasoning exists to prevent.
+  #
+  # QUARANTINE_SKIP_RUNNER opts out of touching ANY runner service. Set by
+  # this repo's own .github/workflows/deploy.yml, which is the one
+  # workflow that calls `quarantine start` FROM INSIDE a job running on one
+  # of these very runner pools. The hazard: `up -d` recreating the
+  # container mid-job kills the job that's doing the recreating (confirmed
+  # empirically — a live job got "The operation was canceled" when its own
+  # container got torn down and replaced out from under it). A human
+  # operator running `quarantine start` directly on the host has no such
+  # self-reference problem and still gets every runner pool reconciled
+  # normally.
+  if [[ "${QUARANTINE_SKIP_RUNNER:-false}" == "true" ]]; then
+    log "skipping ci runner pool reconciliation (QUARANTINE_SKIP_RUNNER=true)"
+  else
+    local runner_service
+    for runner_service in $(qcompose "$env" config --services 2>/dev/null | grep -E '^runner(-.*)?$'); do
+      log "starting ci runner pool: ${runner_service}"
+      qcompose "$env" up -d "$runner_service"
+    done
+  fi
+
+  ensure_ghcr_login "$plaintext"
+
+  reconcile_apps "$repo_root" "$env" "$manifest" "$plaintext"
+
+  _start_hook post-start "$repo_root" "$env" "$plaintext"
+
+  log "quarantine start complete for environment '${env}'"
+}
+
+# _start_hook <hook> <repo_root> <env> <plaintext> — runs
+# extensions/hooks/<hook>.sh if the organization has one. A failing hook
+# stops `start`. No hook: nothing happens and nothing is printed.
+_start_hook() {
+  local hook="$1" repo_root="$2" env="$3" plaintext="$4" rc=0
+  [[ -f "${repo_root}/extensions/hooks/${hook}.sh" ]] || return 0
+  log "running extensions/hooks/${hook}.sh"
+  ext_run_hook "$repo_root" "$hook" "$repo_root" "$env" "$plaintext" || rc=$?
+  (( rc == 0 )) || die "extensions/hooks/${hook}.sh failed (exit ${rc}) — stopping start"
+}
+
+ensure_edge_network() {
+  if docker network inspect edge >/dev/null 2>&1; then
+    log "edge network already exists"
+  else
+    log "creating edge network"
+    docker network create edge >/dev/null
+  fi
+}
+
+# req_secret <plaintext_file> <key> <description> — reads a value that must
+# not be empty and not a leftover template placeholder, dying with a clear
+# error otherwise. Top-level (not nested inside generate_env_file): bash has
+# no true nested-function scope, so a function "defined inside" another one
+# is still registered globally the first time the outer function runs, and
+# remains callable afterward — nesting it also made it read `$plaintext` as
+# an implicit closure over the caller's local instead of an explicit
+# parameter, which would abort the ENTIRE process under `set -u` ("plaintext:
+# unbound variable") if anything else ever called a same-named function
+# outside that scope. Taking plaintext explicitly removes both risks.
+#
+# CRITICAL: every call site captures the result via its OWN standalone
+# assignment (`local v; v="$(req_secret ...)"`) rather than embedding the
+# call directly as another command's argument (`printf '%s' "$(req_secret
+# ...)"`). Under `set -e`, only the exit status of the OUTER command is
+# checked when a command substitution is used to build one of its
+# arguments — so embedding it would silently swallow req_secret's `die` and
+# print an empty value instead of aborting the script. (This is exactly the
+# bug that once made postgres start with a blank password.)
+req_secret() {
+  local plaintext="$1" key="$2" description="$3" val
+  val="$(secrets_get "$plaintext" "$key")"
+  [[ -n "$val" && "$val" != CHANGEME* ]] \
+    || die "secret '${key}' (${description}) is empty or still a template placeholder — secrets.sops.yaml may be incomplete; check via 'sops ${plaintext}'"
+  printf '%s' "$val"
+}
+
+# generate_env_file <repo_root> <env> <plaintext_secrets_file> <manifest>
+# Writes environments/<env>/.env from decrypted secrets + manifest versions
+# + host config (DOMAIN/ACME_EMAIL). Regenerated on every `start`; must be
+# byte-for-byte deterministic given unchanged secrets/manifest, since
+# `quarantine start` run twice must produce no compose-level changes.
+generate_env_file() {
+  local repo_root="$1" env="$2" plaintext="$3" manifest="$4"
+  local env_file="${repo_root}/environments/${env}/.env"
+  local tmp
+  # Co-located with env_file (not a bare `mktemp`, which defaults to
+  # $TMPDIR): the final `mv` below is only an atomic rename(2) if both
+  # paths share a filesystem, which is only guaranteed if the tempfile
+  # lives in the same directory as its destination.
+  tmp="$(mktemp "${repo_root}/environments/${env}/.env.XXXXXX")"
+  chmod 600 "$tmp"
+  # This tempfile holds the same plaintext secrets as the final .env — wipe
+  # it (not just rm) if generate_env_file dies partway through (e.g. a
+  # req_secret failure) instead of leaving plaintext behind.
+  trap_add "shred_file '${tmp}'"
+
+  local cf_token pg_admin_password
+  local zitadel_masterkey zitadel_admin_password zitadel_db_password
+  local oauth2_cookie_secret
+  local github_runner_pat
+  local zitadel_project_id
+
+  cf_token="$(req_secret "$plaintext" '.core.traefik.cloudflare_api_token' 'Cloudflare API token')"
+  pg_admin_password="$(req_secret "$plaintext" '.core.postgres.admin_password' 'Postgres admin password')"
+  zitadel_masterkey="$(req_secret "$plaintext" '.core.zitadel.masterkey' 'Zitadel masterkey')"
+  zitadel_admin_password="$(req_secret "$plaintext" '.core.zitadel.admin_password' 'Zitadel admin password')"
+  zitadel_db_password="$(req_secret "$plaintext" '.core.zitadel.db_password' "Zitadel's own Postgres role password")"
+  oauth2_cookie_secret="$(req_secret "$plaintext" '.core.oauth2_proxy.cookie_secret' 'oauth2-proxy cookie secret')"
+
+  # Legitimately empty for an environment with no runner (e.g. a client
+  # install) — read directly, not via req_secret. See
+  # secrets.example.yaml's own comment on core.github_runner.pat for why
+  # this isn't in REQUIRED_SECRET_KEYS.
+  github_runner_pat="$(secrets_get "$plaintext" '.core.github_runner.pat')"
+
+  # The `quarantine-apps` Zitadel project's id (the original shared project). Not a secret -- it
+  # rides in every client-credentials token's `aud` claim -- but this is the
+  # per-environment value store the .env writer already reads, and the id is
+  # environment-specific (each environment has its own Zitadel). Legitimately
+  # empty: nothing needs it until an app verifies machine tokens, so read it
+  # directly rather than via req_secret. An app that checks machine tokens
+  # reads it as its token audience (ZITADEL_AUDIENCE in its compose file).
+  zitadel_project_id="$(secrets_get "$plaintext" '.core.zitadel.project_id')"
+
+  {
+    printf 'DOMAIN=%s\n' "$DOMAIN"
+    printf 'QUARANTINE_ENV=%s\n' "$env"
+    printf 'ACME_EMAIL=%s\n' "$ACME_EMAIL"
+    printf 'CF_DNS_API_TOKEN=%s\n' "$cf_token"
+
+    printf 'POSTGRES_ADMIN_PASSWORD=%s\n' "$pg_admin_password"
+
+    printf 'ZITADEL_MASTERKEY=%s\n' "$zitadel_masterkey"
+    printf 'ZITADEL_ADMIN_PASSWORD=%s\n' "$zitadel_admin_password"
+    # URL-encoded: the automated generate flow only ever produces plain
+    # alphanumeric passwords, but a restore-flow secrets file (or a manual
+    # secrets_edit) could hold one with a DSN delimiter character (@, :, /,
+    # #) that would otherwise be misparsed as part of the URI structure.
+    printf 'ZITADEL_DATABASE_POSTGRES_DSN=postgresql://zitadel:%s@postgres:5432/zitadel?sslmode=disable\n' "$(urlencode "$zitadel_db_password")"
+
+    printf 'ZITADEL_PROJECT_ID=%s\n' "$zitadel_project_id"
+
+    printf 'OAUTH2_PROXY_COOKIE_SECRET=%s\n' "$oauth2_cookie_secret"
+
+    printf 'GH_RUNNER_PAT=%s\n' "$github_runner_pat"
+    # Harmless to set even for an environment whose compose.yaml doesn't
+    # include infra/ci/github-runner/ at all — an unreferenced .env var is
+    # simply never read. One runner pool per environment, distinguished by
+    # this label (see docs/runners-and-sandboxing.md).
+    printf 'RUNNER_LABELS=self-hosted,quarantine-%s\n' "$env"
+  } > "$tmp"
+
+  # OIDC_CLIENT_ID_<APP>/OIDC_CLIENT_SECRET_<APP> pairs are computed from
+  # catalog.yaml's OWN needs_oidc entries (not a hardcoded per-app list —
+  # this used to only cover uptime-kuma) — same reasoning as version_vars
+  # right below: a new needs_oidc app needs this function untouched.
+  # Values are legitimately empty until provisioners/zitadel.sh has run
+  # once for that app — read directly via secrets_get, not req_secret.
+  local oidc_apps oidc_app oidc_id oidc_secret oidc_var
+  oidc_apps="$(yq eval '.apps[] | select(.needs_oidc == true) | .name' "$(catalog_file "$repo_root")")" \
+    || die "failed to read catalog.yaml for needs_oidc apps — check for syntax errors"
+  while IFS= read -r oidc_app; do
+    [[ -z "$oidc_app" ]] && continue
+    oidc_id="$(secrets_get "$plaintext" ".apps[\"${oidc_app}\"].oidc_client_id")"
+    oidc_secret="$(secrets_get "$plaintext" ".apps[\"${oidc_app}\"].oidc_client_secret")"
+    oidc_var="$(printf '%s' "$oidc_app" | tr '[:lower:]-' '[:upper:]_')"
+    printf 'OIDC_CLIENT_ID_%s=%s\n' "$oidc_var" "$oidc_id" >> "$tmp"
+    printf 'OIDC_CLIENT_SECRET_%s=%s\n' "$oidc_var" "$oidc_secret" >> "$tmp"
+    # The app's own Zitadel project (provisioners/zitadel.sh persists it), for
+    # apps that read roles from the project-scoped claim.
+    printf 'ZITADEL_PROJECT_ID_%s=%s\n' "$oidc_var" "$(secrets_get "$plaintext" ".apps[\"${oidc_app}\"].zitadel_project_id")" >> "$tmp"
+  done <<< "$oidc_apps"
+
+  # S3 bucket and key for every needs_bucket app, same idea as the OIDC
+  # pairs above. Keys are empty until provisioners/garage.sh has run once.
+  local bucket_apps bucket_app bucket_var
+  bucket_apps="$(yq eval '.apps[] | select(.needs_bucket == true) | .name' "$(catalog_file "$repo_root")")" \
+    || die "failed to read catalog.yaml for needs_bucket apps — check for syntax errors"
+  while IFS= read -r bucket_app; do
+    [[ -z "$bucket_app" ]] && continue
+    bucket_var="$(printf '%s' "$bucket_app" | tr '[:lower:]-' '[:upper:]_')"
+    printf 'S3_BUCKET_%s=%s\n' "$bucket_var" "$bucket_app" >> "$tmp"
+    printf 'S3_ACCESS_KEY_ID_%s=%s\n' "$bucket_var" "$(secrets_get "$plaintext" ".apps[\"${bucket_app}\"].s3_access_key_id")" >> "$tmp"
+    printf 'S3_SECRET_ACCESS_KEY_%s=%s\n' "$bucket_var" "$(secrets_get "$plaintext" ".apps[\"${bucket_app}\"].s3_secret_access_key")" >> "$tmp"
+  done <<< "$bucket_apps"
+
+  # This environment's manifest app list, read once and shared by the two
+  # blocks below (generated secrets, then version vars) — both are driven by
+  # "which apps does this environment actually run".
+  local -a manifest_app_names=()
+  local manifest_app_count app_i app_nm
+  manifest_app_count="$(yq eval '.apps | length' "$manifest")"
+  for (( app_i = 0; app_i < manifest_app_count; app_i++ )); do
+    app_nm="$(yq eval ".apps[$app_i].name" "$manifest")"
+    [[ -z "$app_nm" || "$app_nm" == "null" ]] && continue
+    manifest_app_names+=("$app_nm")
+  done
+
+  # Per-app generated secrets, declared in catalog.yaml's own
+  # `generated_secrets` (not a hardcoded list here — same reasoning as the
+  # OIDC pairs above and the version vars below: a future app that needs one
+  # is a catalog edit, with this function untouched).
+  #
+  # Generate-once-then-reuse, never regenerate: these key application data at
+  # rest — an app's credentials key may encrypt stored SSH keys and API tokens —
+  # so re-minting on a later `start` would silently make every existing
+  # credential permanently undecryptable. The value is written back to
+  # secrets.sops.yaml the first time and read from there forever after, which
+  # is also what makes `quarantine start` safe to run repeatedly.
+  #
+  # Only apps IN THIS ENVIRONMENT'S MANIFEST are handled here. Per-tenant
+  # instances are deliberately not in any manifest, and get their own
+  # per-tenant key from the organization's own tenant tooling, from the same
+  # catalog declaration.
+  local gs_app gs_count gs_i gs_key gs_env gs_generator gs_path gs_value
+  local secrets_dirty=false
+  for gs_app in "${manifest_app_names[@]}"; do
+    gs_count="$(yq eval "[.apps[] | select(.name == \"${gs_app}\") | .generated_secrets[]?] | length" "$(catalog_file "$repo_root")")"
+    for (( gs_i = 0; gs_i < gs_count; gs_i++ )); do
+      gs_key="$(yq eval ".apps[] | select(.name == \"${gs_app}\") | .generated_secrets[${gs_i}].key" "$(catalog_file "$repo_root")")"
+      gs_env="$(yq eval ".apps[] | select(.name == \"${gs_app}\") | .generated_secrets[${gs_i}].env" "$(catalog_file "$repo_root")")"
+      gs_generator="$(yq eval ".apps[] | select(.name == \"${gs_app}\") | .generated_secrets[${gs_i}].generator" "$(catalog_file "$repo_root")")"
+      [[ -z "$gs_key" || "$gs_key" == "null" ]] && continue
+
+      gs_path=".apps[\"${gs_app}\"].${gs_key}"
+      gs_value="$(secrets_get "$plaintext" "$gs_path")"
+      if [[ -z "$gs_value" || "$gs_value" == CHANGEME* ]]; then
+        log "generating ${gs_env} for '${gs_app}' (first run; persisted to secrets.sops.yaml and never regenerated)"
+        gs_value="$(gen_secret "$gs_generator")"
+        [[ -n "$gs_value" ]] || die "generator '${gs_generator}' produced an empty value for ${gs_path}"
+        secrets_set "$repo_root" "$env" "$gs_path" "$gs_value"
+        secrets_dirty=true
+      fi
+      printf '%s=%s\n' "$gs_env" "$gs_value" >> "$tmp"
+    done
+  done
+  if [[ "$secrets_dirty" == true ]]; then
+    log "secrets.sops.yaml was updated — remember to git add/commit/push environments/${env}/secrets.sops.yaml"
+  fi
+
+  # Version vars are computed from the manifest's OWN app list (not a
+  # hardcoded name list) and explicitly unset before manifest_export_versions
+  # runs, so a stale/ambient shell-exported var of the same generic name
+  # (e.g. a CI job that happens to already export IMMICH_VERSION for an
+  # unrelated reason) can never leak into the generated .env — only a
+  # version manifest_export_versions itself exports THIS run survives the
+  # `${!var:-}` check below. This also means any future catalog app gets
+  # its pinned version persisted automatically, with no hardcoded list to
+  # keep in sync.
+  local -a version_vars=()
+  local nm vn var
+  for nm in "${manifest_app_names[@]}"; do
+    vn="$(printf '%s' "$nm" | tr '[:lower:]-' '[:upper:]_')_VERSION"
+    version_vars+=("$vn")
+    unset "$vn"
+  done
+
+  manifest_export_versions "$manifest"
+
+  for var in "${version_vars[@]}"; do
+    if [[ -n "${!var:-}" ]]; then
+      printf '%s=%s\n' "$var" "${!var}" >> "$tmp"
+    fi
+  done
+
+  # Extra lines from the organization's extensions/hooks/env.sh, checked
+  # like settings.env (a platform key cannot be overridden).
+  ext_env_append "$repo_root" "$env" "$plaintext" "$tmp"
+
+  # The organization's own settings (ORG_NAME, ...) go last. A bad line or
+  # a key the platform already set stops here, before .env is replaced.
+  envfile_append "${repo_root}/environments/${env}/settings.env" "$tmp" "environments/${env}/settings.env"
+
+  mv "$tmp" "$env_file"
+  chmod 600 "$env_file"
+  log "generated ${env_file}"
+}
+
+# profile_services <env> <profile> — service names belonging EXCLUSIVELY
+# to <profile>, one per line: the set difference between "config
+# --services" with that profile active and with no profile at all (the
+# unprofiled baseline). See reconcile_apps for why this matters.
+profile_services() {
+  local env="$1" profile="$2"
+  comm -13 \
+    <(qcompose "$env" config --services 2>/dev/null | sort -u) \
+    <(qcompose "$env" --profile "$profile" config --services 2>/dev/null | sort -u)
+}
+
+# reconcile_apps <repo_root> <env> <manifest> <plaintext_secrets_file>
+# Provisions (db/oidc) and starts every app in the manifest, then stops
+# any catalog app that's running but no longer in the manifest — the
+# "app not in manifest is never started" contract also means "gets
+# stopped if it was started."
+reconcile_apps() {
+  local repo_root="$1" env="$2" manifest="$3" plaintext="$4"
+  local count i app_name needs_db needs_oidc needs_bucket p
+  local -a active_profiles=()
+
+  count="$(yq eval '.apps | length' "$manifest")"
+
+  # Buckets can only be created once Garage is up, but apps normally all
+  # start together at the end of this function. So if any app here needs a
+  # bucket, start Garage on its own first.
+  local wants_bucket=false has_garage=false
+  for (( i = 0; i < count; i++ )); do
+    app_name="$(yq eval ".apps[$i].name" "$manifest")"
+    [[ "$app_name" == "garage" ]] && has_garage=true
+    [[ "$(catalog_field "$app_name" needs_bucket)" == "true" ]] && wants_bucket=true
+  done
+  if [[ "$wants_bucket" == true ]]; then
+    [[ "$has_garage" == true ]] \
+      || die "an app in environments/${env}/manifest.yaml has needs_bucket: true, but 'garage' is not in that manifest — run 'quarantine app add garage'"
+    log "starting garage (needed before provisioning buckets)"
+    qcompose "$env" --profile garage up -d garage
+    wait_healthy "quarantine-garage"
+  fi
+
+  for (( i = 0; i < count; i++ )); do
+    app_name="$(yq eval ".apps[$i].name" "$manifest")"
+    [[ -z "$app_name" || "$app_name" == "null" ]] && continue
+
+    needs_db="$(catalog_field "$app_name" needs_db)"
+    needs_oidc="$(catalog_field "$app_name" needs_oidc)"
+    needs_bucket="$(catalog_field "$app_name" needs_bucket)"
+
+    if [[ "$needs_db" == "true" ]]; then
+      "${repo_root}/provisioners/postgres.sh" "$repo_root" "$env" "$plaintext" "$app_name"
+    fi
+
+    if [[ "$needs_bucket" == "true" ]]; then
+      "${repo_root}/provisioners/garage.sh" "$repo_root" "$env" "$plaintext" "$app_name"
+    fi
+
+    if [[ "$needs_oidc" == "true" ]]; then
+      if [[ -x "${repo_root}/provisioners/zitadel.sh" ]]; then
+        "${repo_root}/provisioners/zitadel.sh" "$repo_root" "$env" "$plaintext" "$app_name"
+      else
+        warn "provisioners/zitadel.sh is missing or not executable — skipping OIDC provisioning for '${app_name}'"
+      fi
+    fi
+
+    active_profiles+=("$app_name")
+  done
+
+  if (( ${#active_profiles[@]} > 0 )); then
+    # The provisioners above may have just persisted brand-new secrets (an
+    # app's first-ever OIDC client secret, a first-ever DB password) into
+    # secrets.sops.yaml — but the .env file cmd_start generated was written
+    # from a decrypt snapshot taken BEFORE any of that happened, so it still
+    # has those fields empty. Re-decrypt and regenerate now so these
+    # containers start with real values on their very first `start`, not
+    # empty ones that only get healed by a second, separate run.
+    local fresh_plaintext
+    fresh_plaintext="$(secrets_decrypt_to_tmpfs "$repo_root" "$env")"
+    trap_add "shred_file '${fresh_plaintext}'"
+    generate_env_file "$repo_root" "$env" "$fresh_plaintext" "$manifest"
+    shred_file "$fresh_plaintext"
+
+    local -a profile_args=()
+    for p in "${active_profiles[@]}"; do
+      profile_args+=(--profile "$p")
+    done
+    log "starting apps: ${active_profiles[*]}"
+    # `--profile ... up -d` with no service arguments resolves its scope as
+    # "every unprofiled always-on service PLUS the active profiles'
+    # services" -- the exact same Compose behavior the stop path below
+    # already has to work around with an explicit service list, and for
+    # the same reason: `runner`/`runner-<suffix>` (see
+    # infra/ci/github-runner/compose.yaml) carry no profile of their own,
+    # so a bare `up -d` here recreates them as a side effect regardless of
+    # QUARANTINE_SKIP_RUNNER, which only ever guarded the OTHER call site
+    # (the dedicated runner-pool loop above). Confirmed live: a
+    # deploy.yml job reached this exact line, recreated the very
+    # runner-platform-deploy container it was executing on, and was killed
+    # mid-run with "Canceled" -- the identical hazard QUARANTINE_SKIP_RUNNER
+    # was written to prevent, just reached through this call site instead.
+    #
+    # So: build the same set Compose would have picked implicitly, minus
+    # any runner-shaped service when QUARANTINE_SKIP_RUNNER=true, and pass
+    # it explicitly. Omitted (not just `--profile ... up -d` with no
+    # filtering) is the only way to keep this recreating every other
+    # unprofiled service (traefik, postgres, zitadel, oauth2-proxy
+    # instances) exactly as before while actually excluding the runner(s).
+    local -a up_services=()
+    local svc_line
+    while IFS= read -r svc_line; do
+      [[ -z "$svc_line" ]] && continue
+      if [[ "${QUARANTINE_SKIP_RUNNER:-false}" == "true" && "$svc_line" =~ ^runner(-.*)?$ ]]; then
+        continue
+      fi
+      up_services+=("$svc_line")
+    done < <(qcompose "$env" "${profile_args[@]}" config --services 2>/dev/null)
+    qcompose "$env" "${profile_args[@]}" up -d "${up_services[@]}"
+  fi
+
+  # Captured via a direct command substitution (checked with `||` right
+  # here), NOT `while ... done < <(catalog_names)`: a while loop's own exit
+  # status never reflects a process substitution's exit status, so if
+  # catalog.yaml is malformed (bad manual edit, unresolved merge conflict
+  # markers) that pattern would silently see zero lines and reconcile as if
+  # the catalog were empty — never stopping a removed app, no warning at
+  # all. Checking the command substitution's own exit status directly
+  # catches that instead of masking it.
+  local catalog_list
+  catalog_list="$(catalog_names)" || die "failed to read catalog.yaml — check for syntax errors"
+
+  local catalog_name in_manifest
+  while IFS= read -r catalog_name; do
+    [[ -z "$catalog_name" ]] && continue
+    in_manifest=false
+    for p in "${active_profiles[@]}"; do
+      [[ "$p" == "$catalog_name" ]] && in_manifest=true && break
+    done
+    [[ "$in_manifest" == true ]] && continue
+
+    local -a svc_list=()
+    local svc
+    while IFS= read -r svc; do
+      [[ -n "$svc" ]] && svc_list+=("$svc")
+    done < <(profile_services "$env" "$catalog_name")
+
+    if (( ${#svc_list[@]} > 0 )); then
+      log "stopping '${catalog_name}' (no longer in manifest): ${svc_list[*]}"
+      # Explicit service names, not just --profile: `docker compose
+      # --profile X stop` with NO service arguments resolves its scope as
+      # "every unprofiled always-on service PLUS profile X's services" —
+      # not "only profile X" — so it would also stop traefik, postgres,
+      # and zitadel if they happen to be running. Naming the exact
+      # services (computed via profile_services, a set difference
+      # against the unprofiled baseline) avoids that entirely. Stopping a
+      # service that was never created is a harmless no-op (verified).
+      qcompose "$env" --profile "$catalog_name" stop "${svc_list[@]}"
+    fi
+  done <<< "$catalog_list"
+}
+
+# ---------------------------------------------------------------------------
+# app add / app remove
+# ---------------------------------------------------------------------------
+
+# _env_includes <env_compose_file> <target_file> — true if the environment's
+# compose.yaml has <target_file> in its include: list. Paths are compared
+# after resolving them, so `../../apps/x/compose.yaml` matches. Handles the
+# `- path: X`, `- path: [X, Y]` and short `- X` forms.
+_env_includes() {
+  local file="$1" target="$2" dir inc want
+  [[ -f "$file" ]] || die "no compose file: ${file}"
+  [[ -f "$target" ]] || return 1
+  want="$(cd -P "$(dirname "$target")" && pwd)/$(basename "$target")"
+  dir="$(dirname "$file")"
+  local list
+  list="$(yq '.include[]? | ((select(tag == "!!str")), (select(tag == "!!map") | .path | ((select(tag == "!!str")), (select(tag == "!!seq") | .[]))))' "$file")" \
+    || die "${file} is not valid YAML; fix it first"
+  while IFS= read -r inc; do
+    [[ -z "$inc" ]] && continue
+    [[ "$inc" == /* ]] || inc="${dir}/${inc}"
+    [[ -f "$inc" ]] || continue
+    [[ "$(cd -P "$(dirname "$inc")" && pwd)/$(basename "$inc")" == "$want" ]] && return 0
+  done <<< "$list"
+  return 1
+}
+
+cmd_app_add() {
+  load_config
+  acquire_lock "$QUARANTINE_REPO" "$QUARANTINE_ENV"
+  [[ $# -ge 1 ]] || die "usage: quarantine app add <name> [--version v]"
+  local app_name="$1"; shift
+  local version=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --version) version="${2:?--version requires a value}"; shift 2 ;;
+      *) die "unknown argument: $1" ;;
+    esac
+  done
+
+  # Same charset scripts/new-app.sh itself requires of a new catalog entry:
+  # unlike env_name in cmd_init, this was previously interpolated straight
+  # into yq expressions (and, once in the manifest, into a SQL identifier in
+  # provisioners/postgres.sh) with no validation at all — a name containing
+  # a `"` could break out of the intended `select(.name == "...")` filter
+  # or SQL context.
+  [[ "$app_name" =~ ^[a-z][a-z0-9-]*$ ]] || die "invalid app name '${app_name}': lowercase letters, digits, hyphens only, must start with a letter"
+  [[ -z "$version" || "$version" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid --version '${version}': only letters, digits, dots, underscores, hyphens allowed"
+
+  local manifest="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml"
+  local exists
+  exists="$(yq eval "[.apps[] | select(.name == \"${app_name}\")] | length" "$(catalog_file "$QUARANTINE_REPO")")"
+  [[ "$exists" != "0" ]] || die "'${app_name}' is not in catalog.yaml or catalog.org.yaml — see docs/adding-an-app.md"
+
+  local already
+  already="$(yq eval "[.apps[] | select(.name == \"${app_name}\")] | length" "$manifest")"
+  if [[ "$already" != "0" ]]; then
+    if [[ -n "$version" ]]; then
+      yq eval -i "(.apps[] | select(.name == \"${app_name}\") | .version) = \"${version}\"" "$manifest"
+      log "'${app_name}' already in manifest — updated version to ${version}"
+    else
+      log "'${app_name}' already in manifest — no change"
+    fi
+    return 0
+  fi
+
+  # Without the include line the app has no services here, and `start`
+  # would provision it but run nothing, with no error.
+  local compose_path env_compose="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/compose.yaml"
+  compose_path="$(catalog_field "$app_name" compose_path)"
+  if ! _env_includes "$env_compose" "${QUARANTINE_REPO}/${compose_path}"; then
+    die "environments/${QUARANTINE_ENV}/compose.yaml does not include ${compose_path} — add '- path: ../../${compose_path}' under include: first, then run this again"
+  fi
+
+  if [[ -n "$version" ]]; then
+    yq eval -i ".apps += [{\"name\": \"${app_name}\", \"version\": \"${version}\"}]" "$manifest"
+  else
+    yq eval -i ".apps += [{\"name\": \"${app_name}\"}]" "$manifest"
+  fi
+
+  log "added '${app_name}' to environments/${QUARANTINE_ENV}/manifest.yaml — run 'quarantine start' to apply"
+  log "remember to git add/commit/push environments/${QUARANTINE_ENV}/manifest.yaml"
+}
+
+cmd_app_remove() {
+  load_config
+  acquire_lock "$QUARANTINE_REPO" "$QUARANTINE_ENV"
+  [[ $# -ge 1 ]] || die "usage: quarantine app remove <name>"
+  local app_name="$1"
+  local manifest="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml"
+
+  [[ "$app_name" =~ ^[a-z][a-z0-9-]*$ ]] || die "invalid app name '${app_name}': lowercase letters, digits, hyphens only, must start with a letter"
+
+  local already
+  already="$(yq eval "[.apps[] | select(.name == \"${app_name}\")] | length" "$manifest")"
+  if [[ "$already" == "0" ]]; then
+    log "'${app_name}' is not in the manifest — nothing to do"
+    return 0
+  fi
+
+  yq eval -i "del(.apps[] | select(.name == \"${app_name}\"))" "$manifest"
+  log "removed '${app_name}' from environments/${QUARANTINE_ENV}/manifest.yaml — run 'quarantine start' to stop it"
+  log "remember to git add/commit/push environments/${QUARANTINE_ENV}/manifest.yaml"
+}
+
+# _require_oidc_app <name> — dies unless <name> is a catalog app with
+# needs_oidc: true. Shared gate for add-redirect/remove-redirect: both only
+# ever make sense against an app whose Zitadel Application already exists
+# (provisioners/zitadel.sh's "ensure" mode creates that the first time
+# `quarantine start` reconciles it), and this is the one check that keeps a
+# typo'd or non-OIDC app name from reaching zitadel.sh at all, rather than
+# failing there with a less obvious message.
+_require_oidc_app() {
+  local app_name="$1" needs_oidc
+  needs_oidc="$(catalog_field "$app_name" needs_oidc)"
+  [[ "$needs_oidc" == "true" ]] \
+    || die "'${app_name}' is not a needs_oidc:true catalog app — see docs/adding-oidc-to-your-app.md"
+}
+
+# cmd_app_add_redirect / cmd_app_remove_redirect — the CI-facing entry point
+# for a PR sandbox's own redirect URI (see provisioners/zitadel.sh's
+# add-redirect/remove-redirect modes for the actual Zitadel mechanics: a
+# flock-serialized read-modify-write against the app's ALREADY-EXISTING,
+# shared Application, since Zitadel has no per-URI add/remove RPC). This is
+# the layer a CI workflow actually calls — `pr-sandbox-up.yml`/
+# `pr-sandbox-down.yml` in QuarantineAl/.github never invoke
+# provisioners/*.sh directly, same as `quarantine start` never does either.
+# Generalized over any needs_oidc app, not hardcoded to one: any
+# PR-sandboxed app that also sets needs_oidc: true in catalog.yaml gets this
+# for free, with no workflow edit, by calling these two subcommands with its
+# own name.
+#
+# Deliberately does NOT call acquire_lock: that lock is whole-environment
+# and non-blocking (flock -n, dies immediately rather than waiting), meant
+# to protect manifest.yaml/secrets.sops.yaml read-modify-write cycles —
+# neither of which these two subcommands touch (they only read-only decrypt
+# secrets for the PAT, never call secrets_set here). zitadel.sh's own
+# add-redirect/remove-redirect modes already serialize the thing that
+# actually needs it — the Application's redirect list — with a WAITING
+# flock scoped to just that Application. Taking acquire_lock here as well
+# would defeat that: two PR open/close events racing on the same app would
+# have the second one die outright ("another quarantine operation is
+# already running") instead of queuing behind zitadel.sh's own lock, the
+# exact race that lock exists to handle gracefully.
+cmd_app_add_redirect() {
+  load_config
+  [[ $# -eq 2 ]] || die "usage: quarantine app add-redirect <name> <redirect_uri>"
+  local app_name="$1" redirect_uri="$2"
+  _require_oidc_app "$app_name"
+
+  local plaintext
+  plaintext="$(secrets_decrypt_to_tmpfs "$QUARANTINE_REPO" "$QUARANTINE_ENV")"
+  trap_add "shred_file '${plaintext}'"
+
+  "${QUARANTINE_REPO}/provisioners/zitadel.sh" add-redirect \
+    "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$plaintext" "$app_name" "$redirect_uri"
+}
+
+cmd_app_remove_redirect() {
+  load_config
+  [[ $# -eq 2 ]] || die "usage: quarantine app remove-redirect <name> <redirect_uri>"
+  local app_name="$1" redirect_uri="$2"
+  _require_oidc_app "$app_name"
+
+  local plaintext
+  plaintext="$(secrets_decrypt_to_tmpfs "$QUARANTINE_REPO" "$QUARANTINE_ENV")"
+  trap_add "shred_file '${plaintext}'"
+
+  "${QUARANTINE_REPO}/provisioners/zitadel.sh" remove-redirect \
+    "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$plaintext" "$app_name" "$redirect_uri"
+}
+
+# ---------------------------------------------------------------------------
+# Zitadel identity + project-role passthroughs
+# ---------------------------------------------------------------------------
+
+# _zitadel <mode> [args...] — decrypt this environment's secrets once and hand
+# them to provisioners/zitadel.sh, which is never called directly (its own
+# header says so). Every identity subcommand is a thin wrapper around exactly
+# this, so argument shapes live in one place — the provisioner — rather than
+# being validated twice and drifting.
+#
+# Deliberately no acquire_lock, matching cmd_app_add_redirect: that lock is
+# whole-environment and non-blocking, meant to protect manifest.yaml /
+# secrets.sops.yaml read-modify-write cycles, and none of these touch either.
+# Taking it here would make two concurrent onboardings fail outright instead
+# of simply proceeding.
+#
+# stdin is passed straight through, which is what makes
+# `user add --password-stdin` work without a password ever reaching argv.
+_zitadel() {
+  local mode="$1"; shift
+  local plaintext
+  plaintext="$(secrets_decrypt_to_tmpfs "$QUARANTINE_REPO" "$QUARANTINE_ENV")"
+  trap_add "shred_file '${plaintext}'"
+  "${QUARANTINE_REPO}/provisioners/zitadel.sh" "$mode" \
+    "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$plaintext" "$@"
+}
+
+cmd_app_list_redirects() {
+  load_config
+  [[ $# -ge 1 ]] || die "usage: quarantine app list-redirects <name> [--json]"
+  local app_name="$1"; shift
+  _require_oidc_app "$app_name"
+  _zitadel list-redirects "$app_name" "$@"
+}
+
+cmd_app_add_role() {
+  load_config
+  [[ $# -ge 2 ]] || die "usage: quarantine app add-role <name> <role> [--display-name D] [--group G]"
+  local app_name="$1" role="$2"; shift 2
+  _require_oidc_app "$app_name"
+  _zitadel app-add-role "$app_name" "$role" "$@"
+}
+
+cmd_app_list_roles() {
+  load_config
+  [[ $# -ge 1 ]] || die "usage: quarantine app list-roles <name> [--json]"
+  local app_name="$1"; shift
+  _require_oidc_app "$app_name"
+  _zitadel app-list-roles "$app_name" "$@"
+}
+
+cmd_user() {
+  load_config
+  local subcmd="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  case "$subcmd" in
+    add)    [[ $# -ge 1 ]] || die "usage: quarantine user add <email> [--given-name G] [--family-name F] [--invite] [--password-stdin]"
+            _zitadel user-add "$@" ;;
+    list)   _zitadel user-list "$@" ;;
+    show)   [[ $# -ge 1 ]] || die "usage: quarantine user show <email> [--json]"
+            _zitadel user-show "$@" ;;
+    remove) [[ $# -eq 1 ]] || die "usage: quarantine user remove <email>"
+            _zitadel user-remove "$@" ;;
+    invite) [[ $# -eq 1 ]] || die "usage: quarantine user invite <email>"
+            _zitadel user-invite "$@" ;;
+    grant)  [[ $# -eq 3 ]] || die "usage: quarantine user grant <email> <app> <role>"
+            _require_oidc_app "$2"
+            _zitadel user-grant "$@" ;;
+    revoke) [[ $# -eq 3 ]] || die "usage: quarantine user revoke <email> <app> <role>"
+            _require_oidc_app "$2"
+            _zitadel user-revoke "$@" ;;
+    *) usage >&2; die "unknown 'user' subcommand: ${subcmd}" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# signup — self sign-up (the Register button on the login page). One switch
+# for the whole Zitadel instance. See docs/site/guides/users/self-sign-up.md.
+# ---------------------------------------------------------------------------
+cmd_signup() {
+  load_config
+  local subcmd="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  [[ $# -eq 0 ]] || die "usage: quarantine signup status|on|off"
+  case "$subcmd" in
+    status) _zitadel signup-status ;;
+    on)
+      # On prod this lets anyone on the internet make an account.
+      if [[ "$QUARANTINE_ENV" == "prod" ]]; then
+        warn "this lets anyone on the internet create an account on prod (it opens only apps that allow open sign-up; other apps still need a role)"
+        confirm_typed "Type the environment name to turn sign-up on" "$QUARANTINE_ENV" || die "confirmation failed — aborted"
+      fi
+      _zitadel signup-set on ;;
+    off) _zitadel signup-set off ;;
+    *) usage >&2; die "unknown 'signup' subcommand: ${subcmd}" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# machine — service-account (non-human) identities, e.g. an n8n workflow
+# calling an app's headless API with no person behind it. See
+# provisioners/zitadel.sh's own header for why this is a machine user, not a
+# Project Application.
+# ---------------------------------------------------------------------------
+cmd_machine() {
+  load_config
+  local subcmd="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  case "$subcmd" in
+    # add/remove touch secrets.sops.yaml (the generated client secret) —
+    # unlike every `user` verb, which persists nothing locally at all. Locked
+    # so two concurrent onboardings of the same machine user cannot race on
+    # the same secrets key.
+    add)    [[ $# -ge 1 ]] || die "usage: quarantine machine add <username> [--display-name D]"
+            acquire_lock "$QUARANTINE_REPO" "$QUARANTINE_ENV"
+            _zitadel machine-add "$@" ;;
+    remove) [[ $# -eq 1 ]] || die "usage: quarantine machine remove <username>"
+            acquire_lock "$QUARANTINE_REPO" "$QUARANTINE_ENV"
+            _zitadel machine-remove "$@" ;;
+    list)   _zitadel machine-list "$@" ;;
+    show)   [[ $# -ge 1 ]] || die "usage: quarantine machine show <username> [--json]"
+            _zitadel machine-show "$@" ;;
+    grant)  [[ $# -eq 3 ]] || die "usage: quarantine machine grant <username> <app> <role>"
+            _require_oidc_app "$2"
+            _zitadel machine-grant "$@" ;;
+    revoke) [[ $# -eq 3 ]] || die "usage: quarantine machine revoke <username> <app> <role>"
+            _require_oidc_app "$2"
+            _zitadel machine-revoke "$@" ;;
+    onboard) cmd_machine_onboard "$@" ;;
+    *) usage >&2; die "unknown 'machine' subcommand: ${subcmd}" ;;
+  esac
+}
+
+# cmd_machine_onboard — the composite: create the machine identity, then
+# grant it a role, in one call. A wrapper, not a third code path:
+# `machine add` + `machine grant` run by hand are byte-for-byte equivalent
+# to this.
+cmd_machine_onboard() {
+  [[ $# -ge 1 ]] || die "usage: quarantine machine onboard <username> --grant <app> <role> [--display-name D]"
+  local mname="$1"; shift
+  local app="" role="" display_name=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --grant)
+        app="${2:?--grant requires <app> <role>}"
+        role="${3:?--grant requires <app> <role>}"
+        # A dropped role (`--grant n8n --display-name ...`) would otherwise
+        # let the NEXT flag fill $3 silently, passing this check and only
+        # failing after machine-add has already created the Zitadel user
+        # and persisted its client secret. Catch it here, before anything
+        # runs.
+        [[ "$app" != -* && "$role" != -* ]] \
+          || die "--grant requires <app> <role> as its next two arguments, not a flag: got '${app}' '${role}'"
+        shift 3 ;;
+      --display-name) display_name="${2:?--display-name requires a value}"; shift 2 ;;
+      *) die "unknown argument to machine onboard: $1" ;;
+    esac
+  done
+  [[ -n "$app" && -n "$role" ]] || die "machine onboard: --grant <app> <role> is required"
+  _require_oidc_app "$app"
+
+  log "onboard 1/2: Zitadel machine identity for ${mname}"
+  local -a add_args=("$mname")
+  [[ -n "$display_name" ]] && add_args+=(--display-name "$display_name")
+  acquire_lock "$QUARANTINE_REPO" "$QUARANTINE_ENV"
+  _zitadel machine-add "${add_args[@]}"
+
+  log "onboard 2/2: granting '${role}' on '${app}'"
+  _zitadel machine-grant "$mname" "$app" "$role"
+}
+
+# ---------------------------------------------------------------------------
+# status
+# ---------------------------------------------------------------------------
+
+# Everything about backups lives in provisioners/backup.sh; this only decrypts
+# the secrets and hands over.
+cmd_backup() {
+  load_config
+  local subcmd="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  case "$subcmd" in
+    init|run|list|status|restore|restore-volume) ;;
+    *) usage >&2; die "unknown 'backup' subcommand: ${subcmd}" ;;
+  esac
+  local plaintext
+  plaintext="$(secrets_decrypt_to_tmpfs "$QUARANTINE_REPO" "$QUARANTINE_ENV")"
+  trap_add "shred_file '${plaintext}'"
+  QUARANTINE_CONFIG_FILE="$QUARANTINE_CONFIG_FILE" \
+    "${QUARANTINE_REPO}/provisioners/backup.sh" "$subcmd" \
+    "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$plaintext" "$@"
+}
+
+cmd_status() {
+  load_config
+  log "environment: ${QUARANTINE_ENV}  domain: ${DOMAIN}"
+
+  local catalog_list
+  catalog_list="$(catalog_names)" || die "failed to read catalog.yaml — check for syntax errors"
+
+  local -a all_profiles=(--profile observability)
+  local name
+  while IFS= read -r name; do
+    [[ -z "$name" ]] && continue
+    all_profiles+=(--profile "$name")
+  done <<< "$catalog_list"
+
+  qcompose "$QUARANTINE_ENV" "${all_profiles[@]}" ps
+}
+
+# ---------------------------------------------------------------------------
+# version
+# ---------------------------------------------------------------------------
+
+# cmd_version — two lines:
+#   1. `platform <x.y.z>` from the VERSION file at the repo root, bumped with
+#      each core release ("platform unknown" if it is missing or empty).
+#   2. the checkout on disk, from `git describe --tags --dirty --always`
+#      (a short SHA until tags exist). `--dirty` flags uncommitted local
+#      changes, which should never happen on a real deploy host.
+cmd_version() {
+  local repo_root="$QUARANTINE_HOME" platform=""
+
+  if [[ -f "${repo_root}/VERSION" ]]; then
+    platform="$(head -n 1 "${repo_root}/VERSION")" || platform=""
+    # Drop trailing spaces, tabs and a Windows \r.
+    platform="${platform%"${platform##*[![:space:]]}"}"
+  fi
+  printf 'platform %s\n' "${platform:-unknown}"
+
+  if [[ ! -d "${repo_root}/.git" ]]; then
+    printf 'unknown (no .git checkout at %s)\n' "$repo_root"
+    return 0
+  fi
+
+  git -C "$repo_root" describe --tags --dirty --always 2>/dev/null \
+    || die "failed to resolve version from git at ${repo_root}"
+}
+
+# ---------------------------------------------------------------------------
+# upgrade
+# ---------------------------------------------------------------------------
+
+cmd_upgrade() {
+  load_config
+
+  # QUARANTINE_REPO (from quarantine.yaml, hand-editable) and
+  # QUARANTINE_HOME (resolved from this script's own on-disk location) are
+  # only guaranteed to be the same checkout because cmd_init happens to
+  # write QUARANTINE_HOME as `repo:` at setup time. If they've since
+  # diverged (a hand-edited quarantine.yaml, a relocated checkout), the
+  # fetch/merge below would update QUARANTINE_REPO while `exec "$0" start`
+  # re-executes the CLI code found at the unrelated, un-pulled
+  # QUARANTINE_HOME — silently not updating the CLI's own behavior at all.
+  local resolved_repo resolved_home
+  resolved_repo="$(cd -P "$QUARANTINE_REPO" >/dev/null 2>&1 && pwd)"
+  resolved_home="$(cd -P "$QUARANTINE_HOME" >/dev/null 2>&1 && pwd)"
+  [[ "$resolved_repo" == "$resolved_home" ]] \
+    || die "configured repo (${QUARANTINE_REPO}) is not the same checkout as this CLI's own location (${QUARANTINE_HOME}) — 'quarantine upgrade' would pull code it then never actually runs; fix quarantine.yaml's 'repo:' field or reinstall"
+
+  # Explicit fetch + fast-forward-only merge of origin/main, rather than a
+  # bare `git pull` on whatever branch happens to be checked out: a bare
+  # pull silently follows whatever branch (or fails outright on a detached
+  # HEAD) if a host's checkout was ever hand-switched away from main, with
+  # no clearer signal than a confusing downstream failure. Requiring 'main'
+  # explicitly turns that into one clear error at the one place it matters.
+  local current_branch
+  current_branch="$(git -C "$QUARANTINE_REPO" symbolic-ref --short -q HEAD || true)"
+  [[ "$current_branch" == "main" ]] \
+    || die "expected ${QUARANTINE_REPO} to be on branch 'main' for 'quarantine upgrade' (found '${current_branch:-a detached HEAD}') — check out main manually first"
+
+  log "fetching latest 'main' into ${QUARANTINE_REPO}"
+  git -C "$QUARANTINE_REPO" fetch origin main
+  git -C "$QUARANTINE_REPO" merge --ff-only origin/main
+  log "re-executing with updated code"
+  # The pulled code may have a different catalog; let the new run merge it.
+  catalog_release "$QUARANTINE_REPO"
+  exec "$0" start
+}
+
+# ---------------------------------------------------------------------------
+# destroy
+# ---------------------------------------------------------------------------
+
+cmd_destroy() {
+  load_config
+  acquire_lock "$QUARANTINE_REPO" "$QUARANTINE_ENV"
+  warn "this stops and removes all containers for environment '${QUARANTINE_ENV}' (volumes are preserved)"
+  confirm_typed "Type the environment name to confirm destruction" "$QUARANTINE_ENV" || die "confirmation failed — aborted"
+
+  local catalog_list
+  catalog_list="$(catalog_names)" || die "failed to read catalog.yaml — check for syntax errors"
+
+  local -a all_profiles=(--profile observability)
+  local name
+  while IFS= read -r name; do
+    [[ -z "$name" ]] && continue
+    all_profiles+=(--profile "$name")
+  done <<< "$catalog_list"
+
+  qcompose "$QUARANTINE_ENV" "${all_profiles[@]}" down
+  log "environment '${QUARANTINE_ENV}' destroyed (volumes preserved) — 'quarantine start' recreates containers from the same state"
+}
+
+# ---------------------------------------------------------------------------
+# runner — GitHub Actions runners for this environment
+# ---------------------------------------------------------------------------
+
+RUNNER_INCLUDE='../../infra/ci/github-runner/compose.yaml'
+
+# _runner_include_count <compose_file> — how many active `include:` items
+# point at the runner (either `- path: X` or the short `- X` form). Prints
+# nothing if the file is not valid YAML.
+_runner_include_count() {
+  RI="$RUNNER_INCLUDE" yq '[.include[]? | select(
+      (tag == "!!str" and . == strenv(RI)) or (tag == "!!map" and .path == strenv(RI))
+    )] | length' "$1" 2>/dev/null || true
+}
+
+# _runner_enable_include <compose_file> — make sure the environment's
+# compose.yaml includes the runner. Uncomments the line if it is commented
+# out inside `include:`, adds it at the end of `include:` if missing, else
+# leaves the file. The new line uses the same indent as the other items.
+_runner_enable_include() {
+  local file="$1" tmp count
+  [[ -f "$file" ]] || die "no compose file: ${file}"
+  count="$(_runner_include_count "$file")"
+  [[ -n "$count" ]] || die "${file} is not valid YAML; fix it first"
+  (( count == 0 )) || return 0
+
+  tmp="$(mktemp "${file}.XXXXXX")"
+  # cp -p keeps the file's permissions (mktemp makes it 600).
+  # In the awk: `last` is the last indented line of the include block, so
+  # an item spread over several lines is not split in two.
+  if ! cp -p "$file" "$tmp" || ! RI="$RUNNER_INCLUDE" \
+      RE='^[[:space:]]*#[[:space:]]*-[[:space:]]*(path:[[:space:]]*)?\.\./\.\./infra/ci/github-runner/compose\.yaml[[:space:]]*$' \
+      awk '
+      { lines[NR] = $0 }
+      /^include:[[:space:]]*(#.*)?$/ { inc = 1; start = NR; last = NR; next }
+      inc && /^[^[:space:]#]/ { inc = 0 }
+      inc && indent == "" && /^[[:space:]]+-/ { match($0, /^[[:space:]]+/); indent = substr($0, 1, RLENGTH) }
+      inc && /^[[:space:]]+[^[:space:]#]/ { last = NR }
+      inc && !com && $0 ~ ENVIRON["RE"] { com = NR }
+      END {
+        if (indent == "") indent = "  "
+        item = indent "- path: " ENVIRON["RI"]
+        for (i = 1; i <= NR; i++) {
+          if (i == com) { print item; continue }
+          print lines[i]
+          if (!com && start && i == last) print item
+        }
+        if (!start) { print "include:"; print item }
+      }
+    ' "$file" > "$tmp"; then
+    rm -f "$tmp"
+    die "failed to update ${file}"
+  fi
+  # Only replace the file if the result is valid YAML with exactly one more
+  # include item, and that item is the runner.
+  local before after
+  before="$(yq '.include | length' "$file" 2>/dev/null || true)"
+  after="$(yq '.include | length' "$tmp" 2>/dev/null || true)"
+  if [[ "$(_runner_include_count "$tmp")" != 1 || -z "$before" || "$after" != "$((before + 1))" ]]; then
+    rm -f "$tmp"
+    die "could not switch on the runner in ${file}; add '- path: ${RUNNER_INCLUDE}' under include: by hand"
+  fi
+  mv "$tmp" "$file"
+  log "switched on the runner in ${file}"
+}
+
+cmd_runner() {
+  local subcmd="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  case "$subcmd" in
+    configure) cmd_runner_configure "$@" ;;
+    *) usage >&2; die "unknown 'runner' subcommand: ${subcmd}" ;;
+  esac
+}
+
+# cmd_runner_configure — set the GitHub org, runner groups and token, and
+# switch the runner on. Safe to run again: same answers, no changes.
+cmd_runner_configure() {
+  local org="" group="" deploy_group="" pat_stdin=0 pat=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --org) org="${2:-}"; shift 2 ;;
+      --group) group="${2:-}"; shift 2 ;;
+      --deploy-group) deploy_group="${2:-}"; shift 2 ;;
+      --pat-stdin) pat_stdin=1; shift ;;
+      *) die "unknown option for 'runner configure': $1" ;;
+    esac
+  done
+
+  load_config
+  local repo_root="$QUARANTINE_REPO" env="$QUARANTINE_ENV"
+  local env_dir="${repo_root}/environments/${env}"
+  [[ -d "$env_dir" ]] || die "environment '${env}' not found at ${env_dir} — run 'quarantine init' first"
+  # Same lock as `start`: an auto-deploy must not run while we edit files.
+  acquire_lock "$repo_root" "$env"
+
+  # Ask only for what the flags left out, and only when someone can answer.
+  if [[ -z "$org" ]]; then
+    [[ -t 0 ]] || die "--org is required when not running in a terminal"
+    read -r -p "GitHub organization: " org
+  fi
+  [[ "$org" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || die "invalid GitHub organization name: '${org}'"
+  if [[ -z "$group" ]]; then
+    [[ -t 0 ]] && read -r -p "Runner group for app jobs [Default]: " group
+    group="${group:-Default}"
+  fi
+  if [[ -z "$deploy_group" ]]; then
+    [[ -t 0 ]] && read -r -p "Runner group for platform deploys [Default]: " deploy_group
+    deploy_group="${deploy_group:-Default}"
+  fi
+
+  # The token: from stdin with --pat-stdin, else typed without echo.
+  if (( pat_stdin )); then
+    # -s: if stdin is a terminal after all, do not show what is typed.
+    if [[ -t 0 ]]; then
+      IFS= read -r -s pat || true
+      echo >&2
+    else
+      IFS= read -r pat || true
+    fi
+  elif [[ -t 0 ]]; then
+    read -r -s -p "GitHub token (PAT) for the runners: " pat
+    echo >&2
+  else
+    die "no token: pass --pat-stdin and pipe it in, or run in a terminal"
+  fi
+  pat="${pat%$'\r'}"
+  [[ -n "$pat" ]] || die "the GitHub token is empty"
+
+  local settings="${env_dir}/settings.env"
+  settings_set "$settings" ORG_NAME "$org"
+  settings_set "$settings" RUNNER_GROUP "$group"
+  settings_set "$settings" RUNNER_GROUP_DEPLOY "$deploy_group"
+  log "wrote ORG_NAME, RUNNER_GROUP, RUNNER_GROUP_DEPLOY to ${settings}"
+
+  # Write the token only when it changed: sops rewrites the whole file on
+  # every --set, which would show up as a change to commit.
+  local plaintext current
+  plaintext="$(secrets_decrypt_to_tmpfs "$repo_root" "$env")"
+  trap_add "shred_file '${plaintext}'"
+  current="$(secrets_get "$plaintext" '.core.github_runner.pat')"
+  shred_file "$plaintext"
+  if [[ "$current" != "$pat" ]]; then
+    secrets_set "$repo_root" "$env" '.core.github_runner.pat' "$pat"
+    log "stored the token in secrets.sops.yaml"
+  fi
+
+  _runner_enable_include "${env_dir}/compose.yaml"
+
+  log "done. Next: run 'quarantine start', then commit environments/${env}/settings.env, compose.yaml and secrets.sops.yaml"
+}
+
+# ---------------------------------------------------------------------------
+# repo — how this host reads the repo (lib/repoaccess.sh)
+# ---------------------------------------------------------------------------
+
+cmd_repo() {
+  local subcmd="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  case "$subcmd" in
+    use-deploy-key) cmd_repo_use_deploy_key "$@" ;;
+    *) usage >&2; die "unknown 'repo' subcommand: ${subcmd}" ;;
+  esac
+}
+
+# cmd_repo_use_deploy_key — switch the checkout to SSH with a read-only
+# deploy key, for a private repo. Run it twice: the first run makes the key
+# and prints the public half to add on GitHub; the second tests it and only
+# then changes the checkout.
+cmd_repo_use_deploy_key() {
+  local url="" key=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --url) url="${2:?--url requires a value}"; shift 2 ;;
+      --key) key="${2:?--key requires a value}"; shift 2 ;;
+      *) die "unknown option for 'repo use-deploy-key': $1" ;;
+    esac
+  done
+  [[ -n "$url" ]] || die "--url is required, e.g. --url git@github.com:<org>/<repo>.git"
+  key="${key:-${QUARANTINE_KEYS_DIR}/repo_deploy_key}"
+  require_cmd ssh ssh-keygen
+
+  load_config
+  # Same lock as `start` and `upgrade`'s start: nothing else may change the
+  # checkout while its remote is switched.
+  acquire_lock "$QUARANTINE_REPO" "$QUARANTINE_ENV"
+  repo_use_deploy_key "$QUARANTINE_REPO" "$url" "$key" "${QUARANTINE_KEYS_DIR}/known_hosts"
+}
+
+# ---------------------------------------------------------------------------
+# dispatch
+# ---------------------------------------------------------------------------
+
+usage() {
+  cat <<'EOF'
+Usage: quarantine <command> [options]
+
+Commands:
+  init [--domain D] [--env E] [--email M] [--cf-token T] [--age-key-file P]
+                          One-time interactive setup (flags for CI use).
+  start                   Idempotent reconcile: bring this environment's
+                          desired state (core infra + manifest apps) up.
+  app add <name> [--version V]
+                          Add an app from the catalog to this environment.
+  app remove <name>       Remove an app from this environment's manifest.
+  app add-redirect <name> <redirect_uri>
+                          Add one redirect URI to a needs_oidc app's shared
+                          Zitadel Application (e.g. a PR sandbox's own
+                          callback URL). Never creates an Application —
+                          'quarantine start' must have provisioned <name>
+                          first.
+  app remove-redirect <name> <redirect_uri>
+                          Remove one redirect URI added via add-redirect
+                          (e.g. when a PR sandbox closes).
+  app list-redirects <name> [--json]
+                          List every redirect URI registered on <name>'s
+                          Zitadel Application.
+  app add-role <name> <role> [--display-name D] [--group G]
+                          Add a role to <name>'s own Zitadel project.
+  app list-roles <name> [--json]
+                          List <name>'s project roles.
+
+  user add <email> [--given-name G] [--family-name F] [--invite] [--password-stdin]
+                          Create a Zitadel human user. Idempotent by email.
+                          Prefer --invite; --password-stdin reads the
+                          password from stdin so it never enters argv.
+  user list [--query S] [--json]
+                          Every Zitadel human user.
+  user show <email> [--json]
+  user remove <email>     Delete the Zitadel identity.
+  user invite <email>     Re-send the invite code.
+  user grant <email> <app> <role>
+  user revoke <email> <app> <role>
+                          Grant/revoke a project role for one person.
+
+  An identity alone opens only apps that allow open sign-up: every other
+  app's Zitadel project requires a role ('user grant <email> <app>
+  <app>:access'). An app can also check its own allowlist on top.
+
+  signup status           Is self sign-up (the Register button) on?
+  signup on|off           Turn it on or off for the whole Zitadel instance.
+                          'on' asks for confirmation on prod.
+
+  machine onboard <username> --grant <app> <role> [--display-name D]
+                          Create a Zitadel machine (service-account) user
+                          and grant it a project role, in one call. For an
+                          automation account with no person behind it (e.g.
+                          an n8n workflow calling an app's headless API)
+                          -- not an Application; see
+                          provisioners/zitadel.sh's own header for why.
+  machine add <username> [--display-name D]
+                          Create the machine identity alone. Idempotent by
+                          username; the generated client secret is shown
+                          ONCE and persisted to secrets.sops.yaml.
+  machine list [--query S] [--json]
+  machine show <username> [--json]
+                          Re-display the client_id/client_secret without
+                          regenerating (regenerating breaks whatever
+                          downstream credential already has the old one).
+  machine remove <username>
+  machine grant <username> <app> <role>
+  machine revoke <username> <app> <role>
+
+  backup init <repository>
+                          One-time setup: where backups go (an sftp:
+                          address or a local path), the encryption
+                          password, and the nightly timer.
+  backup run              Back up now: volumes, Postgres, SQLite databases.
+  backup list             Backups stored in the repository.
+  backup status           When the last good backup ran. Fails if it is
+                          older than 26 hours.
+  backup restore <snapshot|latest> <dir>
+                          Copy a whole backup into an empty directory.
+                          Touches nothing that is running.
+  backup restore-volume <snapshot|latest> <volume>
+                          Replace one Docker volume with its content from
+                          a backup. Stop its containers first.
+
+  runner configure [--org O] [--group G] [--deploy-group G] [--pat-stdin]
+                          Set up the GitHub Actions runners: writes the org
+                          and runner groups (default 'Default') to
+                          settings.env, stores the token in secrets, and
+                          switches the runner on in compose.yaml. Asks for
+                          anything missing when run in a terminal.
+
+  repo use-deploy-key --url git@github.com:<org>/<repo>.git [--key PATH]
+                          Read a private repo with a read-only deploy key
+                          (default key /opt/quarantine/keys/repo_deploy_key).
+                          First run makes the key and prints the public key
+                          to add on GitHub. Second run tests it and only then
+                          switches origin to the SSH address.
+
+  status                  Show container status for this environment.
+  version                 Print the version of the repo checkout on disk.
+  upgrade                 Fetch + fast-forward-only merge origin/main, then start.
+  destroy                 Stop and remove all containers (volumes kept).
+
+Run 'quarantine init --help' for init's own options.
+EOF
+  # Commands this organization added under extensions/commands/.
+  local name
+  local -a org=()
+  while IFS= read -r name; do
+    [[ -n "$name" ]] && ! _is_core_command "$name" && org+=("$name")
+  done < <(ext_command_names "$QUARANTINE_HOME")
+  if (( ${#org[@]} > 0 )); then
+    printf '\nOrganization commands (extensions/commands/):\n'
+    printf '  %s\n' "${org[@]}"
+  fi
+}
+
+# Every top-level command handled in main below. A core command always wins
+# over an extension with the same name. tests/test_cli_extensions.sh checks
+# that this list matches main's case.
+_QUARANTINE_CORE_COMMANDS=(init start app user machine signup backup status version upgrade destroy runner repo help)
+
+_is_core_command() {
+  local c
+  for c in "${_QUARANTINE_CORE_COMMANDS[@]}"; do
+    [[ "$1" == "$c" ]] && return 0
+  done
+  return 1
+}
+
+main() {
+  local cmd="${1:-}"
+  [[ $# -gt 0 ]] && shift
+
+  if _is_core_command "$cmd" && ext_command_path "$QUARANTINE_HOME" "$cmd" >/dev/null; then
+    warn "extensions/commands/${cmd}.sh is ignored: '${cmd}' is a core command"
+  fi
+
+  case "$cmd" in
+    init) cmd_init "$@" ;;
+    start) cmd_start "$@" ;;
+    app)
+      local subcmd="${1:-}"
+      [[ $# -gt 0 ]] && shift
+      case "$subcmd" in
+        add) cmd_app_add "$@" ;;
+        remove) cmd_app_remove "$@" ;;
+        add-redirect) cmd_app_add_redirect "$@" ;;
+        remove-redirect) cmd_app_remove_redirect "$@" ;;
+        list-redirects) cmd_app_list_redirects "$@" ;;
+        add-role) cmd_app_add_role "$@" ;;
+        list-roles) cmd_app_list_roles "$@" ;;
+        *) usage >&2; die "unknown 'app' subcommand: ${subcmd}" ;;
+      esac
+      ;;
+    user) cmd_user "$@" ;;
+    machine) cmd_machine "$@" ;;
+    signup) cmd_signup "$@" ;;
+    backup) cmd_backup "$@" ;;
+    status) cmd_status "$@" ;;
+    version) cmd_version "$@" ;;
+    upgrade) cmd_upgrade "$@" ;;
+    destroy) cmd_destroy "$@" ;;
+    runner) cmd_runner "$@" ;;
+    repo) cmd_repo "$@" ;;
+    -h|--help|help|"") usage; exit 0 ;;
+    *)
+      # Not a core command: run the organization's extension, if any.
+      local ext rc=0
+      if ext="$(ext_command_path "$QUARANTINE_HOME" "$cmd")"; then
+        load_config
+        # Not `exec`: exec skips EXIT traps, which would leave load_config's
+        # merged catalog temp file behind on every run. "$BASH": run it with
+        # the same bash as this CLI, not whichever is first in PATH.
+        "$BASH" "$ext" "$@" || rc=$?
+        exit "$rc"
+      fi
+      usage >&2; die "unknown command: ${cmd}"
+      ;;
+  esac
+}
+
+main "$@"

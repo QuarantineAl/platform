@@ -1,0 +1,76 @@
+# Releasing the platform core
+
+For maintainers of `QuarantineAl/platform`. Organizations take a release as
+described in
+[Take a platform update](site/guides/organizations/upgrade.md).
+
+## Version numbers
+
+Versions follow [semantic versioning](https://semver.org/), `X.Y.Z`. Raise
+`X` when an organization's existing setup stops working until they do
+something themselves, and write that step under "Do this by hand". Raise
+`Y` for something new that needs nothing from them, and `Z` for fixes only.
+
+## Steps
+
+Below, the new version is `1.1.0`. Change it to yours.
+
+**1. Bump `VERSION` and write the changelog entry**, in one pull request to
+`main`. On your laptop, in a checkout of the core:
+
+```bash
+git switch main && git pull --ff-only
+git switch -c release/v1.1.0
+printf '1.1.0\n' > VERSION
+```
+
+`VERSION` holds one line, `X.Y.Z`, with no `v`. `quarantine version` prints
+it as `platform 1.1.0`, and `tests/test_version.sh` fails on any other
+shape. Servers read this file, not git tags: they run shallow clones of an
+organization's repository, which has no tags of its own.
+
+Add the entry at the top of [CHANGELOG.md](../CHANGELOG.md), under the
+introduction, with all three headings. Write "Nothing." under a heading
+that has nothing:
+
+```markdown
+## 1.1.0
+
+### Changed
+
+- What is new or different, in words an operator understands.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing.
+```
+
+"Do this by hand" is what an organization must do after merging the
+release: a command to run, a file to edit in their own repository, a
+database change to expect. Readers act on this part, so make every step a
+real command.
+
+Run `bash tests/run.sh`, commit, push and open the pull request. Merge it
+once CI passes.
+
+**2. Tag the merge commit on `main`:**
+
+```bash
+git switch main && git pull --ff-only
+git tag -a v1.1.0 -m "v1.1.0"
+git push origin v1.1.0
+```
+
+**3. Publish the release** with the changelog entry as its notes:
+
+```bash
+awk -v v="## 1.1.0" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > release-notes.md
+gh release create v1.1.0 --title v1.1.0 --notes-file release-notes.md
+rm release-notes.md
+```
+
+Open the release page and check that the notes show all three headings.

@@ -1,0 +1,4 @@
+# .sops.yaml tells sops which age key encrypts which file.
+# The core ships it with no rules. `quarantine init` adds one rule per
+# environment, with that environment's own age public key.
+creation_rules: []

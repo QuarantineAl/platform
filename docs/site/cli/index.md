@@ -1,0 +1,163 @@
+---
+title: The quarantine CLI
+description: What the quarantine command is, where it runs, how it handles secrets, and an overview of every command group.
+sidebar:
+  order: 0
+---
+
+`quarantine` is a single Bash script, [`bin/quarantine`](https://github.com/QuarantineAl/platform/blob/main/bin/quarantine),
+that operates **one environment on the machine it runs on**: it reads that
+environment's manifest and encrypted secrets, drives Docker Compose against the
+local Docker daemon, and calls the local Zitadel through the Docker network.
+It has no remote mode and no `--env` flag.
+
+## Where it runs
+
+On each VM, as root. With the example organization QualiSoft:
+
+| | dev | prod |
+|---|---|---|
+| Binary | `/usr/local/bin/quarantine` (symlink into the repo) | same |
+| Repository | `/opt/quarantine/repo`, a checkout of your platform repo (for example `QualiSoft/platform`) on `main` | same |
+| Config | `/opt/quarantine/quarantine.yaml` | same |
+| Acts on | environment `dev`, domain `dev.qualisoft.example` | environment `prod`, domain `qualisoft.example` |
+
+```bash title="Laptop: log in to the dev server"
+ssh <user>@<dev-server>
+```
+
+Then become root (skip this if you logged in as root). If `sudo` asks for
+your password, type it before you go on:
+
+```bash title="Dev server"
+sudo -i
+```
+
+```bash title="Dev server, as root"
+quarantine version
+```
+
+The config file decides which environment a command touches:
+
+```yaml title="/opt/quarantine/quarantine.yaml (dev)"
+repo: /opt/quarantine/repo
+env: dev
+domain: dev.qualisoft.example
+email: admin@qualisoft.example
+```
+
+Set `QUARANTINE_CONFIG_FILE` to point at a different config. CI does this
+explicitly (`QUARANTINE_CONFIG_FILE=/opt/quarantine/quarantine.yaml`) because
+the runner container mounts `/opt/quarantine` at the same path.
+
+:::caution[Not a laptop tool]
+The CLI needs the environment's age key (`/opt/quarantine/keys/age-<env>.txt`),
+the running Zitadel container and the local Docker daemon. None of these exist
+on a laptop, and the age key must not be copied off the VM. To use the CLI,
+SSH to the VM. `install.sh` is for provisioning a new Debian/Ubuntu **host**;
+see [Stand up a new environment](../guides/environments/new-environment.md).
+:::
+
+## Requirements
+
+`bin/quarantine` checks for these on every run and stops with
+`missing required command(s): ...` if any is absent: Bash 4.4 or newer,
+`docker` with the Compose v2 plugin, `yq` (mikefarah/yq v4, **not** the Python
+`yq` that Debian's apt installs), `sops`, `age-keygen`, `curl`, `git` and
+`flock`. `install.sh` installs pinned, checksum-verified `sops` 3.13.3 and `yq`
+4.53.3, plus `age` from apt.
+
+## How secrets are handled
+
+Each command that needs secrets:
+
+1. Decrypts `environments/<env>/secrets.sops.yaml` with
+   `SOPS_AGE_KEY_FILE=/opt/quarantine/keys/age-<env>.txt` into a 0600 file on
+   tmpfs (`/dev/shm/quarantine-secrets.XXXXXX`).
+2. Passes that file's path to the provisioner it calls.
+3. Shreds it when the process exits.
+
+Passwords and tokens are never put on a command line: the Zitadel PAT is fed
+to `curl` on stdin (`curl -K -`), and `user add --password-stdin` reads the
+password from stdin.
+
+Commands that *generate* a secret (a first-run app key, a machine user's
+client secret) or store one you supply (the GitHub runner token, given to
+`runner configure`) write it into `secrets.sops.yaml` and print a reminder. That file is tracked in git, so
+commit it. See [Secrets](../guides/secrets.md).
+
+## Conventions
+
+- **Idempotent.** Re-running a command converges instead of failing:
+  `user add` for an existing email does nothing, `app add-role` for an
+  existing role does nothing, `start` twice changes nothing.
+- **Locks.** Commands that rewrite `manifest.yaml` or `secrets.sops.yaml`
+  (`init`, `start`, `app add`, `app remove`, `destroy`, `machine add`/`remove`/`onboard`,
+  `runner configure`, `repo use-deploy-key`) take a non-blocking `flock` on
+  `/opt/quarantine/repo/.quarantine-locks/<env>.lock`. If another one is
+  running you get
+  `another quarantine operation is already running for environment 'dev'`;
+  wait and retry. Read-only commands and the `user` commands take no lock.
+- **Output.** Log lines go to stderr prefixed `[quarantine]`, warnings
+  `[quarantine] WARN:`, errors `[quarantine] ERROR:` (exit code 1). Data (lists,
+  `--json`) goes to stdout, so `--json` output pipes cleanly into `jq`.
+- **No git operations.** Commands edit tracked files but never commit or push.
+- **The curl image.** Every Zitadel-backed command runs
+  `docker run --rm curlimages/curl:8.11.1`. The first time on a host, Docker
+  prints `Unable to find image 'curlimages/curl:8.11.1' locally` and pull
+  progress before the real output. That is harmless.
+
+## Command overview
+
+| Group | Commands | Page |
+|---|---|---|
+| Lifecycle | `init`, `start`, `status`, `version`, `upgrade`, `repo use-deploy-key`, `destroy` | [Lifecycle](lifecycle.md) |
+| Apps | `app add`, `app remove`, `app add-redirect`, `app remove-redirect`, `app list-redirects`, `app add-role`, `app list-roles` | [app](app.md) |
+| People | `user add`, `user list`, `user show`, `user invite`, `user grant`, `user revoke`, `user remove` | [user](user.md) |
+| Service accounts | `machine onboard`, `machine add`, `machine list`, `machine show`, `machine grant`, `machine revoke`, `machine remove` | [machine](machine.md) |
+| Self sign-up | `signup status`, `signup on`, `signup off` | [signup](signup.md) |
+| Backups | `backup init`, `backup run`, `backup list`, `backup status`, `backup restore`, `backup restore-volume` | [backup](backup.md) |
+| GitHub runners | `runner configure` | below |
+
+An organization can add its own commands next to these; see
+[What is yours and what is the platform's](../guides/organizations/what-goes-where.md#your-own-commands-and-hooks).
+
+`quarantine help` (or `-h`, `--help`, or no argument) prints the built-in usage;
+it is the `usage` function of [`bin/quarantine`](https://github.com/QuarantineAl/platform/blob/main/bin/quarantine).
+Commands an organization adds live in `extensions/commands/`; `help` lists
+them by name under "Organization commands".
+`quarantine init --help` prints init's own options.
+
+## runner configure
+
+```text
+quarantine runner configure [--org O] [--group G] [--deploy-group G] [--pat-stdin]
+```
+
+Sets up the GitHub Actions runners of this environment, which are off in a
+new one. It writes `ORG_NAME`, `RUNNER_GROUP` and `RUNNER_GROUP_DEPLOY` to
+`environments/<env>/settings.env` (both groups default to GitHub's
+`Default`), stores the GitHub token at `core.github_runner.pat` in the
+secrets, and uncomments the runner line in `environments/<env>/compose.yaml`.
+It asks for anything missing when run in a terminal; `--pat-stdin` reads the
+token from stdin instead.
+
+```bash title="dev server"
+quarantine runner configure --org QualiSoft
+quarantine start
+```
+
+Then commit `settings.env`, `compose.yaml` and `secrets.sops.yaml` from
+`environments/dev/` through a pull request. The other settings
+`settings.env` can hold are listed in
+[What is yours and what is the platform's](../guides/organizations/what-goes-where.md#settings).
+
+## Common errors
+
+| Error | Cause | Fix |
+|---|---|---|
+| `no config at /opt/quarantine/quarantine.yaml — run 'quarantine init' first` | Not on a VM, or not root (the file is 0600 root) | SSH to the VM and become root |
+| `age key not found for environment 'dev': /opt/quarantine/keys/age-dev.txt` | Running somewhere without the key | Run on the VM |
+| `failed to decrypt secrets for 'dev' (check age key at ...)` | Key does not match the file's recipient | See [Secrets](../guides/secrets.md) |
+| `zitadel-api container not running: quarantine-zitadel-api` | Zitadel is down | `quarantine status`, then `quarantine start` |
+| `unknown 'user' subcommand: frob` | Typo; usage is printed first | Check the group page |

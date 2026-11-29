@@ -1,0 +1,311 @@
+# catalog.yaml — the shared apps `quarantine app add` knows how to deploy
+# (apps/third-party/). An organization's own apps (apps/first-party/) go in
+# catalog.org.yaml next to this file, same format; the CLI reads both
+# (lib/catalog.sh), shared apps first. An app name may be in only one of the
+# two files. This file is metadata ONLY: nothing app-specific is hardcoded
+# in bin/quarantine or provisioners/*.sh. Both read the catalog at runtime
+# to decide what to provision.
+#
+# Field reference:
+#   name          matches the compose `profile` name and the manifest.yaml
+#                 entry; also the basis for exported <APP>_VERSION vars
+#                 (upper-cased, hyphens -> underscores) and injected
+#                 DATABASE_URL_<APP> / OIDC_CLIENT_ID_<APP> / etc. vars.
+#   kind          "core" (always on, not user-removable) or "app" (third
+#                 party, catalog-managed via `quarantine app add/remove`).
+#   compose_path  path to the compose fragment, relative to repo root.
+#   subdomain     the Traefik Host() label prefix; full host is
+#                 <subdomain>.${DOMAIN}.
+#   needs_db      if true, `provisioners/postgres.sh` creates a database +
+#                 role named after `name` (hyphens -> underscores) before
+#                 the app starts.
+#   needs_oidc    if true, `provisioners/zitadel.sh` creates a Zitadel
+#                 project + OIDC client before the app starts, and the
+#                 CLI injects OIDC_CLIENT_ID_<APP> / OIDC_CLIENT_SECRET_<APP>.
+#   oidc_redirect_uris
+#                 redirect URIs registered on the OIDC client. Only present
+#                 when needs_oidc is true.
+#   zitadel_project
+#                 the Zitadel project the app's OIDC client lives in.
+#                 Default: the app's own name. Set it only to keep an app
+#                 in another project, e.g. quarantine-apps (the original
+#                 shared project).
+#   zitadel_role_check
+#                 default true: Zitadel refuses to log anyone in to this app
+#                 unless they hold one of its roles (`quarantine user grant`).
+#                 Anyone can register on the login page, so only an app
+#                 that allows open sign-up sets this to false.
+#   zitadel_roles roles `quarantine start` creates on the app's project.
+#                 Keys keep the app prefix ("myapp:admin") because apps
+#                 match on the key. Most apps have <app>:access and
+#                 <app>:admin.
+#   zitadel_signup_roles
+#                 optional: roles someone gets when they create their own
+#                 account through this app's "Sign up" (the login page's
+#                 Register form, reached from this app). Each must also be in
+#                 zitadel_roles. `quarantine start` keeps a Zitadel Action for
+#                 it; see provisioners/zitadel.sh.
+#   generated_secrets
+#                 optional list of app-owned secrets the platform generates
+#                 and persists itself, rather than an operator supplying one.
+#                 Each entry is {key, env, generator}: `key` is where the
+#                 value lives in secrets.sops.yaml (under .apps[<name>] for a
+#                 manifest deployment, or under .tenants[<tenant>] for a
+#                 per-tenant instance), `env` is the variable the app's
+#                 compose fragment reads, and `generator` is one of hex32 or
+#                 alnum32 (see gen_secret in lib/common.sh).
+#
+#                 Generation is ONE-WAY and idempotent: a value that already
+#                 exists is never regenerated. That is not a nicety — these
+#                 key application data at rest, and minting a fresh one makes
+#                 everything encrypted under the old one permanently
+#                 unreadable.
+#   needs_bucket  if true, `provisioners/garage.sh` creates an S3 bucket
+#                 named after `name` plus an access key that can only use
+#                 that bucket, and the CLI injects S3_BUCKET_<APP>,
+#                 S3_ACCESS_KEY_ID_<APP> and S3_SECRET_ACCESS_KEY_<APP>.
+#                 Requires `garage` in the same environment's manifest.
+#                 Optional; missing means false.
+#   notes         free-text caveats surfaced by `quarantine app add` and in
+#                 docs/adding-an-app.md.
+
+apps:
+  - name: uptime-kuma
+    kind: app
+    compose_path: apps/third-party/uptime-kuma/compose.yaml
+    subdomain: status
+    needs_db: false
+    needs_oidc: true
+    zitadel_roles:
+      - "uptime-kuma:access"
+      - "uptime-kuma:admin"
+    oidc_redirect_uris:
+      - "https://status.${DOMAIN}/oauth2/callback"
+    notes: >-
+      Uptime Kuma itself has no native OIDC support — the OIDC client this
+      entry provisions is consumed by an oauth2-proxy sidecar (not Uptime
+      Kuma directly), which forward-auth-protects the admin UI while public
+      status-page paths stay unauthenticated on the same host. Monitors run
+      from inside this host only — an external uptime probe is a separate,
+      out-of-scope concern (see docs/architecture.md).
+
+  - name: vaultwarden
+    kind: app
+    compose_path: apps/third-party/vaultwarden/compose.yaml
+    subdomain: vault
+    needs_db: false
+    needs_oidc: true
+    zitadel_roles:
+      - "vaultwarden:access"
+      - "vaultwarden:admin"
+    oidc_redirect_uris:
+      - "https://vault.${DOMAIN}/identity/connect/oidc-signin"
+    generated_secrets:
+      # ADMIN_TOKEN for Vaultwarden's own /admin panel — unrelated to
+      # OIDC/Zitadel. alnum32, same generator/treatment as the Zitadel
+      # masterkey and Postgres admin password: a random secret at rest in
+      # secrets.sops.yaml. /admin is internet-reachable (unlike those
+      # two), so production should upgrade this to an Argon2 PHC hash by
+      # hand once running — see secrets.example.yaml's own comment on
+      # apps.vaultwarden.admin_token and this compose fragment's comment
+      # on ADMIN_TOKEN for how.
+      - key: admin_token
+        env: VAULTWARDEN_ADMIN_TOKEN
+        generator: alnum32
+    notes: >-
+      Vaultwarden has NATIVE OIDC/SSO support — unlike uptime-kuma and
+      apps behind an oauth2-proxy sidecar, the OIDC client this entry
+      provisions is consumed DIRECTLY by Vaultwarden itself, never by an oauth2-proxy sidecar
+      (no oauth2-proxy-vaultwarden block exists, and none is needed). Deliberately not fronted by
+      forward-auth at all: Bitwarden's native clients (browser extension,
+      desktop, mobile, CLI) talk to /api, /identity, and the
+      /notifications websocket hub directly using Bitwarden's own wire
+      protocol, never through a browser session — a forwardAuth gate in
+      front of the whole host would 401 every one of those calls, none of
+      which will ever carry an oauth2-proxy session cookie. Same shape
+      the portainer entry below already names as legitimate ("Portainer
+      CE does support pointing its login screen at a generic OIDC
+      provider directly, no oauth2-proxy needed") — Vaultwarden is the
+      first app in this catalog to actually take that path. See
+      apps/third-party/vaultwarden/compose.yaml's own header for the
+      current callback path (/identity/connect/oidc-signin — older
+      tutorials reference a stale /sso/callback or /oidc/callback that
+      404s on current releases), the ADMIN_TOKEN/Argon2 hardening note,
+      and the open upstream issue on SIGNUPS_ALLOWED not being a complete
+      stop on SSO-driven account creation.
+
+  - name: n8n
+    kind: app
+    compose_path: apps/third-party/n8n/compose.yaml
+    subdomain: n8n
+    needs_db: true
+    needs_oidc: true
+    zitadel_roles:
+      - "n8n:access"
+      - "n8n:admin"
+    oidc_redirect_uris:
+      - "https://n8n.${DOMAIN}/oauth2/callback"
+    generated_secrets:
+      # AES master key for n8n's own Credentials feature (stored OAuth
+      # tokens, API keys) — generate once, never rotate: rotating it makes
+      # every existing stored credential permanently undecryptable.
+      - key: encryption_key
+        env: N8N_ENCRYPTION_KEY
+        generator: hex32
+      # Points at the SAME secrets.sops.yaml path provisioners/postgres.sh
+      # itself writes (.apps["n8n"].db_password) — not a separate value.
+      # Whichever of postgres.sh / this generated_secrets entry runs first
+      # on a given `quarantine start` mints the real password; the other
+      # then just reads it back, because both call the same generator
+      # (gen_secret alnum32 is gen_password 32 — lib/common.sh) and
+      # reconcile_apps re-decrypts and re-runs generate_env_file AFTER every
+      # provisioner in the manifest loop, so the .env that actually starts
+      # n8n's container always reflects whichever value is final in
+      # secrets.sops.yaml at that point. On a brand-new app's very first
+      # start this entry's own loop actually runs BEFORE postgres.sh (it's
+      # cmd_start's initial generate_env_file call, ahead of
+      # reconcile_apps) and mints the real value itself; postgres.sh then
+      # reuses it. Harmless either way, but worth being precise about which
+      # one is actually first. See apps/third-party/n8n/compose.yaml's own
+      # header for the full reasoning. env is DATABASE_PASSWORD_N8N, not
+      # n8n's own DB_POSTGRESDB_PASSWORD var name directly —
+      # generated_secrets values land in one flat per-environment .env, so
+      # a second future needs_db app that also happened to want a
+      # literally-named "DB_POSTGRESDB_PASSWORD" would otherwise collide
+      # with this one. apps/third-party/n8n/compose.yaml's own environment
+      # block maps this into the container-facing name n8n actually reads
+      # (the shape vaultwarden's own compose.yaml comment already
+      # anticipated for this exact case — DATABASE_PASSWORD_VAULTWARDEN —
+      # though vaultwarden itself is needs_db: false today, so that's a
+      # future precedent, not an existing one).
+      - key: db_password
+        env: DATABASE_PASSWORD_N8N
+        generator: alnum32
+      # Shared with the callback contract of an app that n8n workflows call
+      # (an X-Callback-Secret header) — both sides must hold the same value.
+      # If the calling app already has one, override this via secrets_edit
+      # BEFORE n8n's first `quarantine start` instead of letting it
+      # autogenerate; see apps/third-party/n8n/SETUP.md. env is
+      # CALLBACK_STATIC_SECRET_N8N, not the bare "CALLBACK_STATIC_SECRET"
+      # the other side may use internally — same flat-.env collision
+      # reasoning as db_password above; only the VALUE has to match between
+      # the two, not the variable name holding it on this side.
+      - key: callback_static_secret
+        env: CALLBACK_STATIC_SECRET_N8N
+        generator: hex32
+    notes: >-
+      Workflow orchestrator (Community Edition). No native OIDC — the OIDC
+      client this entry provisions is consumed by the oauth2-proxy-n8n
+      sidecar (apps/third-party/n8n/compose.yaml), gating the editor UI
+      and admin routes only. Two path groups bypass forward-auth entirely
+      via a higher-priority Traefik router with no auth middleware (see
+      apps/third-party/n8n/compose.yaml): /webhook*, /webhook-test*,
+      /webhook-waiting* (external and internal workflow triggers — each
+      protected by n8n's own per-webhook auth setting instead, not a
+      platform concern) and /rest/oauth2-credential/callback (n8n's own
+      OAuth2 redirect target for credentials, which breaks behind an auth
+      wall). The first catalog app to use the shared Postgres instance
+      (needs_db: true) rather than its own SQLite volume — see that
+      compose fragment's header for how the DB password reaches its
+      environment with no changes to bin/quarantine. Production workflows
+      are exported as JSON and committed under
+      apps/third-party/n8n/workflows/ — n8n's own database is runtime
+      state, not source of truth (see that directory's README).
+
+  - name: portainer
+    kind: app
+    compose_path: apps/third-party/portainer/compose.yaml
+    subdomain: portainer
+    needs_db: false
+    needs_oidc: false
+    notes: >-
+      Internal container-management UI (start/stop, CPU/memory/disk/network
+      stats, image updates) — added to both dev and prod, one instance per
+      environment, never shared. Local admin auth for now, set via
+      Portainer's own first-login UI (no env var bootstraps a password
+      non-interactively); Portainer CE does support pointing its login
+      screen at a generic OIDC provider directly (no oauth2-proxy needed),
+      which could front it with Zitadel later by flipping needs_oidc to
+      true — deferred since the current small number of trusted operators
+      doesn't need it yet.
+
+  - name: garage
+    kind: app
+    compose_path: apps/third-party/garage/compose.yaml
+    subdomain: s3
+    needs_db: false
+    needs_oidc: false
+    generated_secrets:
+      # Shared secret for Garage's internal RPC. Garage wants exactly 32
+      # bytes as hex, which is what hex32 produces.
+      - key: rpc_secret
+        env: GARAGE_RPC_SECRET
+        generator: hex32
+      # Bearer tokens for the admin API and /metrics. garage-ui uses the
+      # admin token over the private garage-admin network.
+      - key: admin_token
+        env: GARAGE_ADMIN_TOKEN
+        generator: alnum32
+      - key: metrics_token
+        env: GARAGE_METRICS_TOKEN
+        generator: alnum32
+    notes: >-
+      S3-compatible object storage (Garage, single node). Other apps get a
+      bucket by setting needs_bucket: true; `quarantine start` brings Garage
+      up before provisioning them. Inside the platform the endpoint is
+      http://garage:3900, outside it is https://s3.${DOMAIN}; path-style
+      only, region "garage". One copy of each object, so back up the
+      garage-meta and garage-data volumes off-host. Removing an app keeps
+      its bucket and data, the same way removing a needs_db app keeps its
+      database. Object data lives on its own disk mounted at
+      /srv/quarantine/garage-data on the host; create that before the first
+      start (docs/site/guides/apps/garage.md). Web UI: the garage-ui app.
+
+  - name: garage-ui
+    kind: app
+    compose_path: apps/third-party/garage-ui/compose.yaml
+    subdomain: storage
+    needs_db: false
+    needs_oidc: true
+    # One role: anyone Zitadel lets in is a full Garage admin in the UI.
+    zitadel_roles:
+      - "garage-ui:admin"
+    oidc_redirect_uris:
+      - "https://storage.${DOMAIN}/auth/oidc/callback"
+    notes: >-
+      Web UI for Garage (Noooste/garage-ui): browse and upload objects,
+      manage buckets and keys, see disk use. Needs garage in the same
+      manifest. Logs in through its own OIDC client (no oauth2-proxy);
+      grant access with `quarantine user grant <email> garage-ui
+      garage-ui:admin`. App buckets still come from needs_bucket: keys made
+      in the UI are not saved in secrets.sops.yaml.
+
+  - name: searxng
+    kind: app
+    compose_path: apps/third-party/searxng/compose.yaml
+    needs_db: false
+    needs_oidc: false
+    generated_secrets:
+      # SearXNG signs its own session/state with this. Delivered as an env
+      # var, never written into settings.yml — searx/settings_defaults.py
+      # declares secret_key with environ_name='SEARXNG_SECRET' — so it stays
+      # out of this repo and off the host's disk. Rotating it is harmless:
+      # nothing is encrypted at rest with it.
+      - key: searxng_secret
+        env: SEARXNG_SECRET
+        generator: alnum32
+    notes: >-
+      Self-hosted metasearch, added so an app's Ollama tool loop has a
+      web-search tool whose queries never leave this host — the alternative
+      being a third-party search API key or Ollama's hosted endpoint, both
+      of which send every query off the infrastructure. Deliberately has NO
+      subdomain: it is the one catalog app with no Traefik router and no
+      oauth2-proxy, because nothing human browses it. Its only client is the
+      MCP search server that app spawns, which reaches it over the internal
+      edge network at http://quarantine-searxng:8080. That containment is
+      what makes disabling SearXNG's bot limiter safe (the limiter 403s
+      exactly the programmatic traffic we want) — read
+      apps/third-party/searxng/settings.yml before giving this a Host()
+      rule. One shared instance serves the app and every per-tenant
+      instance of it: search is stateless and SearXNG logs no queries
+      by default, so there is nothing tenant-specific to keep apart.
