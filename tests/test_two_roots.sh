@@ -40,6 +40,12 @@ assert_contains "$out" "apps=wiki shop" "the catalog merges both folders"
 assert_fails "an extension in the core folder is not an org command" "$link" stray
 assert_contains "$("$link" version)" "9.9.9" "version reads the core's VERSION"
 assert_fails "upgrade refuses a separated layout" "$link" upgrade
+up="$("$link" upgrade 2>&1 || true)"
+assert_contains "$up" "is not the same checkout as this CLI's own location" "upgrade says why it refuses"
+# init checks --org-dir before it writes anything, so this is safe to run.
+ini="$("$link" init --org-dir "$base/no-such-folder" 2>&1 || true)"
+assert_contains "$ini" "--org-dir not found" "init --org-dir fails on a missing folder"
+[[ ! -e "$base/no-such-folder" ]] || fail "init must not create a missing --org-dir"
 # No config yet: help works, unknown commands fail cleanly.
 QUARANTINE_CONFIG_FILE="$HARNESS_TMP/none.yaml" "$link" --help >/dev/null || fail "help works without a config"
 # The CLI prints "unknown command: nope" today; match without case so a

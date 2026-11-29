@@ -7,6 +7,8 @@ source "$(dirname "$0")/helpers.sh"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root" || exit 1
 
+# A tripwire for the common patterns, not a full proof: a path built some
+# other way will not be caught.
 files=(bin/quarantine lib/*.sh provisioners/*.sh)
 
 # check <msg> <grep args...>: fail, listing file:line, when grep finds anything.
