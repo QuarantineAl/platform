@@ -165,8 +165,8 @@ age_key_path() {
 }
 
 secrets_file_path() {
-  local repo_root="$1" env="$2"
-  printf '%s/environments/%s/secrets.sops.yaml' "$repo_root" "$env"
+  local org_root="$1" env="$2"
+  printf '%s/environments/%s/secrets.sops.yaml' "$org_root" "$env"
 }
 
 # shred_file <path> — best-effort secure delete; falls back to overwrite+rm
@@ -184,7 +184,7 @@ shred_file() {
   fi
 }
 
-# secrets_decrypt_to_tmpfs <repo_root> <env>
+# secrets_decrypt_to_tmpfs <org_root> <env>
 # Decrypts the environment's secrets file to a 0600 tempfile on tmpfs
 # (falls back to the platform tempdir if tmpfs isn't available, e.g. macOS
 # dev) and prints the tempfile path on stdout.
@@ -195,12 +195,12 @@ shred_file() {
 # would fire the instant that subshell exits (i.e. immediately after this
 # function returns), shredding the file before the caller ever reads it.
 # Callers MUST register their own cleanup right after capturing the path:
-#   plaintext="$(secrets_decrypt_to_tmpfs "$repo_root" "$env")"
+#   plaintext="$(secrets_decrypt_to_tmpfs "$org_root" "$env")"
 #   trap_add "shred_file '${plaintext}'"
 secrets_decrypt_to_tmpfs() {
-  local repo_root="$1" env="$2"
+  local org_root="$1" env="$2"
   local enc_file age_key tmp_dir tmp
-  enc_file="$(secrets_file_path "$repo_root" "$env")"
+  enc_file="$(secrets_file_path "$org_root" "$env")"
   age_key="$(age_key_path "$env")"
 
   [[ -f "$enc_file" ]] || die "no secrets file for environment '$env': $enc_file"
@@ -211,7 +211,7 @@ secrets_decrypt_to_tmpfs() {
   tmp="$(mktemp "${tmp_dir%/}/quarantine-secrets.XXXXXX")"
   chmod 600 "$tmp"
 
-  if ! SOPS_AGE_KEY_FILE="$age_key" sops --decrypt --config "${repo_root}/.sops.yaml" "$enc_file" > "$tmp" 2>/dev/null; then
+  if ! SOPS_AGE_KEY_FILE="$age_key" sops --decrypt --config "${org_root}/.sops.yaml" "$enc_file" > "$tmp" 2>/dev/null; then
     shred_file "$tmp"
     die "failed to decrypt secrets for '$env' (check age key at $age_key)"
   fi
@@ -219,14 +219,14 @@ secrets_decrypt_to_tmpfs() {
   printf '%s' "$tmp"
 }
 
-# secrets_edit <repo_root> <env> — interactive edit-in-place via sops (used
+# secrets_edit <org_root> <env> — interactive edit-in-place via sops (used
 # by provisioners to write back generated values, e.g. OIDC client secrets).
 secrets_edit() {
-  local repo_root="$1" env="$2" enc_file age_key
-  enc_file="$(secrets_file_path "$repo_root" "$env")"
+  local org_root="$1" env="$2" enc_file age_key
+  enc_file="$(secrets_file_path "$org_root" "$env")"
   age_key="$(age_key_path "$env")"
   [[ -f "$age_key" ]] || die "age key not found for environment '$env': $age_key"
-  SOPS_AGE_KEY_FILE="$age_key" sops --config "${repo_root}/.sops.yaml" "$enc_file"
+  SOPS_AGE_KEY_FILE="$age_key" sops --config "${org_root}/.sops.yaml" "$enc_file"
 }
 
 # _json_escape_string <value> — minimal JSON string-body escaping (backslash
@@ -243,7 +243,7 @@ _json_escape_string() {
   printf '%s' "$s"
 }
 
-# secrets_set <repo_root> <env> <yaml-path> <value>
+# secrets_set <org_root> <env> <yaml-path> <value>
 # Idempotently writes one key into the encrypted secrets file without
 # opening an interactive editor. Used by provisioners after generating a
 # password or OIDC client secret. <value> is JSON-string-escaped before
@@ -263,8 +263,8 @@ _json_escape_string() {
 # write it) means callers never need to know or care about sops's
 # different path syntax.
 secrets_set() {
-  local repo_root="$1" env="$2" key="$3" value="$4" enc_file age_key value_json sops_path seg
-  enc_file="$(secrets_file_path "$repo_root" "$env")"
+  local org_root="$1" env="$2" key="$3" value="$4" enc_file age_key value_json sops_path seg
+  enc_file="$(secrets_file_path "$org_root" "$env")"
   age_key="$(age_key_path "$env")"
   [[ -f "$age_key" ]] || die "age key not found for environment '$env': $age_key"
 
@@ -280,7 +280,7 @@ secrets_set() {
   # not show up there either. `sops set --value-stdin` needs sops 3.10+
   # (install.sh pins 3.13.3). --config is a global flag, so it comes first.
   printf '%s' "$value_json" \
-    | SOPS_AGE_KEY_FILE="$age_key" sops --config "${repo_root}/.sops.yaml" set --value-stdin "$enc_file" "$sops_path" >/dev/null
+    | SOPS_AGE_KEY_FILE="$age_key" sops --config "${org_root}/.sops.yaml" set --value-stdin "$enc_file" "$sops_path" >/dev/null
 }
 
 # secrets_get <plaintext_file> <yaml-path> — read one key out of an already
@@ -299,8 +299,8 @@ secrets_get() {
 
 qcompose() {
   local env="$1"; shift
-  local repo_root="${QUARANTINE_REPO:?QUARANTINE_REPO must be set}"
-  local compose_file="${repo_root}/environments/${env}/compose.yaml"
+  local org_root="${QUARANTINE_REPO:?QUARANTINE_REPO must be set}"
+  local compose_file="${org_root}/environments/${env}/compose.yaml"
 
   [[ -f "$compose_file" ]] || die "no compose.yaml for environment '$env': $compose_file"
 
@@ -328,8 +328,8 @@ qcompose() {
 # and the allowlist/limit vars without touching the environment's .env.
 qcompose_scoped() {
   local project="$1" env="$2"; shift 2
-  local repo_root="${QUARANTINE_REPO:?QUARANTINE_REPO must be set}"
-  local env_file="${repo_root}/environments/${env}/.env"
+  local org_root="${QUARANTINE_REPO:?QUARANTINE_REPO must be set}"
+  local env_file="${org_root}/environments/${env}/.env"
 
   [[ -f "$env_file" ]] || die "no .env for environment '$env': $env_file (run 'quarantine start' once to generate it)"
 
@@ -450,7 +450,7 @@ check_dns() {
 # Misc
 # ---------------------------------------------------------------------------
 
-# acquire_lock <repo_root> <env> — exclusive, whole-process-lifetime lock
+# acquire_lock <org_root> <env> — exclusive, whole-process-lifetime lock
 # over one environment's mutable state (manifest.yaml, secrets.sops.yaml).
 # Nothing in this codebase otherwise guards those read-modify-write cycles,
 # so two concurrent invocations (a stray double-run, a cron overlap, two
@@ -459,8 +459,8 @@ check_dns() {
 # the instant the holding process's fd closes, for any reason, including a
 # crash, so there is no "stale lock file" state to clean up.
 acquire_lock() {
-  local repo_root="$1" env="$2" lock_dir lock_file lock_fd
-  lock_dir="${repo_root}/.quarantine-locks"
+  local org_root="$1" env="$2" lock_dir lock_file lock_fd
+  lock_dir="${org_root}/.quarantine-locks"
   mkdir -p "$lock_dir"
   lock_file="${lock_dir}/${env}.lock"
   exec {lock_fd}>"$lock_file"
