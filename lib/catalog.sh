@@ -2,20 +2,25 @@
 # lib/catalog.sh — where the list of apps comes from.
 #
 # Apps are listed in catalog.yaml (shared apps) and, optionally, in
-# catalog.org.yaml (this organization's own apps, same format). Everything
-# that reads the catalog asks catalog_file for the path instead of building
-# "<repo>/catalog.yaml" itself.
+# catalog.org.yaml (this organization's own apps, same format). The two files
+# can live in different folders: catalog.yaml in the core root (where the CLI
+# itself lives), catalog.org.yaml in the org root (the configured repo). When
+# only a core root is given, both files are read from it. Everything that
+# reads the catalog asks catalog_file for the path instead of building
+# "<root>/catalog.yaml" itself.
 #
 # Needs lib/common.sh (die, trap_add) sourced first.
 #
-#   catalog_init <repo_root>  call once per run, in the main shell (not in
+#   catalog_init <core_root> [org_root]
+#                             call once per run, in the main shell (not in
 #                             $(...)). Works out the path, exports it as
 #                             QUARANTINE_CATALOG_FILE so child processes
 #                             (provisioners) reuse it, and removes a merged
 #                             temp file when the shell exits.
-#   catalog_file <repo_root>  prints the path to read. Reuses
+#   catalog_file <core_root> [org_root]
+#                             prints the path to read. Reuses
 #                             QUARANTINE_CATALOG_FILE when it is set.
-#   catalog_core_path / catalog_org_path <repo_root>
+#   catalog_core_path <core_root> / catalog_org_path <org_root>
 #                             the two source files, for code that writes them.
 
 catalog_core_path() { printf '%s\n' "${1}/catalog.yaml"; }
@@ -30,14 +35,14 @@ _catalog_org_count() {
   printf '%s\n' "${n:-0}"
 }
 
-# _catalog_resolve <repo_root> — prints the path to use. With no org apps
+# _catalog_resolve <core_root> [org_root] — prints the path to use. With no org apps
 # that is catalog.yaml itself; otherwise a new temp file holding both lists
 # (the caller owns its cleanup).
 _catalog_resolve() {
-  local repo_root="$1"
+  local core_root="$1" org_root="${2:-$1}"
   local core org count dup merged
-  core="$(catalog_core_path "$repo_root")"
-  org="$(catalog_org_path "$repo_root")"
+  core="$(catalog_core_path "$core_root")"
+  org="$(catalog_org_path "$org_root")"
 
   count=0
   if [[ -f "$org" ]]; then
@@ -69,43 +74,43 @@ _catalog_resolve() {
 }
 
 catalog_init() {
-  local repo_root="$1" path
+  local core_root="$1" org_root="${2:-$1}" path
   # Started by the CLI: the parent already did this and owns the file.
   if [[ -n "${QUARANTINE_CATALOG_FILE:-}" && -f "$QUARANTINE_CATALOG_FILE" ]]; then
     return 0
   fi
-  path="$(_catalog_resolve "$repo_root")" || exit 1
-  if [[ "$path" != "$(catalog_core_path "$repo_root")" ]]; then
+  path="$(_catalog_resolve "$core_root" "$org_root")" || exit 1
+  if [[ "$path" != "$(catalog_core_path "$core_root")" ]]; then
     trap_add "rm -f '${path}'"
   fi
   QUARANTINE_CATALOG_FILE="$path"
   export QUARANTINE_CATALOG_FILE
 }
 
-# catalog_release <repo_root> — removes a merged temp file and unsets
+# catalog_release <core_root> — removes a merged temp file and unsets
 # QUARANTINE_CATALOG_FILE. Call before `exec`: exec skips EXIT traps, and the
 # new process must not reuse a catalog merged from the old checkout.
 catalog_release() {
-  local repo_root="$1"
-  if [[ -n "${QUARANTINE_CATALOG_FILE:-}" && "$QUARANTINE_CATALOG_FILE" != "$(catalog_core_path "$repo_root")" ]]; then
+  local core_root="$1"
+  if [[ -n "${QUARANTINE_CATALOG_FILE:-}" && "$QUARANTINE_CATALOG_FILE" != "$(catalog_core_path "$core_root")" ]]; then
     rm -f "$QUARANTINE_CATALOG_FILE"
   fi
   unset QUARANTINE_CATALOG_FILE
 }
 
 catalog_file() {
-  local repo_root="$1"
+  local core_root="$1" org_root="${2:-$1}"
   if [[ -n "${QUARANTINE_CATALOG_FILE:-}" && -f "$QUARANTINE_CATALOG_FILE" ]]; then
     printf '%s\n' "$QUARANTINE_CATALOG_FILE"
     return 0
   fi
   if (( BASH_SUBSHELL == 0 )); then
-    catalog_init "$repo_root"
+    catalog_init "$core_root" "$org_root"
     printf '%s\n' "$QUARANTINE_CATALOG_FILE"
     return 0
   fi
   # Inside $(...) without catalog_init: nothing here can clean up a merged
   # temp file (an EXIT trap would delete it before the caller reads it), so
   # it is left in TMPDIR. Call catalog_init first to avoid that.
-  _catalog_resolve "$repo_root"
+  _catalog_resolve "$core_root" "$org_root"
 }

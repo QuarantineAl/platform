@@ -79,6 +79,20 @@ out="$( (catalog_file "$repo") 2>&1 || true)"
 assert_contains "$out" "garage" "the error names the app"
 assert_contains "$out" "catalog.org.yaml" "the error names both files"
 
+# Two folders: core apps from one, org apps from the other.
+core="$(mk_repo)"; org="$(mktemp -d "$HARNESS_TMP/org.XXXXXX")"
+printf 'apps:\n  - name: wiki\n' > "$core/catalog.yaml"
+printf 'apps:\n  - name: shop\n' > "$org/catalog.org.yaml"
+assert_eq "wiki shop" "$(unset QUARANTINE_CATALOG_FILE; yq '.apps[].name' "$(_catalog_resolve "$core" "$org")" | xargs)" "core and org catalogs from two folders"
+# An org catalog left in the core folder is ignored when an org root is given.
+printf 'apps:\n  - name: stray\n' > "$core/catalog.org.yaml"
+assert_eq "wiki shop" "$(unset QUARANTINE_CATALOG_FILE; yq '.apps[].name' "$(_catalog_resolve "$core" "$org")" | xargs)" "the core folder's catalog.org.yaml is not read"
+# One argument still means one folder (old callers).
+assert_eq "wiki stray" "$(unset QUARANTINE_CATALOG_FILE; yq '.apps[].name' "$(_catalog_resolve "$core")" | xargs)" "one root reads both files from it"
+# The same app in both folders is still an error.
+printf 'apps:\n  - name: wiki\n' > "$org/catalog.org.yaml"
+assert_fails "an app in both catalogs fails across folders" _catalog_resolve "$core" "$org"
+
 # The real repo: catalog.yaml holds only the shared apps and the template
 # includes no organization app. Checks that name an organization's own apps
 # belong in its extensions/tests/.
