@@ -5,6 +5,21 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.0.1
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+- The tests now fail when `VERSION` and the newest entry in this file
+  disagree, so a release cannot ship with one of them forgotten.
+
+### Do this by hand
+
+Nothing.
+
 ## 1.0.0
 
 The first public release.

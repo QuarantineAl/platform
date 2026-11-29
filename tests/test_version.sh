@@ -6,6 +6,10 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 
 assert_eq "1" "$(grep -cE '^[0-9]+\.[0-9]+\.[0-9]+$' "$root/VERSION")" "VERSION holds one x.y.z line"
 
+# A release bumps both files. The newest changelog entry is the first "## " heading.
+assert_eq "$(tr -d '[:space:]' < "$root/VERSION")" "$(grep -m1 '^## ' "$root/CHANGELOG.md" | sed 's/^## //')" \
+  "VERSION matches the newest entry in CHANGELOG.md"
+
 repo="$(mk_repo)"
 mkdir -p "$repo/bin" "$repo/lib"
 cp "$root/bin/quarantine" "$repo/bin/"
