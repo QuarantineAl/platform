@@ -46,6 +46,28 @@ assert_contains "$up" "is not the same checkout as this CLI's own location" "upg
 ini="$("$link" init --org-dir "$base/no-such-folder" 2>&1 || true)"
 assert_contains "$ini" "--org-dir not found" "init --org-dir fails on a missing folder"
 [[ ! -e "$base/no-such-folder" ]] || fail "init must not create a missing --org-dir"
+# start cannot assemble compose from two folders yet, so it refuses before
+# doing anything (no .env, no lock, no network).
+st="$("$link" start 2>&1 || true)"
+assert_contains "$st" "does not support a separate core and organization folder yet" "start refuses a separated layout"
+assert_fails "start fails in a separated layout" "$link" start
+[[ ! -e "$org/environments/dev/.env" ]] || fail "start must not write .env in a separated layout"
+[[ ! -e "$org/.quarantine-locks" ]] || fail "start must not take a lock in a separated layout"
+# init --org-dir needs .sops.yaml up front; nothing may be created before
+# that check. Keys go to a folder inside the harness, never /opt.
+mkdir -p "$base/bare-org"
+export QUARANTINE_KEYS_DIR="$base/keys"
+bare="$("$link" init --org-dir "$base/bare-org" --env dev --domain example.test --email ops@example.test 2>&1 || true)"
+assert_contains "$bare" ".sops.yaml not found at $base/bare-org/.sops.yaml" "init --org-dir fails early without .sops.yaml"
+[[ ! -e "$base/bare-org/environments" ]] || fail "init must not create an environment before the .sops.yaml check"
+[[ ! -e "$base/bare-org/.quarantine-locks" ]] || fail "init must not take a lock before the .sops.yaml check"
+[[ ! -e "$QUARANTINE_KEYS_DIR" ]] || fail "init must not create a key before the .sops.yaml check"
+unset QUARANTINE_KEYS_DIR
+# A repo: that points nowhere gets the clear error, not "unknown command".
+# The lookup falls back to the CLI's own folder, which has the stray command.
+printf 'repo: %s\nenv: dev\ndomain: example.test\n' "$base/gone" > "$base/gone.yaml"
+gone="$(QUARANTINE_CONFIG_FILE="$base/gone.yaml" "$link" stray 2>&1 || true)"
+assert_contains "$gone" "configured repo not found" "a missing repo: folder is named, not 'unknown command'"
 # No config yet: help works, unknown commands fail cleanly.
 QUARANTINE_CONFIG_FILE="$HARNESS_TMP/none.yaml" "$link" --help >/dev/null || fail "help works without a config"
 # The CLI prints "unknown command: nope" today; match without case so a

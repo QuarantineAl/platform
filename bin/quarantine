@@ -82,7 +82,18 @@ load_config() {
 _org_root_for_lookup() {
   local repo=""
   [[ -f "$QUARANTINE_CONFIG_FILE" ]] && repo="$(yq_get "$QUARANTINE_CONFIG_FILE" '.repo' 2>/dev/null || true)"
-  printf '%s\n' "${repo:-$QUARANTINE_HOME}"
+  # A repo: that points nowhere falls back, so load_config can say so.
+  [[ -n "$repo" && -d "$repo" ]] || repo="$QUARANTINE_HOME"
+  printf '%s\n' "$repo"
+}
+
+# _same_folder <a> <b> — true when both name the same folder (symlinks
+# resolved). A folder that does not exist is never the same.
+_same_folder() {
+  local a b
+  a="$(cd -P "$1" >/dev/null 2>&1 && pwd)" || return 1
+  b="$(cd -P "$2" >/dev/null 2>&1 && pwd)" || return 1
+  [[ "$a" == "$b" ]]
 }
 
 # catalog_names — every app name in the catalog, one per line.
@@ -116,7 +127,7 @@ EOF
 }
 
 cmd_init() {
-  local domain="" env_name="" email="" cf_token="" age_key_file_in="" org_dir="$QUARANTINE_HOME"
+  local domain="" env_name="" email="" cf_token="" age_key_file_in="" org_dir="$QUARANTINE_HOME" org_dir_given=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -125,7 +136,7 @@ cmd_init() {
       --email) email="${2:?--email requires a value}"; shift 2 ;;
       --cf-token) cf_token="${2:?--cf-token requires a value}"; shift 2 ;;
       --age-key-file) age_key_file_in="${2:?--age-key-file requires a value}"; shift 2 ;;
-      --org-dir) org_dir="${2:?--org-dir requires a value}"; shift 2 ;;
+      --org-dir) org_dir="${2:?--org-dir requires a value}"; org_dir_given=1; shift 2 ;;
       -h|--help) init_usage; return 0 ;;
       *) die "unknown argument to init: $1" ;;
     esac
@@ -134,6 +145,13 @@ cmd_init() {
   # Absolute, since it is written to the config as `repo:`.
   local org_root
   org_root="$(cd -P "$org_dir" >/dev/null 2>&1 && pwd)" || die "--org-dir not found: ${org_dir}"
+  # With --org-dir, fail before anything is created. (Without it, the
+  # check in ensure_sops_rule stays where it always was.)
+  if [[ "$org_dir_given" == 1 ]]; then
+    [[ -f "${org_root}/.sops.yaml" ]] || die ".sops.yaml not found at ${org_root}/.sops.yaml"
+  fi
+  _same_folder "$org_root" "$QUARANTINE_HOME" \
+    || warn "the organization folder is not the CLI's folder: 'quarantine start' will not work in this layout yet"
   [[ -d "${QUARANTINE_CORE}/.git" ]] || warn "no ${QUARANTINE_CORE}/.git found — proceeding anyway, but 'quarantine upgrade' needs a git checkout"
   # init runs before any config exists, so load_config has not done this.
   catalog_init "$QUARANTINE_CORE" "$org_root"
@@ -458,6 +476,9 @@ generate_secrets() {
 
 cmd_start() {
   load_config
+  # Compose is only assembled from one folder so far (a later step).
+  _same_folder "$QUARANTINE_REPO" "$QUARANTINE_HOME" \
+    || die "quarantine start does not support a separate core and organization folder yet (the CLI is in ${QUARANTINE_HOME}, the repo is ${QUARANTINE_REPO})"
   local org_root="$QUARANTINE_REPO" env="$QUARANTINE_ENV"
   local env_dir="${org_root}/environments/${env}"
   local manifest="${env_dir}/manifest.yaml"
@@ -1434,10 +1455,7 @@ cmd_upgrade() {
   # fetch/merge below would update QUARANTINE_REPO while `exec "$0" start`
   # re-executes the CLI code found at the unrelated, un-pulled
   # QUARANTINE_HOME — silently not updating the CLI's own behavior at all.
-  local resolved_repo resolved_home
-  resolved_repo="$(cd -P "$QUARANTINE_REPO" >/dev/null 2>&1 && pwd)"
-  resolved_home="$(cd -P "$QUARANTINE_HOME" >/dev/null 2>&1 && pwd)"
-  [[ "$resolved_repo" == "$resolved_home" ]] \
+  _same_folder "$QUARANTINE_REPO" "$QUARANTINE_HOME" \
     || die "configured repo (${QUARANTINE_REPO}) is not the same checkout as this CLI's own location (${QUARANTINE_HOME}) — 'quarantine upgrade' would pull code it then never actually runs; fix quarantine.yaml's 'repo:' field or reinstall"
 
   # Explicit fetch + fast-forward-only merge of origin/main, rather than a

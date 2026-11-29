@@ -34,7 +34,7 @@ or rebuilding a host.
 | `--email EMAIL` | ACME account email; also becomes Zitadel's first admin user's email | Yes |
 | `--cf-token TOKEN` | Cloudflare API token (Zone / DNS / Edit and Zone / Zone / Read) for the DNS-01 challenge | Only when new secrets are generated |
 | `--age-key-file PATH` | Restore an existing age private key from a file | Only when restoring and no key is on the host |
-| `--org-dir DIR` | The organization's repository to set up: the environment, the `.sops.yaml` rule and the secrets are written there, and the config's `repo:` points to it. Default: the folder the CLI lives in. The folder must exist. | No |
+| `--org-dir DIR` | The organization's repository to set up: the environment, the `.sops.yaml` rule and the secrets are written there, and the config's `repo:` points to it. Default: the folder the CLI lives in. The folder must exist and hold a `.sops.yaml`. If it is not the CLI's own folder, `quarantine start` does not work yet (that comes in a later step). | No |
 | `-h`, `--help` | Print init's usage | |
 
 What it does, in order:
@@ -43,7 +43,8 @@ What it does, in order:
 2. Uses `/opt/quarantine/keys/age-<env>.txt` if it exists; otherwise restores
    it from `--age-key-file`, or asks `[g]enerate new or [r]estore from backup?`.
 3. Copies `environments/_template/{compose,manifest}.yaml` to
-   `environments/<env>/` if that directory does not exist.
+   `environments/<env>/` in the organization's folder (see `--org-dir`) if
+   that directory does not exist.
 4. If `secrets.sops.yaml` exists, decrypts it and checks every required key
    is filled (restore). Otherwise writes the age public key into `.sops.yaml`
    and generates fresh secrets (Postgres admin password, Zitadel masterkey,

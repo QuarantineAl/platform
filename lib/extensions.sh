@@ -15,14 +15,15 @@
 #
 # Every script is run with `bash` (never sourced), so it cannot change the
 # CLI's own functions or variables. Hooks get three arguments: the
-# organization's repo path, the environment name and the path of the decrypted secrets file. A missing
-# script is skipped. Names must match ^[a-z][a-z0-9-]*$, so a name can never
+# organization's repo path, the environment name and the path of the
+# decrypted secrets file. A missing script is skipped. Names must match ^[a-z][a-z0-9-]*$, so a name can never
 # point outside extensions/.
 #
 # Needs lib/common.sh (die, shred_file, trap_add) and lib/envfile.sh
 # (envfile_append) sourced first.
 #
-# <org_root>: the organization's repo (environments/, .sops.yaml, extensions/).
+# <org_root>: the organization's repo (environments/, .sops.yaml,
+# extensions/).
 #
 #   ext_command_path <org_root> <name>    path of a command, or return 1
 #   ext_command_names <org_root>          every command name, sorted
