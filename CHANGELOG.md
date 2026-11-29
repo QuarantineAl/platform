@@ -20,7 +20,7 @@ Maintainers: [docs/releasing.md](docs/releasing.md).
 
 - `quarantine start` no longer prints "stopping '<app>' (no longer in
   manifest)" for apps that are not running. On a first start that was every
-  app in the catalog.
+  app you had not switched on.
 - The start guide now runs `gh repo set-default`. Without it, `gh pr create`
   in an organization's checkout aimed at the public platform repository.
 
@@ -34,6 +34,9 @@ through a pull request:
 ```yaml
   - path: ../../infra/edge/oauth2-proxy/compose.yaml
 ```
+
+Also remove the file from any script of your own that passes it to
+`docker compose` with `-f`.
 
 If you made your repository before this release, also run this once in your
 checkout, with your own repository's name:

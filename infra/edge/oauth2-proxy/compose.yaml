@@ -1,4 +1,4 @@
-# infra/edge/oauth2-proxy/compose.yaml: no longer used.
+# infra/edge/oauth2-proxy/compose.yaml: kept only for older setups.
 #
 # Each oauth2-proxy-<app> sidecar lives in its app's own compose file. How
 # to add one, and who gets in, is in docs/site/guides/apps/add-oidc.md.

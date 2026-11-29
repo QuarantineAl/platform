@@ -71,8 +71,8 @@ each of these.
 ## 1. Create your repository
 
 Your repository starts as a copy of a platform release. A **release** is a
-git tag on the public platform repository, such as `v1.1.0`. The commands
-below use `v1.1.0`; the newest one is on the
+git tag on the public platform repository, such as the one in the commands
+below. The newest release is on the
 [releases page](https://github.com/QuarantineAl/platform/releases).
 
 On your laptop:
