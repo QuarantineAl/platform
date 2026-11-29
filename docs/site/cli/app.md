@@ -72,7 +72,7 @@ For a new entry the output is:
 :::caution
 CI deploys run `app add <app> --version <env>` on every deploy, so a pinned
 SHA in the manifest is overwritten by the next deploy of that app. Commit a
-manual pin, or the next deploy's `git pull --ff-only` can conflict with it.
+manual pin, or the next platform deploy's `git merge` can conflict with it.
 :::
 
 ## app remove
