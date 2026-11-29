@@ -497,8 +497,7 @@ cmd_start() {
   local observability_enabled
   observability_enabled="$(yq_get "$manifest" '.observability')"
   if [[ "$observability_enabled" == "true" ]]; then
-    log "starting observability"
-    qcompose "$env" --profile observability up -d
+    start_observability "$env"
   else
     log "observability not enabled for '${env}' — skipping (set 'observability: true' in environments/${env}/manifest.yaml to enable)"
     log "note: this never stops observability that is already running — 'quarantine status' will still show it"
@@ -807,6 +806,30 @@ profile_services() {
   comm -13 \
     <(qcompose "$env" config --services 2>/dev/null | sort -u) \
     <(qcompose "$env" --profile "$profile" config --services 2>/dev/null | sort -u)
+}
+
+# start_observability <env> — starts the observability services and
+# nothing else.
+#
+# The services are named on purpose. `up -d` with no names looks at every
+# service in the environment and replaces any container that Compose thinks
+# is out of date. That includes the CI runner, and a deploy that runs
+# `quarantine start` from a job on that runner then stops itself halfway
+# ("The operation was canceled"). Same hazard as QUARANTINE_SKIP_RUNNER in
+# cmd_start; seen on a real deploy the first time observability was
+# switched on through the deploy workflow.
+start_observability() {
+  local env="$1" svc
+  local -a services=()
+  while IFS= read -r svc; do
+    [[ -n "$svc" ]] && services+=("$svc")
+  done < <(profile_services "$env" observability)
+  if (( ${#services[@]} == 0 )); then
+    log "observability is enabled for '${env}', but its compose.yaml includes no observability services — skipping"
+    return 0
+  fi
+  log "starting observability"
+  qcompose "$env" --profile observability up -d "${services[@]}"
 }
 
 # reconcile_apps <repo_root> <env> <manifest> <plaintext_secrets_file>

@@ -5,6 +5,27 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.1.1
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+- Switching observability on (`observability: true`) no longer stops a
+  deploy halfway. `quarantine start` started SigNoz without naming its
+  services, so Docker Compose could also replace other containers,
+  including the CI runner the deploy was running on. The deploy then ended
+  with "The operation was canceled". It now starts only the observability
+  services.
+
+### Do this by hand
+
+Nothing. If a deploy already stopped this way, the runner containers are
+left stopped on the server; start them again with `quarantine start` on the
+server, then deploy this release.
+
 ## 1.1.0
 
 ### Changed
