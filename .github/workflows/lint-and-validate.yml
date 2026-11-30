@@ -107,6 +107,7 @@ jobs:
             tests/test_assemble.sh
             tests/test_check.sh
             tests/test_stop_removed_services.sh
+            tests/test_qcompose.sh
           )
           # The organization's extensions are picked up by folder, so a new
           # one is linted without editing this list.

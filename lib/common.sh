@@ -324,9 +324,17 @@ qcompose_scoped() {
 
   [[ -f "$env_file" ]] || die "no .env for environment '$env': $env_file (run 'quarantine start' once to generate it)"
 
+  # The core's defaults.env first, then .env: a later --env-file wins, so a
+  # value from settings.env (in .env) still applies. This keeps compose
+  # working with an .env written before a core update added new keys.
+  local -a env_files=()
+  local defaults="${QUARANTINE_CORE:-}/defaults.env"
+  [[ -n "${QUARANTINE_CORE:-}" && -f "$defaults" ]] && env_files+=(--env-file "$defaults")
+  env_files+=(--env-file "$env_file")
+
   docker compose \
     --project-name "$project" \
-    --env-file "$env_file" \
+    "${env_files[@]}" \
     "$@"
 }
 
