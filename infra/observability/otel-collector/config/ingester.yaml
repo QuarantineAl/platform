@@ -56,6 +56,24 @@ processors:
     traces:
       span:
       - attributes["server.address"] == "/var/run/docker.sock"
+  # Ours, not Foundry's: hide secrets in URL paths, such as the token in
+  # /invite/<token>. Traefik hides query strings but records the full path.
+  # A path segment is replaced with {redacted} when it is 20 or more
+  # characters of letters, digits, - and _ (hex, base64url, UUIDs), or
+  # starts with eyJ (a JWT). Numbers, words and short codes stay readable,
+  # so /users/42/edit is kept but long slugs are hidden too. In url.full a
+  # host name part of 20+ characters is hidden as well; server.address
+  # still has it.
+  transform/redact_path_secrets:
+    error_mode: ignore
+    trace_statements:
+    - context: span
+      statements:
+      - replace_pattern(name, "/(eyJ[A-Za-z0-9._-]*|[A-Za-z0-9_-]{20,})", "/{redacted}")
+      - replace_pattern(attributes["url.path"], "/(eyJ[A-Za-z0-9._-]*|[A-Za-z0-9_-]{20,})", "/{redacted}")
+      - replace_pattern(attributes["url.full"], "/(eyJ[A-Za-z0-9._-]*|[A-Za-z0-9_-]{20,})", "/{redacted}")
+      - replace_pattern(attributes["http.target"], "/(eyJ[A-Za-z0-9._-]*|[A-Za-z0-9_-]{20,})", "/{redacted}")
+      - replace_pattern(attributes["http.url"], "/(eyJ[A-Za-z0-9._-]*|[A-Za-z0-9_-]{20,})", "/{redacted}")
   filter/drop_stale:
     error_mode: ignore
     logs:
@@ -165,6 +183,7 @@ service:
       - metadataexporter
       processors:
       - filter/drop_docker_api
+      - transform/redact_path_secrets
       - signozspanmetrics/delta
       - signozspanmapper
       - signozllmpricing
