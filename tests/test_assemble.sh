@@ -17,12 +17,13 @@ export TMPDIR="$HARNESS_TMP"
 base="$(cd -P "$HARNESS_TMP" && pwd)"
 
 # render <compose_file> [config args...] — the same env files as
-# tests/compose-snapshot.sh, every profile on, one fixed project name.
+# tests/compose-snapshot.sh and `quarantine check` (compose_env_files),
+# every profile on, one fixed project name.
 render() {
-  local f="$1"; shift
-  docker compose -p snap \
-    --env-file "$root/defaults.env" --env-file "$root/tests/fixtures/ci.env" \
-    --profile '*' -f "$f" config "$@"
+  local f="$1" e; shift
+  local -a env_files=()
+  while IFS= read -r e; do env_files+=(--env-file "$e"); done < <(compose_env_files "$root" "$root")
+  docker compose -p snap "${env_files[@]}" --profile '*' -f "$f" config "$@"
 }
 services() { render "$1" --services | sort | xargs; }
 

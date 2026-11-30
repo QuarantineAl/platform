@@ -56,6 +56,40 @@ source "${QUARANTINE_HOME}/lib/assemble.sh"
 
 require_bash4
 
+# cmd_check [--org <path>] [--env <env>]... — checks an organization's files
+# against this core: quarantine.yaml, each environment's settings.env and
+# overrides, and that its compose file renders. Dummy values only: no
+# secrets are read. Default org: $QUARANTINE_REPO, else this CLI's folder.
+# Default environments: all of them except _template.
+cmd_check() {
+  local org="${QUARANTINE_REPO:-$QUARANTINE_HOME}"
+  local -a envs=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --org) [[ -n "${2:-}" ]] || die "--org needs a path"; org="$2"; shift 2 ;;
+      --env) [[ -n "${2:-}" ]] || die "--env needs a name"; envs+=("$2"); shift 2 ;;
+      -h|--help)
+        echo "Usage: quarantine check [--org <path>] [--env <env>]..."
+        return 0 ;;
+      *) die "unknown option for check: $1 (usage: quarantine check [--org <path>] [--env <env>]...)" ;;
+    esac
+  done
+  [[ -d "$org" ]] || die "org folder not found: ${org}"
+  org="$(cd -P "$org" && pwd)"
+  catalog_init "$QUARANTINE_CORE" "$org"
+  check_org "$QUARANTINE_CORE" "$org" "${envs[@]}"
+}
+
+# `check` runs in CI and on a laptop, with no server config. Like `core`
+# below, it goes before the server checks.
+if [[ "${1:-}" == "check" ]]; then
+  require_cmd docker yq
+  docker compose version >/dev/null 2>&1 || die "docker compose (v2 plugin) is required"
+  shift
+  cmd_check "$@"
+  exit
+fi
+
 # `core` runs on a laptop, in the organization's repo, and needs only git.
 # So it goes before the checks below, which are for servers.
 if [[ "${1:-}" == "core" ]]; then
@@ -1963,6 +1997,14 @@ On a laptop, in your organization's repo (needs only git):
                           and print its "Do this by hand" notes. No
                           version: the newest release. Pushes nothing.
 
+In CI or on a laptop (needs docker and yq, no secrets):
+  check [--org <path>] [--env <env>]...
+                          Check the organization's files against this core
+                          before a deploy: quarantine.yaml, settings.env,
+                          overrides/ and that each compose file renders.
+                          Default: every environment except _template.
+                          Exit 1 on an error; warn: lines do not fail.
+
 Run 'quarantine init --help' for init's own options.
 EOF
   # Commands this organization added under extensions/commands/.
@@ -1980,7 +2022,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(init start app user machine signup backup status version upgrade destroy runner repo core help)
+_QUARANTINE_CORE_COMMANDS=(init start app user machine signup backup status version upgrade destroy runner repo core check help)
 
 _is_core_command() {
   local c
@@ -2028,6 +2070,7 @@ main() {
     # Handled before the server checks at the top; listed here so the
     # command list and this case stay the same.
     core) cmd_core "$@" ;;
+    check) cmd_check "$@" ;;
     -h|--help|help|"") usage; exit 0 ;;
     *)
       # Not a core command: run the organization's extension, if any.

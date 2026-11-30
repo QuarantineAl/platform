@@ -8,10 +8,12 @@ env_name="${1:?usage: compose-snapshot.sh <env>}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-# The core's defaults.env first, then dummy values: the core's, then the
-# organization's own when it has them. A later file wins.
-env_files=(--env-file defaults.env --env-file tests/fixtures/ci.env)
-[[ -f extensions/tests/ci.env ]] && env_files+=(--env-file extensions/tests/ci.env)
+# The same env files as `quarantine check`: defaults.env, then dummy values
+# (lib/assemble.sh, compose_env_files).
+# shellcheck source=../lib/assemble.sh
+source lib/assemble.sh
+env_files=()
+while IFS= read -r f; do env_files+=(--env-file "$f"); done < <(compose_env_files "$root" "$root")
 
 docker compose \
   -f "environments/$env_name/compose.yaml" \

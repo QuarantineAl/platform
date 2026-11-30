@@ -102,6 +102,7 @@ jobs:
             tests/test_docs.sh
             tests/test_core_update.sh
             tests/test_assemble.sh
+            tests/test_check.sh
             tests/test_stop_removed_services.sh
           )
           # The organization's extensions are picked up by folder, so a new
