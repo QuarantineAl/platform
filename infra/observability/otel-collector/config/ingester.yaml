@@ -49,6 +49,13 @@ processors:
     send_batch_max_size: 25000
     send_batch_size: 20000
     timeout: 5s
+  # Ours, not Foundry's: Traefik's Docker client traces its own calls to
+  # the Docker socket (thousands of spans after each restart). Drop them.
+  filter/drop_docker_api:
+    error_mode: ignore
+    traces:
+      span:
+      - attributes["server.address"] == "/var/run/docker.sock"
   filter/drop_stale:
     error_mode: ignore
     logs:
@@ -157,6 +164,7 @@ service:
       - signozmeter
       - metadataexporter
       processors:
+      - filter/drop_docker_api
       - signozspanmetrics/delta
       - signozspanmapper
       - signozllmpricing

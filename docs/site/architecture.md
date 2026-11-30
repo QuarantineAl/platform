@@ -209,6 +209,8 @@ to the database, and which step was slow. Elsewhere Traefik traces nothing.
   who can open SigNoz.
 - A request that arrives with its own `traceparent` is filed under that
   trace id. Traefik cannot be told to ignore it.
+- Traefik's Docker client also traces its calls to the Docker socket. The
+  collector drops those spans, so only requests show up.
 
 ## CI runners
 
