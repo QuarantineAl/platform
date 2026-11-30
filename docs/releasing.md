@@ -39,15 +39,20 @@ rm docs/site/guides/organizations/start.md.bak
 ```
 
 Add the entry at the top of [CHANGELOG.md](../CHANGELOG.md), under the
-introduction, with all three headings. Write "Nothing." under a heading
-that has nothing:
+introduction. The headings, in this order: Added, Changed, Removed, Fixed,
+Do this by hand. Leave out Added or Removed when there is nothing for
+them; write "Nothing." under any of the other three that has nothing:
 
 ```markdown
 ## 1.1.0
 
+### Added
+
+- What is new, in words an operator understands.
+
 ### Changed
 
-- What is new or different, in words an operator understands.
+- What is different.
 
 ### Fixed
 
@@ -82,4 +87,4 @@ gh release create v1.1.0 --title v1.1.0 --notes-file release-notes.md
 rm release-notes.md
 ```
 
-Open the release page and check that the notes show all three headings.
+Open the release page and check that the notes show every heading of the entry.

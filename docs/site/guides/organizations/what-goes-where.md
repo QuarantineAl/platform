@@ -54,8 +54,8 @@ An **environment** is one server with its own domain, such as `dev` on
 | File | What it is |
 |---|---|
 | `manifest.yaml` | Which apps run, and at which version. `quarantine app add` edits it. `runner: true` turns on the GitHub runners. |
-| `compose.yaml` | Optional. Which compose files make up the environment, written by hand. Without it, `quarantine start` writes `compose.generated.yaml` from the manifest ([Change a platform service](overrides.md#how-the-compose-file-is-put-together)). |
-| `overrides/<component>.yaml` | Optional. Your changes to one platform compose file ([Change a platform service](overrides.md)) |
+| `compose.yaml` | Which compose files make up the environment, written by hand. `quarantine init` copies it from the template. Optional: delete it and `quarantine start` writes `compose.generated.yaml` from the manifest instead ([Switch an environment](overrides.md#switch-an-environment-to-a-generated-compose-file)). |
+| `overrides/<component>.yaml` | Optional. Your changes to one platform compose file ([Change a platform service](overrides.md)). Used only when the environment has no `compose.yaml`; the same goes for `disable:`. |
 | `compose.generated.yaml` | Written by `quarantine start`; git-ignored, never edit it |
 | `settings.env` | Your plain settings ([below](#settings)) |
 | `secrets.sops.yaml` | The platform's secrets, encrypted |

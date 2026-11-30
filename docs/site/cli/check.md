@@ -46,9 +46,9 @@ It checks `quarantine.yaml` once, then each environment: all folders under
     have is a `warn:` line, usually a typo. If the override does not give
     that service a full definition (with an `image:`), the render below
     fails too.
-- The compose file renders with `docker compose config`, using dummy values
-  (`tests/fixtures/ci.env`, plus your `extensions/tests/ci.env` when you
-  have one) and your `settings.env`. An environment with no `compose.yaml`
+- The compose file renders with `docker compose config`, using the core's
+  `defaults.env`, then dummy values (`tests/fixtures/ci.env`, plus your
+  `extensions/tests/ci.env` when you have one), then your `settings.env`. An environment with no `compose.yaml`
   is assembled into a temporary file; your repository is not changed.
 
 It does not check keys added by `extensions/hooks/env.sh`: that hook needs

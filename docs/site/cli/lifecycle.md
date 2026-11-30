@@ -117,6 +117,8 @@ nothing. In order it:
    With a generated compose file it also stops and removes the containers
    of every service no longer in that file (a removed app, a component in
    `disable:`, the runners without `runner: true`); volumes are kept.
+   Under `QUARANTINE_SKIP_RUNNER=true` (every deploy) runners are left
+   alone, so switched-off runners keep running until a manual `start`.
 10. Runs `extensions/hooks/post-start.sh`, if there is one.
 
 ```text title="Typical output on dev (abridged)"

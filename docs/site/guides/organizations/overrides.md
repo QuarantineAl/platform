@@ -18,6 +18,13 @@ each one after it is more work to keep up to date.
 
 The examples use the company QualiSoft and its `dev` environment.
 
+:::note[Overrides and `disable:` need a generated compose file]
+`quarantine init` still gives each environment its own
+`environments/<env>/compose.yaml`. While that file exists, `overrides/`
+and `disable:` are not used. [Switch an environment](#switch-an-environment-to-a-generated-compose-file)
+first. Settings (level 1) work either way.
+:::
+
 ## 1. A setting
 
 The core's `defaults.env` lists the values meant to be changed: host ports
@@ -56,8 +63,9 @@ Name the file after the component it changes:
 | `github-runner` | The GitHub Actions runners |
 | an app name | An app in your manifest, for example `uptime-kuma` or one of your own |
 
-Docker Compose merges the two files: a key in the override replaces the
-same key in the platform file, and a list such as `volumes:` is added to.
+Docker Compose merges the two files: a mapping such as `environment:` is
+merged key by key, a single value such as `mem_limit:` is replaced, and a
+list such as `volumes:` is added to.
 Name only services the platform file has. A service it does not have makes
 `quarantine start` fail, unless the override gives it a full definition
 (with an `image:`); then it is a new service. `quarantine check` warns about
@@ -92,7 +100,8 @@ conflict with it.
 ## How the compose file is put together
 
 An environment with its own `environments/<env>/compose.yaml` uses that
-file, as before, and ignores `overrides/` (`quarantine check` warns). An
+file, as before, and ignores `overrides/` (`quarantine check` warns) and
+`disable:`. An
 environment without one gets `environments/<env>/compose.generated.yaml`,
 written by every `quarantine start`:
 
@@ -102,20 +111,31 @@ written by every `quarantine start`:
 3. with `overrides/<name>.yaml` layered on top of the component or app of
    that name.
 
-Do not edit or commit `compose.generated.yaml`. New environments get a
-`.gitignore` for it. An environment created before platform 1.7.0 does not
-have one: add a line `compose.generated.yaml` to
-`environments/<env>/.gitignore`.
+Do not edit or commit `compose.generated.yaml`. A copy of the platform
+ignores it through the platform's `.gitignore`, and new environments get
+their own `.gitignore` for it. An environment in a separate repository,
+created before platform 1.7.0, has neither: add a line
+`compose.generated.yaml` to `environments/<env>/.gitignore`.
+
+## Switch an environment to a generated compose file
+
+1. Make sure everything your `compose.yaml` includes is in the manifest:
+   each app you run (your own ones listed in `catalog.org.yaml`), and
+   `runner: true` if its runner line is on. Anything else you changed in
+   `compose.yaml` becomes an override.
+2. Delete `environments/<env>/compose.yaml`.
+3. Run `bin/quarantine check --env <env>` on your laptop.
+4. Commit and deploy. The next `quarantine start` writes
+   `compose.generated.yaml`.
 
 Things to know:
 
-- After you take platform 1.7.0, run `quarantine start` once on each
-  server (every deploy does). Until then the server's `.env` lacks the new
-  `defaults.env` keys.
 - In an environment with a generated file, `quarantine start` stops and
   removes the containers of anything that left the file: an app removed
   from the manifest, a component added to `disable:`, or the runners after
-  `runner: true` is removed. Volumes are kept.
+  `runner: true` is removed. Volumes are kept. A deploy runs `start` with
+  `QUARANTINE_SKIP_RUNNER=true`, so runners switched off that way keep
+  running until you run `quarantine start` on the server yourself.
 - Some apps need another one: `garage-ui` needs `garage` in the same
   manifest.
 - Check your changes before you deploy with
