@@ -55,6 +55,8 @@ source "${QUARANTINE_HOME}/lib/coreupdate.sh"
 source "${QUARANTINE_HOME}/lib/assemble.sh"
 # shellcheck source=../lib/orgfile.sh
 source "${QUARANTINE_HOME}/lib/orgfile.sh"
+# shellcheck source=../lib/coreinstall.sh
+source "${QUARANTINE_HOME}/lib/coreinstall.sh"
 
 require_bash4
 
@@ -1647,6 +1649,107 @@ cmd_upgrade() {
 }
 
 # ---------------------------------------------------------------------------
+# deploy
+# ---------------------------------------------------------------------------
+
+# config_layout — "pinned" when the server config names the org with org:
+# (core releases live under core/<version>/), "fork" when it uses repo:
+# (core and org in one checkout).
+config_layout() {
+  if [[ -n "$(yq_get "$QUARANTINE_CONFIG_FILE" '.org')" ]]; then
+    echo pinned
+  else
+    echo fork
+  fi
+}
+
+deploy_usage() {
+  cat <<'EOF'
+Usage: quarantine deploy [--ref <sha>]
+
+Pinned layout (org: in the server config): fast-forward the org repo to
+<sha> (default origin/main), fetch the core release it pins, run that
+core's check and start, then point core/current at it. If start fails,
+the previous core starts again and core/current stays as it was.
+Fork layout (repo:): the same as 'quarantine upgrade'.
+EOF
+}
+
+cmd_deploy() {
+  [[ -f "$QUARANTINE_CONFIG_FILE" ]] || die "no config at ${QUARANTINE_CONFIG_FILE} — run 'quarantine init' first"
+  if [[ "$(config_layout)" == fork ]]; then
+    cmd_upgrade "$@"
+    return
+  fi
+
+  local ref="origin/main"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --ref) [[ -n "${2:-}" ]] || die "--ref needs a commit"; ref="$2"; shift 2 ;;
+      -h|--help) deploy_usage; return 0 ;;
+      *) deploy_usage >&2; die "unknown option for deploy: $1" ;;
+    esac
+  done
+
+  # Not load_config: that would read the org with this (old) core. The new
+  # core's own check and start read it instead.
+  local org env
+  org="$(yq_get "$QUARANTINE_CONFIG_FILE" '.org')"
+  env="$(yq_get "$QUARANTINE_CONFIG_FILE" '.env')"
+  [[ -d "$org" ]] || die "configured org not found: ${org}"
+  [[ -n "$env" ]] || die "no env: in ${QUARANTINE_CONFIG_FILE}"
+  export QUARANTINE_CONFIG_FILE
+
+  # 1. Bring the org up to date. A non-fast-forward stops here, before
+  #    anything else changes.
+  log "updating ${org} to ${ref}"
+  git -C "$org" fetch --quiet origin || die "git fetch failed in ${org}"
+  git -C "$org" merge --quiet --ff-only "$ref" \
+    || die "cannot fast-forward ${org} to ${ref}; nothing was changed"
+
+  # 2. Read the pin.
+  local version commit source dir have
+  version="$(org_core_version "$org")"
+  commit="$(org_core_commit "$org")"
+  source="$(org_core_source "$org")"
+  dir="$(core_base)/${version}"
+
+  # 3. Fetch the release if it is not here yet. One already here is used
+  #    only if it is at the pinned commit.
+  if [[ -e "$dir" ]]; then
+    have="$(git -C "$dir" rev-parse HEAD 2>/dev/null || echo "no git commit")"
+    [[ "$have" == "$commit" ]] \
+      || die "${dir} is at ${have}, but the org pins ${commit}; remove that folder or fix the pin"
+  else
+    log "fetching core ${version} from ${source}"
+    core_fetch "$source" "$version" "$commit" "$dir" || die "could not fetch core ${version}"
+  fi
+
+  # 4-5. Check and start with the new core.
+  local prev
+  prev="$(core_current)"
+  log "checking with core ${version}"
+  "${dir}/bin/quarantine" check --org "$org" --env "$env" \
+    || die "core ${version} check failed; nothing was started and core/current is unchanged"
+  log "starting with core ${version}"
+  if ! "${dir}/bin/quarantine" start; then
+    if [[ -z "$prev" ]]; then
+      die "start with core ${version} failed, and there is no previous core to go back to"
+    fi
+    warn "start with core ${version} failed; starting again with core ${prev}"
+    "$(core_base)/${prev}/bin/quarantine" start \
+      || warn "start with core ${prev} failed too"
+    die "deploy failed; core/current still points at ${prev}"
+  fi
+
+  # 6. Success: switch current and drop old releases (keeping the previous
+  #    one for a rollback).
+  core_switch "$version" || die "could not point core/current at ${version}"
+  log "core/current -> ${version}"
+  core_prune 2 ${prev:+"$prev"}
+}
+
+# ---------------------------------------------------------------------------
 # destroy
 # ---------------------------------------------------------------------------
 
@@ -1984,6 +2087,11 @@ Commands:
   version                 Print the version of the repo checkout on disk.
   upgrade                 Fetch + fast-forward-only merge origin/main, then start.
                           Servers only; the deploy workflow runs it.
+  deploy [--ref <sha>]    Pinned layout (org: in the config): update the
+                          org repo, fetch the core release it pins, check,
+                          start, then switch core/current. Rolls back to
+                          the previous core if start fails. Fork layout:
+                          the same as upgrade.
   destroy                 Stop and remove all containers (volumes kept).
 
 On a laptop, in your organization's repo (needs only git):
@@ -2017,7 +2125,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(init start app user machine signup backup status version upgrade destroy runner repo core check help)
+_QUARANTINE_CORE_COMMANDS=(init start app user machine signup backup status version upgrade deploy destroy runner repo core check help)
 
 _is_core_command() {
   local c
@@ -2059,6 +2167,7 @@ main() {
     status) cmd_status "$@" ;;
     version) cmd_version "$@" ;;
     upgrade) cmd_upgrade "$@" ;;
+    deploy) cmd_deploy "$@" ;;
     destroy) cmd_destroy "$@" ;;
     runner) cmd_runner "$@" ;;
     repo) cmd_repo "$@" ;;
