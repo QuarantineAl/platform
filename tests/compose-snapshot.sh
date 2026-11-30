@@ -27,10 +27,13 @@ while IFS= read -r f; do env_files+=(--env-file "$f"); done < <(compose_env_file
 # the project after the environment, as compose does for compose.yaml.
 compose=(-f "environments/$env_name/compose.yaml")
 if [[ ! -f "environments/$env_name/compose.yaml" ]]; then
+  # Assembling needs bash 4.4; on macOS's bash 3.2 it printed an error and
+  # still exited 0. (A compose.yaml needs no assembling, so any bash works.)
+  require_bash4
   tmp="$(mktemp -d)"
   trap_add "rm -rf '${tmp}'"
   catalog_init "$root" "$root" >/dev/null
-  assemble_compose "$root" "$root" "$env_name" "$tmp/compose.yaml" >/dev/null
+  assemble_compose "$root" "$root" "$env_name" "$tmp/compose.yaml" >/dev/null || exit 1
   compose=(-p "$env_name" -f "$tmp/compose.yaml")
 fi
 
