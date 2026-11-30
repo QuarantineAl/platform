@@ -608,7 +608,7 @@ cmd_start() {
 
   reconcile_apps "$org_root" "$env" "$manifest" "$plaintext"
 
-  restart_stale_configs "$org_root" "$env"
+  restart_stale_configs "$org_root" "$env" "$QUARANTINE_CORE"
 
   _start_hook post-start "$org_root" "$env" "$plaintext"
 
@@ -918,9 +918,9 @@ start_observability() {
   qcompose "$env" --profile observability up -d "${services[@]}"
 }
 
-# restart_stale_configs <org_root> <env> — recreates every running
-# container that mounts a file from the repository which changed after the
-# container started.
+# restart_stale_configs <org_root> <env> <core_root> — recreates every
+# running container that mounts a file from the org or core folder which
+# changed after the container started.
 #
 # Why: Compose replaces a container when its compose settings change, not
 # when only a file it mounts changes. A deploy updates the checkout with
@@ -928,11 +928,11 @@ start_observability() {
 # even keeps reading the old copy. Seen on dev: core 1.6.1 changed only the
 # collector's ingester.yaml, and the collector kept the old config.
 #
-# Only regular files inside the repository count, because git puts them
-# there. Folders, sockets and files elsewhere (data) are left alone. The CI
+# Only regular files inside the org or core folder count, because git puts
+# them there. Folders, sockets and files elsewhere (data) are left alone. The CI
 # runner is skipped under QUARANTINE_SKIP_RUNNER, as in cmd_start.
 restart_stale_configs() {
-  local org_root="$1" env="$2" id svc started src ref
+  local org_root="$1" env="$2" core_root="$3" id svc started src ref rel
   local -a stale=()
   ref="$(mktemp)"
 
@@ -946,9 +946,16 @@ restart_stale_configs() {
       read -r started || continue
       touch -d "$started" "$ref" || continue
       while read -r src; do
-        [[ "$src" == "$org_root"/* && -f "$src" ]] || continue
+        [[ -f "$src" ]] || continue
+        if [[ "$src" == "$org_root"/* ]]; then
+          rel="${src#"$org_root"/}"
+        elif [[ "$src" == "$core_root"/* ]]; then
+          rel="${src#"$core_root"/}"
+        else
+          continue
+        fi
         if [[ "$src" -nt "$ref" ]]; then
-          log "${svc}: ${src#"$org_root"/} changed after it started"
+          log "${svc}: ${rel} changed after it started"
           stale+=("$svc")
           break
         fi

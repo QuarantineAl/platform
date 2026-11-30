@@ -56,9 +56,6 @@ environments/*/compose.generated.yaml
 age-*.txt
 **/keys/age-*
 
-# host install config written by `quarantine init`
-/quarantine.yaml
-
 # editor/OS cruft
 .DS_Store
 *.swp

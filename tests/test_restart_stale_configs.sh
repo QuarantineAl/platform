@@ -16,7 +16,8 @@ touch -d "2026-11-29T08:00:00Z" "$repo/config/old.yaml"
 mkdir -p "$repo/dir"; touch -d "2026-11-30T08:00:00Z" "$repo/dir"
 
 calls="$HARNESS_TMP/stale-calls"
-log() { :; }
+logged="$HARNESS_TMP/stale-log"
+log() { echo "$*" >> "$logged"; }
 qcompose() { shift; echo "$*" >> "$calls"; }
 
 # Every container started at 00:47 on 2026-11-30.
@@ -35,16 +36,34 @@ docker() {
 }
 
 : > "$calls"
-QUARANTINE_SKIP_RUNNER=true restart_stale_configs "$repo" dev
+QUARANTINE_SKIP_RUNNER=true restart_stale_configs "$repo" dev "$repo"
 assert_eq "--profile * up -d --no-deps --force-recreate ingester" "$(cat "$calls")" \
   "only the container with a newer repo file is recreated; data, folders, sockets and the runner are not"
 
 : > "$calls"
-QUARANTINE_SKIP_RUNNER=false restart_stale_configs "$repo" dev
+QUARANTINE_SKIP_RUNNER=false restart_stale_configs "$repo" dev "$repo"
 assert_eq "--profile * up -d --no-deps --force-recreate ingester runner-platform-deploy" "$(cat "$calls")" \
   "without QUARANTINE_SKIP_RUNNER the runner is recreated too"
 
 touch -d "2026-11-29T08:00:00Z" "$repo/config/new.yaml"
 : > "$calls"
-restart_stale_configs "$repo" dev
+restart_stale_configs "$repo" dev "$repo"
 assert_eq "" "$(cat "$calls")" "nothing changed: compose is not called"
+
+# Core and org in different folders: a changed file in the core folder
+# (where infra/ configs live) counts too, and the log names it relative to
+# the core folder.
+core="$HARNESS_TMP/core"
+mkdir -p "$core/infra"
+touch -d "2026-11-30T08:00:00Z" "$core/infra/ingester.yaml"
+docker() {
+  case "$1" in
+    ps) printf '%s\n' "c1 ingester" ;;
+    inspect) echo "2026-11-30T00:47:28.580128068Z"; printf '%s\n' "$core/infra/ingester.yaml" ;;
+  esac
+}
+: > "$calls"; : > "$logged"
+restart_stale_configs "$repo" dev "$core"
+assert_eq "--profile * up -d --no-deps --force-recreate ingester" "$(cat "$calls")" \
+  "a changed file in the core folder marks the service stale"
+assert_contains "$(cat "$logged")" "ingester: infra/ingester.yaml changed" "the log names the core file relative to the core folder"
