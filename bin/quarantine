@@ -1173,12 +1173,13 @@ stop_removed_services() {
     if [[ "${QUARANTINE_SKIP_RUNNER:-false}" == "true" && "$svc" =~ ^runner(-.*)?$ ]]; then
       continue
     fi
-    if [[ "$state" == "running" ]]; then
-      log "stopping '${svc}' (no longer in the compose file)"
-      docker stop "$id" >/dev/null || { warn "could not stop '${svc}' (container ${id})"; continue; }
-    else
-      log "removing stopped '${svc}' (no longer in the compose file)"
-    fi
+    # Running, paused or restarting: stop it first, or docker rm refuses.
+    case "$state" in
+      exited|created|dead) log "removing stopped '${svc}' (no longer in the compose file)" ;;
+      *)
+        log "stopping '${svc}' (no longer in the compose file)"
+        docker stop "$id" >/dev/null || { warn "could not stop '${svc}' (container ${id})"; continue; } ;;
+    esac
     docker rm "$id" >/dev/null || warn "could not remove '${svc}' (container ${id})"
   done < <(docker ps -a --filter "label=com.docker.compose.project=quarantine-${env}" \
     --format '{{.ID}} {{.State}} {{.Label "com.docker.compose.service"}}' 2>/dev/null)

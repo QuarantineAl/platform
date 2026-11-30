@@ -37,7 +37,8 @@ docker() {
       [[ "$*" == *" -a "* ]] || return 0
       printf '%s\n' "c1 running traefik" "c2 running uptime-kuma" "c3 running n8n" \
         "c4 running oauth2-proxy-n8n" "c5 running runner-platform-deploy" \
-        "c6 exited vaultwarden" "c7 exited postgres" "c8 exited runner" ;;
+        "c6 exited vaultwarden" "c7 exited postgres" "c8 exited runner" \
+        "c9 paused portainer" "c10 restarting searxng" "c11 created garage" ;;
   esac
 }
 
@@ -47,7 +48,12 @@ assert_eq "docker stop c3
 docker rm c3
 docker stop c4
 docker rm c4
-docker rm c6" "$(grep -v '^docker ps' "$calls")" "containers of services not in the compose file are stopped and removed, a stopped one only removed; the runner is skipped"
+docker rm c6
+docker stop c9
+docker rm c9
+docker stop c10
+docker rm c10
+docker rm c11" "$(grep -v '^docker ps' "$calls")" "containers of services not in the compose file are stopped and removed (paused and restarting ones too), a stopped one only removed; the runner is skipped"
 assert_contains "$(cat "$logged")" "stopping 'n8n' (no longer in the compose file)" "says what it stops"
 assert_contains "$(cat "$logged")" "removing stopped 'vaultwarden'" "says what it removes"
 assert_contains "$(grep '^docker ps' "$calls")" "label=com.docker.compose.project=quarantine-dev" "only this environment's compose project is listed"
