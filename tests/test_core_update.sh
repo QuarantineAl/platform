@@ -76,6 +76,11 @@ Run three."
 Run one.
 
 More for one." "$(cu_by_hand_notes "$cl" 1.0.0 1.1.0)" "stops at the target"
+
+  # Trailing spaces on the headings must not hide the steps.
+  printf '## 1.4.0  \n\n### Do this by hand \n\nRun four.\n' > "$cl"
+  assert_eq "== 1.4.0 ==
+Run four." "$(cu_by_hand_notes "$cl" 1.3.0 1.4.0)" "headings with trailing spaces"
 )
 
 # ---------------------------------------------------------------------------
@@ -274,3 +279,21 @@ cu "$d"
 assert_eq "0" "$rc" "already newest: succeeds ($out)"
 assert_contains "$out" "Nothing to do" "already newest: says so"
 assert_eq "$h" "$(git -C "$d" rev-parse HEAD)" "already newest: HEAD unchanged"
+
+# A change that is only staged (the file itself is back as it was) is not
+# lost: the command refuses.
+d="$(org_clone)"; h="$(git -C "$d" rev-parse HEAD)"
+echo change >> "$d/core.txt"
+git -C "$d" add core.txt
+git -C "$d" show HEAD:core.txt > "$d/core.txt"
+cu "$d"; refused "staged-only change" "$d" "$h"
+assert_eq "MM core.txt" "$(git -C "$d" status --porcelain)" "staged-only change: still staged"
+
+# A git hook that fails the deploy.yml commit: everything is undone.
+d="$(org_clone)"; h="$(git -C "$d" rev-parse HEAD)"
+printf '#!/bin/sh\nexit 1\n' > "$d/.git/hooks/pre-commit"
+chmod +x "$d/.git/hooks/pre-commit"
+cu "$d"; refused "failing pre-commit hook" "$d" "$h"
+assert_eq "main" "$(git -C "$d" branch --show-current)" "failing hook: back on main"
+assert_eq "" "$(git -C "$d" status --porcelain)" "failing hook: nothing left over"
+assert_contains "$out" "hook" "failing hook: says a hook may be why"

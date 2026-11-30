@@ -39,7 +39,8 @@ bin/quarantine core update v1.3.0     # one release (1.3.0 works too)
 6. Prints the "Do this by hand" part of every release from your version to
    the new one, oldest first, and what to do next.
 
-When it refuses, it changes nothing and says how to fix it.
+When it refuses, or a merge or commit fails, it leaves your branches and
+files as they were (it may have fetched from GitHub) and says how to fix it.
 
 ## Next steps
 

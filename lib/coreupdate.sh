@@ -48,16 +48,26 @@ cu_by_hand_notes() {
   for v in "${versions[@]}"; do
     # Lines under "### Do this by hand" until the next ## or ### heading,
     # with blank lines at the start and end trimmed.
+    # Headings are compared without trailing spaces.
     body="$(awk -v v="## $v" '
-      $0 == v { inrel = 1; next }
+      { h = $0; sub(/[ \t\r]+$/, "", h) }
+      h == v { inrel = 1; next }
       /^## / { inrel = 0 }
-      inrel && /^### / { on = ($0 == "### Do this by hand"); next }
+      inrel && /^### / { on = (h == "### Do this by hand"); next }
       inrel && on { print }
     ' "$file" | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}')"
     (( first )) || printf '\n'
     first=0
     printf '== %s ==\n%s\n' "$v" "${body:-(no notes)}"
   done
+}
+
+# cu_undo <branch> — drop a merge in progress and the new branch, and go
+# back to main, so the person starts again from where they were.
+cu_undo() {
+  git merge --abort 2>/dev/null || git reset -q --hard
+  git switch -q main
+  git branch -q -D "$1"
 }
 
 core_usage() {
@@ -106,7 +116,9 @@ cu_update() {
   branch="$(git symbolic-ref --short -q HEAD || true)"
   [[ "$branch" == "main" ]] || die "you are on '${branch:-a detached HEAD}'; run this on main: git switch main"
   ! git rev-parse -q --verify MERGE_HEAD >/dev/null || die "a merge is in progress; finish it or run 'git merge --abort' first"
-  git diff --quiet HEAD -- || die "main has changes that are not committed; commit or stash them first (see git status)"
+  # Staged or not: a merge could overwrite or swallow them.
+  [[ -z "$(git status --porcelain --untracked-files=no)" ]] \
+    || die "main has changes that are not committed; commit or stash them first (see git status)"
 
   git remote get-url upstream >/dev/null 2>&1 \
     || die "no 'upstream' remote. Add the public platform first:
@@ -172,11 +184,8 @@ cu_update() {
   if ! git merge -q --no-ff --no-edit "$tag" >&2; then
     local files
     files="$(git diff --name-only --diff-filter=U)"
-    # Undo everything, so the person starts again from a clean main.
-    git merge --abort 2>/dev/null || git reset -q --hard
-    git switch -q main
-    git branch -q -D "$new"
-    [[ -n "$files" ]] || die "the merge failed (see git's message above). Nothing was changed: you are back on main."
+    cu_undo "$new"
+    [[ -n "$files" ]] || die "the merge failed (see git's message above; a git hook can be the cause). Nothing was changed: you are back on main."
     die "${tag} changes the same lines as your repo in:
 $(sed 's/^/  /' <<< "$files")
 Nothing was changed: the merge was undone and you are back on main.
@@ -191,7 +200,10 @@ https://github.com/QuarantineAl/platform/blob/main/docs/site/guides/organization
   if [[ -f "$example" ]]; then
     sed '1,/^$/d' "$example" > .github/workflows/deploy.yml
     git add .github/workflows/deploy.yml
-    git diff --cached --quiet || git commit -q -m "Copy the deploy workflow from ${tag}"
+    if ! git diff --cached --quiet && ! git commit -q -m "Copy the deploy workflow from ${tag}" >&2; then
+      cu_undo "$new"
+      die "committing the copied deploy workflow failed (see git's message above; a git hook can be the cause). Nothing was changed: you are back on main."
+    fi
   fi
 
   local notes_file
