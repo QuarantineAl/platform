@@ -53,6 +53,8 @@ source "${QUARANTINE_HOME}/lib/repoaccess.sh"
 source "${QUARANTINE_HOME}/lib/coreupdate.sh"
 # shellcheck source=../lib/assemble.sh
 source "${QUARANTINE_HOME}/lib/assemble.sh"
+# shellcheck source=../lib/orgfile.sh
+source "${QUARANTINE_HOME}/lib/orgfile.sh"
 
 require_bash4
 
@@ -114,7 +116,9 @@ QUARANTINE_CONFIG_FILE="${QUARANTINE_CONFIG_FILE:-/opt/quarantine/quarantine.yam
 # QUARANTINE_ENV, DOMAIN, ACME_EMAIL for every command except `init`.
 load_config() {
   [[ -f "$QUARANTINE_CONFIG_FILE" ]] || die "no config at ${QUARANTINE_CONFIG_FILE} — run 'quarantine init' first"
-  QUARANTINE_REPO="$(yq_get "$QUARANTINE_CONFIG_FILE" '.repo')"
+  # org: names the org folder; repo: is the older key and still works.
+  QUARANTINE_REPO="$(yq_get "$QUARANTINE_CONFIG_FILE" '.org')"
+  [[ -n "$QUARANTINE_REPO" ]] || QUARANTINE_REPO="$(yq_get "$QUARANTINE_CONFIG_FILE" '.repo')"
   QUARANTINE_ENV="$(yq_get "$QUARANTINE_CONFIG_FILE" '.env')"
   DOMAIN="$(yq_get "$QUARANTINE_CONFIG_FILE" '.domain')"
   ACME_EMAIL="$(yq_get "$QUARANTINE_CONFIG_FILE" '.email')"
@@ -131,7 +135,10 @@ load_config() {
 # is one, else the CLI's own folder.
 _org_root_for_lookup() {
   local repo=""
-  [[ -f "$QUARANTINE_CONFIG_FILE" ]] && repo="$(yq_get "$QUARANTINE_CONFIG_FILE" '.repo' 2>/dev/null || true)"
+  [[ -f "$QUARANTINE_CONFIG_FILE" ]] && {
+    repo="$(yq_get "$QUARANTINE_CONFIG_FILE" '.org' 2>/dev/null || true)"
+    [[ -n "$repo" ]] || repo="$(yq_get "$QUARANTINE_CONFIG_FILE" '.repo' 2>/dev/null || true)"
+  }
   # A repo: that points nowhere falls back, so load_config can say so.
   [[ -n "$repo" && -d "$repo" ]] || repo="$QUARANTINE_HOME"
   printf '%s\n' "$repo"
