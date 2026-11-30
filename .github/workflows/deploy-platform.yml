@@ -93,8 +93,8 @@ jobs:
         run: |
           set -euo pipefail
           after="$(readlink /opt/quarantine/core/current || true)"
-          [[ -n "$CORE_BEFORE" && -n "$after" && "$CORE_BEFORE" != "$after" ]] || exit 0
+          [[ -n "${CORE_BEFORE:-}" && -n "$after" && "$CORE_BEFORE" != "$after" ]] || exit 0
           runner=infra/ci/github-runner
-          if ! diff -rq "/opt/quarantine/core/$CORE_BEFORE/$runner" "/opt/quarantine/core/$after/$runner" >/dev/null 2>&1; then
+          if ! diff -rq "/opt/quarantine/core/${CORE_BEFORE}/$runner" "/opt/quarantine/core/$after/$runner" >/dev/null 2>&1; then
             echo "::warning::Core ${after} changed the CI runner's compose file, which this job did not apply. Run 'quarantine start' on this server over SSH."
           fi

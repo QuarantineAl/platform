@@ -1407,8 +1407,9 @@ cmd_app_deploy() {
   local -a up=(up -d)
   [[ "$wait" == true ]] && up+=(--wait --wait-timeout 180)
 
-  # In a subshell so the lock is let go before the tenant extension runs:
-  # it may run commands that take the same lock.
+  # The lock covers only the manifest edit. It is taken in a subshell, so
+  # it is let go when the subshell ends: a long image pull or --wait must
+  # not make another deploy on this server fail (the lock does not wait).
   (
     acquire_lock "$org" "$env"
     _app_add_to_manifest "$app_name" "$env"
@@ -1418,6 +1419,9 @@ cmd_app_deploy() {
       warn "environments/${env}/manifest.yaml changed on this server and differs from git. Commit that change to the org repo through a pull request."
       git -C "$org" diff -- "environments/${env}/manifest.yaml" >&2 || true
     fi
+  )
+
+  (
     # The exact build, not the moving <env> tag: that one may already
     # point at a newer build by now.
     export "$(_app_version_var "$app_name")=${ref}"

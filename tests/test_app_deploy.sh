@@ -19,6 +19,11 @@ cat > "$stubs/docker" <<'EOF'
 #!/usr/bin/env bash
 # One line per call: the variables compose reads, then the arguments.
 [[ "$1 $2" == "compose version" ]] && exit 0
+# The environment lock must be free while compose runs (a long pull or
+# --wait must not block another deploy).
+if [[ -n "${LOCK_FILE:-}" && -f "$LOCK_FILE" ]] && ! flock -n "$LOCK_FILE" true; then
+  echo "LOCK HELD during docker $*" >> "$STUB_LOG"
+fi
 echo "SUBDOMAIN=${SUBDOMAIN:-} SHOP_VERSION=${SHOP_VERSION:-} SHOP_ID_VERSION=${SHOP_ID_VERSION:-} | $*" >> "$STUB_LOG"
 EOF
 cat > "$stubs/sops" <<'EOF'
@@ -86,6 +91,7 @@ export QUARANTINE_CONFIG_FILE="$base/quarantine.yaml"
 printf 'org: %s\nenv: dev\ndomain: dev.example.test\nemail: ops@example.test\n' "$org" > "$QUARANTINE_CONFIG_FILE"
 
 manifest="$org/environments/dev/manifest.yaml"
+export LOCK_FILE="$org/.quarantine-locks/dev.lock"
 sha="0123456789abcdef0123456789abcdef01234567"
 reset_logs() { : > "$STUB_LOG"; : > "$GIT_LOG"; }
 
@@ -102,6 +108,7 @@ assert_contains "$log" "--env-file $org/environments/dev/.env" "the environment'
 assert_contains "$log" "-f $org/apps/first-party/shop/compose.yaml -f $org/environments/dev/overrides/shop.yaml --profile shop up -d" "only the app's file (and its override), only its profile"
 [[ "$log" != *"--wait"* ]] || fail "no --wait unless asked"
 [[ "$log" != *shop-id* ]] || fail "no other app is touched"
+[[ "$log" != *"LOCK HELD"* ]] || fail "the environment lock is released before compose runs"
 
 # Running it again changes nothing in the manifest.
 before="$(cat "$manifest")"
