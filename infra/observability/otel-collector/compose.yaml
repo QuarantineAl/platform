@@ -18,8 +18,12 @@
 # nothing in them is hand-invented. Re-verify against a fresh
 # `foundryctl forge` output when you upgrade.
 #
-# PIN CHECKPOINT: signoz/signoz-otel-collector:v0.144.6 (verified
-# 2026-07-26).
+# PIN CHECKPOINT: signoz/signoz-otel-collector:v0.144.11, paired with
+# signoz/signoz:v0.143.0 in ../signoz/ (verified 2026-11-30). Keep the
+# migrator's image in ../signoz/compose.yaml on the same version.
+# ./config/ingester.yaml matches Foundry's example at commit 1040f7d,
+# which adds the signozspanmapper and signozllmpricing processors that
+# SigNoz v0.143.0 needs in the traces pipeline.
 #
 # Profile-gated behind `observability`, on by default: `quarantine init`
 # defaults every new environment's COMPOSE_PROFILES to include it, so this
@@ -27,7 +31,7 @@
 
 services:
   ingester:
-    image: signoz/signoz-otel-collector:v0.144.6
+    image: signoz/signoz-otel-collector:v0.144.11
     container_name: quarantine-signoz-ingester
     restart: unless-stopped
     profiles: [observability]
