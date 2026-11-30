@@ -54,6 +54,11 @@ st="$("$link" start 2>&1 || true)"
 assert_contains "$st" "does not support a separate core and organization folder when environments/dev/compose.yaml exists" "start refuses a separated layout with compose.yaml"
 assert_fails "start fails in a separated layout with compose.yaml" "$link" start
 rm -f "$org/environments/dev/compose.yaml"
+# An environment that does not exist yet: start says to run init.
+sed 's/^env: dev$/env: nope/' "$QUARANTINE_CONFIG_FILE" > "$base/nope.yaml"
+st="$(QUARANTINE_CONFIG_FILE="$base/nope.yaml" "$link" start 2>&1 || true)"
+assert_contains "$st" "environment 'nope' not found at $org/environments/nope" "start on a missing environment says so"
+assert_contains "$st" "run 'quarantine init' first" "start on a missing environment points to init"
 [[ ! -e "$org/environments/dev/.env" ]] || fail "start must not write .env in a separated layout"
 [[ ! -e "$org/.quarantine-locks" ]] || fail "start must not take a lock in a separated layout"
 # init --org-dir needs .sops.yaml up front; nothing may be created before

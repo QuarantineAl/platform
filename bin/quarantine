@@ -531,6 +531,8 @@ cmd_start() {
   local env_dir="${org_root}/environments/${env}"
   local manifest="${env_dir}/manifest.yaml"
 
+  [[ -d "$env_dir" ]] || die "environment '${env}' not found at ${env_dir} — run 'quarantine init' first"
+
   # A hand-written compose.yaml includes core files by relative path
   # (../../infra/...), which only works when core and org are one folder.
   # Without one, the file is generated with absolute paths, so any layout works.
@@ -539,7 +541,6 @@ cmd_start() {
       || die "quarantine start does not support a separate core and organization folder when environments/${env}/compose.yaml exists (the CLI is in ${QUARANTINE_HOME}, the repo is ${QUARANTINE_REPO}); remove that file to have start generate one"
   fi
 
-  [[ -d "$env_dir" ]] || die "environment '${env}' not found at ${env_dir} — run 'quarantine init' first"
   [[ -f "$manifest" ]] || die "no manifest.yaml for environment '${env}': ${manifest}"
 
   acquire_lock "$org_root" "$env"
