@@ -353,13 +353,15 @@ assert_contains "$out" "newest release on upstream is v1.2.0" "VERSION newer tha
 # A real Ctrl-C reaches the command and git together, as one process
 # group. Here it comes once while git is merging, and again while the
 # command is undoing that: the undo must still finish.
-pg='kill -INT -- "-$(/bin/ps -o pgid= -p $$ | tr -d " ")"'
+# The command's process group id comes in as CU_TEST_PGID (hooks inherit
+# the environment); the hooks are bash, so `kill -- -pgid` works everywhere.
+pg='kill -INT -- "-$CU_TEST_PGID"'
 d="$(org_clone)"; h="$(git -C "$d" rev-parse HEAD)"
-printf '#!/bin/sh\n: > .git/interrupted\n%s\n' "$pg" > "$d/.git/hooks/pre-merge-commit"
-printf '#!/bin/sh\n[ -f .git/interrupted ] || exit 0\n%s\n' "$pg" > "$d/.git/hooks/post-checkout"
+printf '#!/usr/bin/env bash\n: > .git/interrupted\n%s\n' "$pg" > "$d/.git/hooks/pre-merge-commit"
+printf '#!/usr/bin/env bash\n[ -f .git/interrupted ] || exit 0\n%s\n' "$pg" > "$d/.git/hooks/post-checkout"
 chmod +x "$d/.git/hooks/pre-merge-commit" "$d/.git/hooks/post-checkout"
 set -m   # the command gets its own process group
-( cd "$d" && exec env PATH="$minbin" "$root/bin/quarantine" core update ) > "$w/ctrl-c.out" 2>&1 &
+( cd "$d" && exec env PATH="$minbin" CU_TEST_PGID="$BASHPID" "$root/bin/quarantine" core update ) > "$w/ctrl-c.out" 2>&1 &
 rc=0; wait $! || rc=$?
 set +m
 out="$(cat "$w/ctrl-c.out")"; rm -f "$d/.git/interrupted"
