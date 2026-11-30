@@ -49,8 +49,19 @@ source "${QUARANTINE_HOME}/lib/appenv.sh"
 source "${QUARANTINE_HOME}/lib/extensions.sh"
 # shellcheck source=../lib/repoaccess.sh
 source "${QUARANTINE_HOME}/lib/repoaccess.sh"
+# shellcheck source=../lib/coreupdate.sh
+source "${QUARANTINE_HOME}/lib/coreupdate.sh"
 
 require_bash4
+
+# `core` runs on a laptop, in the organization's repo, and needs only git.
+# So it goes before the checks below, which are for servers.
+if [[ "${1:-}" == "core" ]]; then
+  require_cmd git
+  shift
+  cmd_core "$@"
+  exit
+fi
 require_cmd docker yq sops age-keygen curl git flock
 docker compose version >/dev/null 2>&1 || die "docker compose (v2 plugin) is required"
 
@@ -1797,7 +1808,14 @@ Commands:
   status                  Show container status for this environment.
   version                 Print the version of the repo checkout on disk.
   upgrade                 Fetch + fast-forward-only merge origin/main, then start.
+                          Servers only; the deploy workflow runs it.
   destroy                 Stop and remove all containers (volumes kept).
+
+On a laptop, in your organization's repo (needs only git):
+  core update [vX.Y.Z]    Take a platform release: make the branch
+                          upgrade/core-vX.Y.Z, merge the release into it
+                          and print its "Do this by hand" notes. No
+                          version: the newest release. Pushes nothing.
 
 Run 'quarantine init --help' for init's own options.
 EOF
@@ -1816,7 +1834,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(init start app user machine signup backup status version upgrade destroy runner repo help)
+_QUARANTINE_CORE_COMMANDS=(init start app user machine signup backup status version upgrade destroy runner repo core help)
 
 _is_core_command() {
   local c
@@ -1861,6 +1879,9 @@ main() {
     destroy) cmd_destroy "$@" ;;
     runner) cmd_runner "$@" ;;
     repo) cmd_repo "$@" ;;
+    # Handled before the server checks at the top; listed here so the
+    # command list and this case stay the same.
+    core) cmd_core "$@" ;;
     -h|--help|help|"") usage; exit 0 ;;
     *)
       # Not a core command: run the organization's extension, if any.
