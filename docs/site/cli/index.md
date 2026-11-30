@@ -9,7 +9,7 @@ sidebar:
 that operates **one environment on the machine it runs on**: it reads that
 environment's manifest and encrypted secrets, drives Docker Compose against the
 local Docker daemon, and calls the local Zitadel through the Docker network.
-It has no remote mode and no `--env` flag.
+It has no remote mode, and only `check` takes an `--env` flag.
 
 ## Where it runs
 
@@ -54,8 +54,9 @@ the runner container mounts `/opt/quarantine` at the same path.
 The CLI needs the environment's age key (`/opt/quarantine/keys/age-<env>.txt`),
 the running Zitadel container and the local Docker daemon. None of these exist
 on a laptop, and the age key must not be copied off the VM. To use the CLI,
-SSH to the VM. The one exception is [`core update`](core.md), which takes a
-platform release into your repository on your laptop.
+SSH to the VM. The exceptions are [`core update`](core.md), which takes a
+platform release into your repository on your laptop, and
+[`check`](check.md), which checks your repository before a deploy.
 
 `install.sh` is for provisioning a new Debian/Ubuntu **host**; see [Stand up a new environment](../guides/environments/new-environment.md).
 :::
@@ -69,8 +70,9 @@ platform release into your repository on your laptop.
 `flock`. `install.sh` installs pinned, checksum-verified `sops` 3.13.3 and `yq`
 4.53.3, plus `age` from apt.
 
-`core update` is the exception: it runs on a laptop and needs only Bash 4.4
-and `git`.
+`core update` is an exception: it runs on a laptop and needs only Bash 4.4
+and `git`. `check` needs Bash 4.4, `docker` with the Compose v2 plugin and
+`yq`, and no config file.
 
 ## How secrets are handled
 
@@ -124,6 +126,7 @@ commit it. See [Secrets](../guides/secrets.md).
 | Backups | `backup init`, `backup run`, `backup list`, `backup status`, `backup restore`, `backup restore-volume` | [backup](backup.md) |
 | GitHub runners | `runner configure` | below |
 | Platform releases (on a laptop) | `core update` | [core update](core.md) |
+| Checks (CI or a laptop) | `check` | [check](check.md) |
 
 An organization can add its own commands next to these; see
 [What is yours and what is the platform's](../guides/organizations/what-goes-where.md#your-own-commands-and-hooks).
@@ -144,7 +147,9 @@ Sets up the GitHub Actions runners of this environment, which are off in a
 new one. It writes `ORG_NAME`, `RUNNER_GROUP` and `RUNNER_GROUP_DEPLOY` to
 `environments/<env>/settings.env` (both groups default to GitHub's
 `Default`), stores the GitHub token at `core.github_runner.pat` in the
-secrets, and uncomments the runner line in `environments/<env>/compose.yaml`.
+secrets, and turns the runners on: `runner: true` in
+`environments/<env>/manifest.yaml`, and the runner line in
+`environments/<env>/compose.yaml` when the environment has that file.
 It asks for anything missing when run in a terminal; `--pat-stdin` reads the
 token from stdin instead.
 
@@ -153,7 +158,7 @@ quarantine runner configure --org QualiSoft
 quarantine start
 ```
 
-Then commit `settings.env`, `compose.yaml` and `secrets.sops.yaml` from
+Then commit `settings.env`, `manifest.yaml`, `compose.yaml` (if any) and `secrets.sops.yaml` from
 `environments/dev/` through a pull request. The other settings
 `settings.env` can hold are listed in
 [What is yours and what is the platform's](../guides/organizations/what-goes-where.md#settings).

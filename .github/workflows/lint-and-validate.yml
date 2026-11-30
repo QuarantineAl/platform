@@ -18,13 +18,16 @@
 #      *some* value for every ${VAR} the included fragments reference —
 #      those vars only get real values once `quarantine init`/`start` has
 #      generated an actual environment .env from secrets.sops.yaml, which
-#      doesn't exist in CI — so this step uses dummy placeholder values
+#      doesn't exist in CI — so this step uses defaults.env plus dummy values
 #      from tests/fixtures/ci.env, plus extensions/tests/ci.env for an
 #      organization's own apps when it exists. This validates shape
 #      only: it does not (and can't, without a live target host) confirm
 #      the stack actually boots, that Traefik gets real certs, or that any
 #      provisioner/OIDC/DB wiring behaves — see docs/architecture.md for
 #      what's still missing.
+#
+#      The same job then runs `quarantine check` on each environment the
+#      repository has (none in the core itself).
 #
 # `quarantine` itself (init/start/app add/remove/status/upgrade/destroy)
 # isn't exercised end-to-end here — there's no CI stand-in yet for a real
@@ -79,6 +82,7 @@ jobs:
             lib/versions.sh
             lib/repoaccess.sh
             lib/coreupdate.sh
+            lib/assemble.sh
             infra/ci/github-runner/watchdog.sh
             tests/run.sh
             tests/helpers.sh
@@ -100,6 +104,10 @@ jobs:
             tests/test_repoaccess.sh
             tests/test_docs.sh
             tests/test_core_update.sh
+            tests/test_assemble.sh
+            tests/test_check.sh
+            tests/test_stop_removed_services.sh
+            tests/test_qcompose.sh
           )
           # The organization's extensions are picked up by folder, so a new
           # one is linted without editing this list.
@@ -146,9 +154,11 @@ jobs:
           for f in environments/*/compose.yaml; do
             [[ "$f" == environments/_template/* ]] || files+=("$f")
           done
-          # Dummy values: the core's, then the organization's own when it
-          # has them (same as tests/compose-snapshot.sh).
-          env_files=(--env-file "$GITHUB_WORKSPACE/tests/fixtures/ci.env")
+          # The core's defaults.env first, then dummy values: the core's,
+          # then the organization's own when it has them (same as
+          # tests/compose-snapshot.sh).
+          env_files=(--env-file "$GITHUB_WORKSPACE/defaults.env"
+                     --env-file "$GITHUB_WORKSPACE/tests/fixtures/ci.env")
           if [[ -f extensions/tests/ci.env ]]; then
             env_files+=(--env-file "$GITHUB_WORKSPACE/extensions/tests/ci.env")
           fi
@@ -161,6 +171,23 @@ jobs:
               config --quiet
             echo "::endgroup::"
           done
+
+      # `quarantine check` on the repository's own environments (not
+      # _template). It needs only docker and yq, no secrets. The core
+      # repository has no environments, so there it is skipped.
+      - name: quarantine check
+        shell: bash
+        run: |
+          set -euo pipefail
+          envs=()
+          for d in environments/*/; do
+            [[ "$d" == environments/_template/ ]] || envs+=("$d")
+          done
+          if (( ${#envs[@]} == 0 )); then
+            echo "no environments besides _template: nothing to check"
+            exit 0
+          fi
+          bin/quarantine check --org "$GITHUB_WORKSPACE"
 
   tests:
     timeout-minutes: 10

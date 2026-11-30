@@ -46,11 +46,19 @@ assert_contains "$up" "is not the same checkout as this CLI's own location" "upg
 ini="$("$link" init --org-dir "$base/no-such-folder" 2>&1 || true)"
 assert_contains "$ini" "--org-dir not found" "init --org-dir fails on a missing folder"
 [[ ! -e "$base/no-such-folder" ]] || fail "init must not create a missing --org-dir"
-# start cannot assemble compose from two folders yet, so it refuses before
-# doing anything (no .env, no lock, no network).
+# A hand-written compose.yaml includes core files by relative path, so with
+# one start refuses two folders before doing anything (no .env, no lock, no
+# network). Without one, start generates the file instead (test_assemble.sh).
+printf 'include: []\n' > "$org/environments/dev/compose.yaml"
 st="$("$link" start 2>&1 || true)"
-assert_contains "$st" "does not support a separate core and organization folder yet" "start refuses a separated layout"
-assert_fails "start fails in a separated layout" "$link" start
+assert_contains "$st" "does not support a separate core and organization folder when environments/dev/compose.yaml exists" "start refuses a separated layout with compose.yaml"
+assert_fails "start fails in a separated layout with compose.yaml" "$link" start
+rm -f "$org/environments/dev/compose.yaml"
+# An environment that does not exist yet: start says to run init.
+sed 's/^env: dev$/env: nope/' "$QUARANTINE_CONFIG_FILE" > "$base/nope.yaml"
+st="$(QUARANTINE_CONFIG_FILE="$base/nope.yaml" "$link" start 2>&1 || true)"
+assert_contains "$st" "environment 'nope' not found at $org/environments/nope" "start on a missing environment says so"
+assert_contains "$st" "run 'quarantine init' first" "start on a missing environment points to init"
 [[ ! -e "$org/environments/dev/.env" ]] || fail "start must not write .env in a separated layout"
 [[ ! -e "$org/.quarantine-locks" ]] || fail "start must not take a lock in a separated layout"
 # init --org-dir needs .sops.yaml up front; nothing may be created before

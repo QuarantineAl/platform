@@ -25,7 +25,7 @@ services:
     container_name: quarantine-postgres
     restart: unless-stopped
     # Memory cap, well above normal use, so a runaway cannot starve the other containers.
-    mem_limit: 1g
+    mem_limit: ${POSTGRES_MEM_LIMIT:?set in defaults.env}
     # The process can never gain more rights than it started with.
     security_opt:
       - no-new-privileges:true

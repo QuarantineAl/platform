@@ -51,8 +51,47 @@ source "${QUARANTINE_HOME}/lib/extensions.sh"
 source "${QUARANTINE_HOME}/lib/repoaccess.sh"
 # shellcheck source=../lib/coreupdate.sh
 source "${QUARANTINE_HOME}/lib/coreupdate.sh"
+# shellcheck source=../lib/assemble.sh
+source "${QUARANTINE_HOME}/lib/assemble.sh"
 
 require_bash4
+
+# cmd_check [--org <path>] [--env <env>]... — checks an organization's files
+# against this core: quarantine.yaml, each environment's settings.env and
+# overrides, and that its compose file renders. Dummy values only: no
+# secrets are read. Default org: $QUARANTINE_REPO, else this CLI's folder.
+# Default environments: all of them except _template.
+cmd_check() {
+  local org="${QUARANTINE_REPO:-$QUARANTINE_HOME}"
+  local -a envs=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --org) [[ -n "${2:-}" ]] || die "--org needs a path"; org="$2"; shift 2 ;;
+      --env)
+        [[ -n "${2:-}" ]] || die "--env needs a name"
+        [[ "$2" != */* && "$2" != .* ]] || die "--env ${2}: not an environment name (a folder name under environments/)"
+        envs+=("$2"); shift 2 ;;
+      -h|--help)
+        echo "Usage: quarantine check [--org <path>] [--env <env>]..."
+        return 0 ;;
+      *) die "unknown option for check: $1 (usage: quarantine check [--org <path>] [--env <env>]...)" ;;
+    esac
+  done
+  [[ -d "$org" ]] || die "org folder not found: ${org}"
+  org="$(cd -P "$org" && pwd)"
+  catalog_init "$QUARANTINE_CORE" "$org"
+  check_org "$QUARANTINE_CORE" "$org" "${envs[@]}"
+}
+
+# `check` runs in CI and on a laptop, with no server config. Like `core`
+# below, it goes before the server checks.
+if [[ "${1:-}" == "check" ]]; then
+  require_cmd docker yq
+  docker compose version >/dev/null 2>&1 || die "docker compose (v2 plugin) is required"
+  shift
+  cmd_check "$@"
+  exit
+fi
 
 # `core` runs on a laptop, in the organization's repo, and needs only git.
 # So it goes before the checks below, which are for servers.
@@ -243,6 +282,7 @@ cmd_init() {
     mkdir -p "$env_dir"
     cp "${template_dir}/compose.yaml" "${env_dir}/compose.yaml"
     cp "${template_dir}/manifest.yaml" "${env_dir}/manifest.yaml"
+    cp "${template_dir}/.gitignore" "${env_dir}/.gitignore"
   else
     log "environment '${env_name}' already exists at ${env_dir}"
   fi
@@ -487,17 +527,28 @@ generate_secrets() {
 
 cmd_start() {
   load_config
-  # Compose is only assembled from one folder so far (a later step).
-  _same_folder "$QUARANTINE_REPO" "$QUARANTINE_HOME" \
-    || die "quarantine start does not support a separate core and organization folder yet (the CLI is in ${QUARANTINE_HOME}, the repo is ${QUARANTINE_REPO})"
   local org_root="$QUARANTINE_REPO" env="$QUARANTINE_ENV"
   local env_dir="${org_root}/environments/${env}"
   local manifest="${env_dir}/manifest.yaml"
 
   [[ -d "$env_dir" ]] || die "environment '${env}' not found at ${env_dir} — run 'quarantine init' first"
+
+  # A hand-written compose.yaml includes core files by relative path
+  # (../../infra/...), which only works when core and org are one folder.
+  # Without one, the file is generated with absolute paths, so any layout works.
+  if [[ -f "${env_dir}/compose.yaml" ]]; then
+    _same_folder "$QUARANTINE_REPO" "$QUARANTINE_HOME" \
+      || die "quarantine start does not support a separate core and organization folder when environments/${env}/compose.yaml exists (the CLI is in ${QUARANTINE_HOME}, the repo is ${QUARANTINE_REPO}); remove that file to have start generate one"
+  fi
+
   [[ -f "$manifest" ]] || die "no manifest.yaml for environment '${env}': ${manifest}"
 
   acquire_lock "$org_root" "$env"
+
+  # compose.yaml if the environment has one, else write compose.generated.yaml.
+  local compose_file
+  compose_file="$(ensure_env_compose "$QUARANTINE_CORE" "$org_root" "$env")" || exit 1
+  log "using ${compose_file#"$org_root"/}"
 
   ensure_edge_network
 
@@ -555,11 +606,11 @@ cmd_start() {
     log "note: this never stops observability that is already running — 'quarantine status' will still show it"
   fi
 
-  # No manifest flag for this on purpose: whether the CI runner exists for
-  # an environment is decided by that environment's own compose.yaml
-  # include graph (infra/ci/github-runner/ is added by hand per environment
-  # — see that fragment's own comment), never by a toggle here. Checking the
-  # assembled service list is what actually reflects that.
+  # Whether the CI runner exists for an environment is decided by its
+  # compose file: a hand-written compose.yaml includes
+  # infra/ci/github-runner/ or not, and a generated one includes it when the
+  # manifest has `runner: true` (`quarantine runner configure` sets both).
+  # Checking the assembled service list is what actually reflects that.
   #
   # Matches `runner` AND any `runner-<suffix>` service (e.g.
   # runner-platform-deploy, a second isolated instance for this repo's own
@@ -595,7 +646,7 @@ cmd_start() {
 
   reconcile_apps "$org_root" "$env" "$manifest" "$plaintext"
 
-  restart_stale_configs "$org_root" "$env"
+  restart_stale_configs "$org_root" "$env" "$QUARANTINE_CORE"
 
   _start_hook post-start "$org_root" "$env" "$plaintext"
 
@@ -661,8 +712,9 @@ traefik_tracing() {
 }
 
 # generate_env_file <org_root> <env> <plaintext_secrets_file> <manifest>
-# Writes environments/<env>/.env from decrypted secrets + manifest versions
-# + host config (DOMAIN/ACME_EMAIL). Regenerated on every `start`; must be
+# Writes environments/<env>/.env from the core's defaults.env, then
+# decrypted secrets + manifest versions + host config (DOMAIN/ACME_EMAIL),
+# then the env hook and settings.env. Regenerated on every `start`; must be
 # byte-for-byte deterministic given unchanged secrets/manifest, since
 # `quarantine start` run twice must produce no compose-level changes.
 generate_env_file() {
@@ -708,6 +760,10 @@ generate_env_file() {
   # reads it as its token audience (ZITADEL_AUDIENCE in its compose file).
   zitadel_project_id="$(secrets_get "$plaintext" '.core.zitadel.project_id')"
 
+  # The core's defaults.env goes first: values an organization may change
+  # through settings.env (ports, memory caps, ...).
+  envfile_defaults "${QUARANTINE_CORE}/defaults.env" "$tmp"
+
   {
     printf 'DOMAIN=%s\n' "$DOMAIN"
     printf 'QUARANTINE_ENV=%s\n' "$env"
@@ -735,7 +791,7 @@ generate_env_file() {
     # this label (see docs/runners-and-sandboxing.md).
     printf 'RUNNER_LABELS=self-hosted,quarantine-%s\n' "$env"
     printf 'TRAEFIK_TRACING=%s\n' "$(traefik_tracing "$manifest")"
-  } > "$tmp"
+  } >> "$tmp"
 
   # OIDC_CLIENT_ID_<APP>/OIDC_CLIENT_SECRET_<APP> pairs are computed from
   # catalog.yaml's OWN needs_oidc entries (not a hardcoded per-app list —
@@ -743,14 +799,17 @@ generate_env_file() {
   # right below: a new needs_oidc app needs this function untouched.
   # Values are legitimately empty until provisioners/zitadel.sh has run
   # once for that app — read directly via secrets_get, not req_secret.
+  # The key names come from lib/envfile.sh (env_oidc_apps, app_env_var, ...),
+  # which `quarantine check` uses too.
+  local catalog
+  catalog="$(catalog_file "$QUARANTINE_CORE" "$org_root")" || exit 1
   local oidc_apps oidc_app oidc_id oidc_secret oidc_var
-  oidc_apps="$(yq eval '.apps[] | select(.needs_oidc == true) | .name' "$(catalog_file "$QUARANTINE_CORE" "$org_root")")" \
-    || die "failed to read catalog.yaml for needs_oidc apps — check for syntax errors"
+  oidc_apps="$(env_oidc_apps "$catalog")" || exit 1
   while IFS= read -r oidc_app; do
     [[ -z "$oidc_app" ]] && continue
     oidc_id="$(secrets_get "$plaintext" ".apps[\"${oidc_app}\"].oidc_client_id")"
     oidc_secret="$(secrets_get "$plaintext" ".apps[\"${oidc_app}\"].oidc_client_secret")"
-    oidc_var="$(printf '%s' "$oidc_app" | tr '[:lower:]-' '[:upper:]_')"
+    oidc_var="$(app_env_var "$oidc_app")"
     printf 'OIDC_CLIENT_ID_%s=%s\n' "$oidc_var" "$oidc_id" >> "$tmp"
     printf 'OIDC_CLIENT_SECRET_%s=%s\n' "$oidc_var" "$oidc_secret" >> "$tmp"
     # The app's own Zitadel project (provisioners/zitadel.sh persists it), for
@@ -761,27 +820,14 @@ generate_env_file() {
   # S3 bucket and key for every needs_bucket app, same idea as the OIDC
   # pairs above. Keys are empty until provisioners/garage.sh has run once.
   local bucket_apps bucket_app bucket_var
-  bucket_apps="$(yq eval '.apps[] | select(.needs_bucket == true) | .name' "$(catalog_file "$QUARANTINE_CORE" "$org_root")")" \
-    || die "failed to read catalog.yaml for needs_bucket apps — check for syntax errors"
+  bucket_apps="$(env_bucket_apps "$catalog")" || exit 1
   while IFS= read -r bucket_app; do
     [[ -z "$bucket_app" ]] && continue
-    bucket_var="$(printf '%s' "$bucket_app" | tr '[:lower:]-' '[:upper:]_')"
+    bucket_var="$(app_env_var "$bucket_app")"
     printf 'S3_BUCKET_%s=%s\n' "$bucket_var" "$bucket_app" >> "$tmp"
     printf 'S3_ACCESS_KEY_ID_%s=%s\n' "$bucket_var" "$(secrets_get "$plaintext" ".apps[\"${bucket_app}\"].s3_access_key_id")" >> "$tmp"
     printf 'S3_SECRET_ACCESS_KEY_%s=%s\n' "$bucket_var" "$(secrets_get "$plaintext" ".apps[\"${bucket_app}\"].s3_secret_access_key")" >> "$tmp"
   done <<< "$bucket_apps"
-
-  # This environment's manifest app list, read once and shared by the two
-  # blocks below (generated secrets, then version vars) — both are driven by
-  # "which apps does this environment actually run".
-  local -a manifest_app_names=()
-  local manifest_app_count app_i app_nm
-  manifest_app_count="$(yq eval '.apps | length' "$manifest")"
-  for (( app_i = 0; app_i < manifest_app_count; app_i++ )); do
-    app_nm="$(yq eval ".apps[$app_i].name" "$manifest")"
-    [[ -z "$app_nm" || "$app_nm" == "null" ]] && continue
-    manifest_app_names+=("$app_nm")
-  done
 
   # Per-app generated secrets, declared in catalog.yaml's own
   # `generated_secrets` (not a hardcoded list here — same reasoning as the
@@ -799,64 +845,53 @@ generate_env_file() {
   # instances are deliberately not in any manifest, and get their own
   # per-tenant key from the organization's own tenant tooling, from the same
   # catalog declaration.
-  local gs_app gs_count gs_i gs_key gs_env gs_generator gs_path gs_value
+  local gs_list gs_app gs_key gs_env gs_generator gs_path gs_value
   local secrets_dirty=false
-  for gs_app in "${manifest_app_names[@]}"; do
-    gs_count="$(yq eval "[.apps[] | select(.name == \"${gs_app}\") | .generated_secrets[]?] | length" "$(catalog_file "$QUARANTINE_CORE" "$org_root")")"
-    for (( gs_i = 0; gs_i < gs_count; gs_i++ )); do
-      gs_key="$(yq eval ".apps[] | select(.name == \"${gs_app}\") | .generated_secrets[${gs_i}].key" "$(catalog_file "$QUARANTINE_CORE" "$org_root")")"
-      gs_env="$(yq eval ".apps[] | select(.name == \"${gs_app}\") | .generated_secrets[${gs_i}].env" "$(catalog_file "$QUARANTINE_CORE" "$org_root")")"
-      gs_generator="$(yq eval ".apps[] | select(.name == \"${gs_app}\") | .generated_secrets[${gs_i}].generator" "$(catalog_file "$QUARANTINE_CORE" "$org_root")")"
-      [[ -z "$gs_key" || "$gs_key" == "null" ]] && continue
-
-      gs_path=".apps[\"${gs_app}\"].${gs_key}"
-      gs_value="$(secrets_get "$plaintext" "$gs_path")"
-      if [[ -z "$gs_value" || "$gs_value" == CHANGEME* ]]; then
-        log "generating ${gs_env} for '${gs_app}' (first run; persisted to secrets.sops.yaml and never regenerated)"
-        gs_value="$(gen_secret "$gs_generator")"
-        [[ -n "$gs_value" ]] || die "generator '${gs_generator}' produced an empty value for ${gs_path}"
-        secrets_set "$org_root" "$env" "$gs_path" "$gs_value"
-        secrets_dirty=true
-      fi
-      printf '%s=%s\n' "$gs_env" "$gs_value" >> "$tmp"
-    done
-  done
+  gs_list="$(env_generated_secrets "$catalog" "$manifest")" || exit 1
+  while IFS='|' read -r gs_app gs_key gs_env gs_generator; do
+    [[ -z "$gs_app" ]] && continue
+    gs_path=".apps[\"${gs_app}\"].${gs_key}"
+    gs_value="$(secrets_get "$plaintext" "$gs_path")"
+    if [[ -z "$gs_value" || "$gs_value" == CHANGEME* ]]; then
+      log "generating ${gs_env:-${gs_key}} for '${gs_app}' (first run; persisted to secrets.sops.yaml and never regenerated)"
+      gs_value="$(gen_secret "$gs_generator")"
+      [[ -n "$gs_value" ]] || die "generator '${gs_generator}' produced an empty value for ${gs_path}"
+      secrets_set "$org_root" "$env" "$gs_path" "$gs_value"
+      secrets_dirty=true
+    fi
+    # An entry with no env is generated and kept, but not put in .env.
+    if [[ -n "$gs_env" ]]; then printf '%s=%s\n' "$gs_env" "$gs_value" >> "$tmp"; fi
+  done <<< "$gs_list"
   if [[ "$secrets_dirty" == true ]]; then
     log "secrets.sops.yaml was updated — remember to git add/commit/push environments/${env}/secrets.sops.yaml"
   fi
 
-  # Version vars are computed from the manifest's OWN app list (not a
-  # hardcoded name list) and explicitly unset before manifest_export_versions
-  # runs, so a stale/ambient shell-exported var of the same generic name
-  # (e.g. a CI job that happens to already export IMMICH_VERSION for an
-  # unrelated reason) can never leak into the generated .env — only a
-  # version manifest_export_versions itself exports THIS run survives the
-  # `${!var:-}` check below. This also means any future catalog app gets
-  # its pinned version persisted automatically, with no hardcoded list to
-  # keep in sync.
-  local -a version_vars=()
-  local nm vn var
-  for nm in "${manifest_app_names[@]}"; do
-    vn="$(printf '%s' "$nm" | tr '[:lower:]-' '[:upper:]_')_VERSION"
-    version_vars+=("$vn")
-    unset "$vn"
-  done
-
-  manifest_export_versions "$manifest"
-
-  for var in "${version_vars[@]}"; do
-    if [[ -n "${!var:-}" ]]; then
-      printf '%s=%s\n' "$var" "${!var}" >> "$tmp"
-    fi
-  done
+  # <APP>_VERSION for each app the manifest pins (env_pinned_versions); an
+  # app with no version keeps its compose file's own default. Every manifest
+  # app's variable is unset first, so a value already exported in this shell
+  # (e.g. by a CI job) cannot reach the compose commands that follow.
+  local names nm var version pinned
+  names="$(yq '(.apps // [])[] | .name | select(. != null and . != "")' "$manifest")" \
+    || die "failed to read ${manifest} — check for syntax errors"
+  while IFS= read -r nm; do
+    if [[ -n "$nm" ]]; then unset "$(app_env_var "$nm")_VERSION"; fi
+  done <<< "$names"
+  pinned="$(env_pinned_versions "$manifest")" || exit 1
+  while IFS=$'\t' read -r var version; do
+    [[ -z "$var" ]] && continue
+    export "${var}=${version}"
+    printf '%s=%s\n' "$var" "$version" >> "$tmp"
+  done <<< "$pinned"
 
   # Extra lines from the organization's extensions/hooks/env.sh, checked
-  # like settings.env (a platform key cannot be overridden).
+  # like settings.env (only a defaults.env key can be changed).
   ext_env_append "$org_root" "$env" "$plaintext" "$tmp"
 
-  # The organization's own settings (ORG_NAME, ...) go last. A bad line or
-  # a key the platform already set stops here, before .env is replaced.
-  envfile_append "${org_root}/environments/${env}/settings.env" "$tmp" "environments/${env}/settings.env"
+  # The organization's own settings (ORG_NAME, ...) go last. A key from
+  # defaults.env may be changed here; a bad line or any other key the
+  # platform already set stops here, before .env is replaced.
+  envfile_append "${org_root}/environments/${env}/settings.env" "$tmp" "environments/${env}/settings.env" \
+    "${QUARANTINE_CORE}/defaults.env"
 
   mv "$tmp" "$env_file"
   chmod 600 "$env_file"
@@ -891,16 +926,16 @@ start_observability() {
     [[ -n "$svc" ]] && services+=("$svc")
   done < <(profile_services "$env" observability)
   if (( ${#services[@]} == 0 )); then
-    log "observability is enabled for '${env}', but its compose.yaml includes no observability services — skipping"
+    log "observability is enabled for '${env}', but its compose file includes no observability services — skipping"
     return 0
   fi
   log "starting observability"
   qcompose "$env" --profile observability up -d "${services[@]}"
 }
 
-# restart_stale_configs <org_root> <env> — recreates every running
-# container that mounts a file from the repository which changed after the
-# container started.
+# restart_stale_configs <org_root> <env> <core_root> — recreates every
+# running container that mounts a file from the org or core folder which
+# changed after the container started.
 #
 # Why: Compose replaces a container when its compose settings change, not
 # when only a file it mounts changes. A deploy updates the checkout with
@@ -908,11 +943,11 @@ start_observability() {
 # even keeps reading the old copy. Seen on dev: core 1.6.1 changed only the
 # collector's ingester.yaml, and the collector kept the old config.
 #
-# Only regular files inside the repository count, because git puts them
-# there. Folders, sockets and files elsewhere (data) are left alone. The CI
+# Only regular files inside the org or core folder count, because git puts
+# them there. Folders, sockets and files elsewhere (data) are left alone. The CI
 # runner is skipped under QUARANTINE_SKIP_RUNNER, as in cmd_start.
 restart_stale_configs() {
-  local org_root="$1" env="$2" id svc started src ref
+  local org_root="$1" env="$2" core_root="${3:?core_root required}" id svc started src ref rel
   local -a stale=()
   ref="$(mktemp)"
 
@@ -926,9 +961,16 @@ restart_stale_configs() {
       read -r started || continue
       touch -d "$started" "$ref" || continue
       while read -r src; do
-        [[ "$src" == "$org_root"/* && -f "$src" ]] || continue
+        [[ -f "$src" ]] || continue
+        if [[ "$src" == "$org_root"/* ]]; then
+          rel="${src#"$org_root"/}"
+        elif [[ "$src" == "$core_root"/* ]]; then
+          rel="${src#"$core_root"/}"
+        else
+          continue
+        fi
         if [[ "$src" -nt "$ref" ]]; then
-          log "${svc}: ${src#"$org_root"/} changed after it started"
+          log "${svc}: ${rel} changed after it started"
           stale+=("$svc")
           break
         fi
@@ -1100,6 +1142,48 @@ reconcile_apps() {
       qcompose "$env" --profile "$catalog_name" stop "${svc_list[@]}"
     fi
   done <<< "$catalog_list"
+
+  # The loop above only finds apps the compose file still has. A generated
+  # file has only the manifest's apps, so removed ones are handled here.
+  stop_removed_services "$org_root" "$env"
+}
+
+# stop_removed_services <org_root> <env> — in an environment without
+# compose.yaml, stops and removes this environment's containers whose
+# service is no longer in the generated compose file (an app taken out of
+# the manifest). Stopped containers of such a service are removed too.
+# Volumes are kept. Only the project quarantine-<env> is
+# looked at; other compose projects are left alone. The CI runner is
+# skipped under QUARANTINE_SKIP_RUNNER, as in cmd_start.
+stop_removed_services() {
+  local org_root="$1" env="$2" known id svc
+  [[ -f "${org_root}/environments/${env}/compose.yaml" ]] && return 0
+
+  # Every service in the file, all profiles. If this fails, stop nothing:
+  # an empty list would mean every container.
+  known="$(qcompose "$env" --profile '*' config --services 2>/dev/null)" || known=""
+  if [[ -z "$known" ]]; then
+    warn "could not list the services in the compose file — not stopping removed apps"
+    return 0
+  fi
+
+  local state
+  while read -r id state svc; do
+    [[ -z "$id" ]] && continue
+    grep -qxF -- "$svc" <<< "$known" && continue
+    if [[ "${QUARANTINE_SKIP_RUNNER:-false}" == "true" && "$svc" =~ ^runner(-.*)?$ ]]; then
+      continue
+    fi
+    # Running, paused or restarting: stop it first, or docker rm refuses.
+    case "$state" in
+      exited|created|dead) log "removing stopped '${svc}' (no longer in the compose file)" ;;
+      *)
+        log "stopping '${svc}' (no longer in the compose file)"
+        docker stop "$id" >/dev/null || { warn "could not stop '${svc}' (container ${id})"; continue; } ;;
+    esac
+    docker rm "$id" >/dev/null || warn "could not remove '${svc}' (container ${id})"
+  done < <(docker ps -a --filter "label=com.docker.compose.project=quarantine-${env}" \
+    --format '{{.ID}} {{.State}} {{.Label "com.docker.compose.service"}}' 2>/dev/null)
 }
 
 # ---------------------------------------------------------------------------
@@ -1169,11 +1253,14 @@ cmd_app_add() {
   fi
 
   # Without the include line the app has no services here, and `start`
-  # would provision it but run nothing, with no error.
+  # would provision it but run nothing, with no error. Only a hand-written
+  # compose.yaml needs it: a generated one includes every manifest app.
   local compose_path env_compose="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/compose.yaml"
-  compose_path="$(catalog_field "$app_name" compose_path)"
-  if ! _env_includes "$env_compose" "${QUARANTINE_REPO}/${compose_path}"; then
-    die "environments/${QUARANTINE_ENV}/compose.yaml does not include ${compose_path} — add '- path: ../../${compose_path}' under include: first, then run this again"
+  if [[ -f "$env_compose" ]]; then
+    compose_path="$(catalog_field "$app_name" compose_path)"
+    if ! _env_includes "$env_compose" "${QUARANTINE_REPO}/${compose_path}"; then
+      die "environments/${QUARANTINE_ENV}/compose.yaml does not include ${compose_path} — add '- path: ../../${compose_path}' under include: first, then run this again"
+    fi
   fi
 
   if [[ -n "$version" ]]; then
@@ -1669,6 +1756,9 @@ cmd_runner_configure() {
   local org_root="$QUARANTINE_REPO" env="$QUARANTINE_ENV"
   local env_dir="${org_root}/environments/${env}"
   [[ -d "$env_dir" ]] || die "environment '${env}' not found at ${env_dir} — run 'quarantine init' first"
+  local manifest="${env_dir}/manifest.yaml"
+  [[ -f "${env_dir}/compose.yaml" || -f "$manifest" ]] \
+    || die "no compose.yaml or manifest.yaml in ${env_dir}"
   # Same lock as `start`: an auto-deploy must not run while we edit files.
   acquire_lock "$org_root" "$env"
 
@@ -1723,9 +1813,23 @@ cmd_runner_configure() {
     log "stored the token in secrets.sops.yaml"
   fi
 
-  _runner_enable_include "${env_dir}/compose.yaml"
+  # A hand-written compose.yaml needs the include line; a generated one
+  # includes the runner when the manifest says `runner: true`. Set both.
+  local changed="settings.env, secrets.sops.yaml"
+  if [[ -f "${env_dir}/compose.yaml" ]]; then
+    _runner_enable_include "${env_dir}/compose.yaml"
+    changed+=", compose.yaml"
+  fi
+  if [[ -f "$manifest" ]]; then
+    # Only write when it changes: yq -i may reformat the file.
+    if [[ "$(yq '.runner' "$manifest")" != "true" ]]; then
+      yq -i '.runner = true' "$manifest"
+      log "set runner: true in ${manifest}"
+    fi
+    changed+=", manifest.yaml"
+  fi
 
-  log "done. Next: run 'quarantine start', then commit environments/${env}/settings.env, compose.yaml and secrets.sops.yaml"
+  log "done. Next: run 'quarantine start', then commit ${changed} in environments/${env}/"
 }
 
 # ---------------------------------------------------------------------------
@@ -1858,7 +1962,8 @@ Commands:
                           Set up the GitHub Actions runners: writes the org
                           and runner groups (default 'Default') to
                           settings.env, stores the token in secrets, and
-                          switches the runner on in compose.yaml. Asks for
+                          switches the runner on (compose.yaml and/or
+                          runner: true in manifest.yaml). Asks for
                           anything missing when run in a terminal.
 
   repo use-deploy-key --url git@github.com:<org>/<repo>.git [--key PATH]
@@ -1880,6 +1985,14 @@ On a laptop, in your organization's repo (needs only git):
                           and print its "Do this by hand" notes. No
                           version: the newest release. Pushes nothing.
 
+In CI or on a laptop (needs docker and yq, no secrets):
+  check [--org <path>] [--env <env>]...
+                          Check the organization's files against this core
+                          before a deploy: quarantine.yaml, settings.env,
+                          overrides/ and that each compose file renders.
+                          Default: every environment except _template.
+                          Exit 1 on an error; warn: lines do not fail.
+
 Run 'quarantine init --help' for init's own options.
 EOF
   # Commands this organization added under extensions/commands/.
@@ -1897,7 +2010,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(init start app user machine signup backup status version upgrade destroy runner repo core help)
+_QUARANTINE_CORE_COMMANDS=(init start app user machine signup backup status version upgrade destroy runner repo core check help)
 
 _is_core_command() {
   local c
@@ -1945,6 +2058,7 @@ main() {
     # Handled before the server checks at the top; listed here so the
     # command list and this case stay the same.
     core) cmd_core "$@" ;;
+    check) cmd_check "$@" ;;
     -h|--help|help|"") usage; exit 0 ;;
     *)
       # Not a core command: run the organization's extension, if any.

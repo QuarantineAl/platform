@@ -5,6 +5,74 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.7.0
+
+### Added
+
+- An environment no longer needs its own `compose.yaml`. Without one,
+  `quarantine start` writes `environments/<env>/compose.generated.yaml`
+  (git-ignored) from the platform's components and the manifest's apps.
+  An environment with a `compose.yaml` works exactly as before, and
+  `quarantine init` still writes one. To opt in, delete
+  `environments/<env>/compose.yaml`; see "Change a platform service" in
+  the organization guides.
+- Overrides: `environments/<env>/overrides/<component>.yaml` is layered on
+  one platform compose file (or an app's), for changes no setting covers.
+  Only in an environment without `compose.yaml`.
+- `disable:` in `quarantine.yaml` (with `schema: 1`) leaves a platform
+  component out, such as `redis`. Infra components only; drop an app by
+  removing it from the manifest. Only in an environment without
+  `compose.yaml`.
+- `defaults.env` in the core: host ports, memory caps and Traefik's log
+  level, each changeable per environment in `settings.env` (or by
+  `extensions/hooks/env.sh`). Any other value the platform sets still
+  cannot be changed.
+- `quarantine check`, run on a laptop or in CI: checks `quarantine.yaml`,
+  `settings.env`, overrides, and that each environment's compose file
+  renders. No server or secrets needed. The `lint-and-validate` workflow
+  runs it on your repository's environments.
+- `runner: true` in `manifest.yaml` turns the GitHub runners on in an
+  environment with a generated compose file. `quarantine runner configure`
+  sets it.
+
+### Changed
+
+- In an environment with a generated compose file, `quarantine start`
+  stops and removes the containers of services no longer in it: an app
+  removed from the manifest, a component in `disable:`, the runners
+  without `runner: true`. Volumes are kept. Deploys run `start` with
+  `QUARANTINE_SKIP_RUNNER=true`, so runners switched off this way keep
+  running until you run `quarantine start` on the server yourself.
+- Every compose command reads the core's `defaults.env` before the
+  environment's `.env`, so an `.env` from an older release keeps working
+  until the next `start` rewrites it.
+- `quarantine start` also recreates a container when a config file it
+  mounts from the core folder changed, not only one from your repository.
+- `quarantine.yaml` at the root of your repository is no longer
+  git-ignored: it is your organization's file now (`disable:`). The host
+  config stays in `/opt/quarantine/quarantine.yaml`.
+
+### Removed
+
+- `manifest_export_versions` in `lib/common.sh`. It was undocumented and
+  only the platform used it.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing for an environment that keeps its `compose.yaml`. When you switch
+one to a generated compose file:
+
+- An environment in a repository that is not a copy of the platform (it has
+  its own `.gitignore`) and has no `compose.yaml`: add a line
+  `compose.generated.yaml` to `environments/<env>/.gitignore`. Copies of
+  the platform get it from the platform's `.gitignore`.
+- If your manifest has `garage-ui` and you drop `compose.yaml`, keep
+  `garage` in the manifest too.
+
 ## 1.6.4
 
 ### Changed

@@ -28,11 +28,15 @@
 # even with a byte-for-byte unchanged config, never fully root-caused).
 set -euo pipefail
 
+# Core files (lib/) come from the folder this script lives in, three levels
+# up. Org files (manifest, lock) come from QUARANTINE_REPO. Today both are
+# the same folder.
+QUARANTINE_CORE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 QUARANTINE_REPO="${QUARANTINE_REPO:-/opt/quarantine/repo}"
 QUARANTINE_CONFIG_FILE="${QUARANTINE_CONFIG_FILE:-/opt/quarantine/quarantine.yaml}"
 
 # shellcheck source=../../lib/common.sh
-source "${QUARANTINE_REPO}/lib/common.sh"
+source "${QUARANTINE_CORE}/lib/common.sh"
 
 QUARANTINE_ENV="$(yq_get "$QUARANTINE_CONFIG_FILE" '.env')"
 manifest="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml"

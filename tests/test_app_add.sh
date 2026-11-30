@@ -37,3 +37,10 @@ assert_eq "wiki shop" "$(yq '.apps[].name' "$manifest" | xargs)" "shop is added"
 printf 'apps: []\n' > "$manifest"
 printf 'include:\n  # - path: ../../apps/third-party/wiki/compose.yaml\n' > "$repo/environments/dev/compose.yaml"
 assert_fails "a commented-out include does not count" "$q" app add wiki
+
+# No compose.yaml: the generated one includes every manifest app, so there
+# is no include line to check.
+rm -f "$repo/environments/dev/compose.yaml"
+printf 'apps: []\n' > "$manifest"
+"$q" app add shop >/dev/null 2>&1 || fail "an app can be added when the compose file is generated"
+assert_eq "shop" "$(yq '.apps[].name' "$manifest" | xargs)" "shop is added without an include check"

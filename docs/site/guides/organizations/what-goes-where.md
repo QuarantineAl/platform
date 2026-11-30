@@ -35,11 +35,13 @@ has a place of its own, listed below.
 |---|---|---|
 | `bin/`, `lib/`, `provisioners/`, `scripts/`, `install.sh` | Platform | The `quarantine` command and its helpers |
 | `infra/` | Platform | Compose files for the shared services: Traefik, Zitadel, Postgres, the GitHub runners |
+| `defaults.env` | Platform | Values you may change per environment in `settings.env` ([below](#settings)) |
 | `catalog.yaml`, `apps/third-party/` | Platform | Shared apps anyone can switch on, such as Uptime Kuma, Vaultwarden and n8n |
 | `environments/_template/` | Platform | What `quarantine init` copies when it creates an environment |
 | `docs/`, `tests/`, `README.md`, `LICENSE`, `VERSION` | Platform | Documentation, tests, and the platform version |
 | `.github/workflows/lint-and-validate.yml`, `verify-secrets-encrypted.yml`, `deploy.yml.example`, `.github/dependabot.yml`, `.gitignore`, `renovate.json` | Platform | Checks that run on every pull request, and the example deploy workflow |
 | `environments/<env>/` | Yours | Everything about one environment (`dev`, `prod`): which apps run, settings, encrypted secrets |
+| `quarantine.yaml` | Yours | Settings for the whole repository: `schema: 1`, and `disable:` to leave out a platform service ([Change a platform service](overrides.md)) |
 | `catalog.org.yaml` | Yours | Catalog entries for your own apps, in the same format as `catalog.yaml` |
 | `apps/first-party/<app>/` | Yours | The compose file of each of your own apps |
 | `extensions/` | Yours | Your own `quarantine` commands and hooks ([below](#your-own-commands-and-hooks)) |
@@ -51,8 +53,10 @@ An **environment** is one server with its own domain, such as `dev` on
 
 | File | What it is |
 |---|---|
-| `manifest.yaml` | Which apps run, and at which version. `quarantine app add` edits it. |
-| `compose.yaml` | Which compose files make up the environment. Copied from the template once; after that it is yours, so you add your own apps' lines here. |
+| `manifest.yaml` | Which apps run, and at which version. `quarantine app add` edits it. `runner: true` turns on the GitHub runners. |
+| `compose.yaml` | Which compose files make up the environment, written by hand. `quarantine init` copies it from the template. Optional: delete it and `quarantine start` writes `compose.generated.yaml` from the manifest instead ([Switch an environment](overrides.md#switch-an-environment-to-a-generated-compose-file)). |
+| `overrides/<component>.yaml` | Optional. Your changes to one platform compose file ([Change a platform service](overrides.md)). Used only when the environment has no `compose.yaml`; the same goes for `disable:`. |
+| `compose.generated.yaml` | Written by `quarantine start`; git-ignored, never edit it |
 | `settings.env` | Your plain settings ([below](#settings)) |
 | `secrets.sops.yaml` | The platform's secrets, encrypted |
 | `apps/<app>.sops.env` | Secrets you set for one app, encrypted |
@@ -81,9 +85,24 @@ file, which every compose file reads. Settings the platform reads:
 | `RUNNER_SCOPE`, `REPO_URL` | `org`, empty | Set `RUNNER_SCOPE=repo` and `REPO_URL=https://github.com/QualiSoft/<repo>` to register the runners to one repository instead of the organization |
 | `ZITADEL_ORG_NAME` | `quarantine` | Name of the organization Zitadel creates. Read only on the very first `quarantine start`. |
 | `ZITADEL_ADMIN_USERNAME` | `admin` | User name of the first Zitadel admin. Read only on the very first `quarantine start`. |
-| `TRAEFIK_LOG_LEVEL` | `INFO` | Traefik's log level |
 
 Your own apps' compose files can read any key you add, as `${KEY}`.
+
+The core's `defaults.env` lists more values you can change the same way.
+Each key there has a comment and its default:
+
+| Key | Default | What it does |
+|---|---|---|
+| `TRAEFIK_HTTP_PORT`, `TRAEFIK_HTTPS_PORT` | `80`, `443` | Host ports Traefik listens on |
+| `TRAEFIK_MEM_LIMIT` | `256m` | Traefik's memory cap |
+| `TRAEFIK_LOG_LEVEL` | `INFO` | Traefik's log level (`DEBUG`, `INFO`, `WARN`, `ERROR`) |
+| `ZITADEL_MEM_LIMIT`, `ZITADEL_LOGIN_MEM_LIMIT` | `768m`, `1g` | Memory caps of `zitadel-api` and `zitadel-login` |
+| `POSTGRES_MEM_LIMIT` | `1g` | Postgres's memory cap |
+| `OTEL_COLLECTOR_GRPC_PORT`, `OTEL_COLLECTOR_HTTP_PORT` | `4317`, `4318` | Host ports of the OpenTelemetry collector |
+
+For example, `TRAEFIK_HTTPS_PORT=8443` in `settings.env` makes Traefik
+listen on port 8443. For anything not listed, see
+[Change a platform service](overrides.md).
 
 A setting fills in a default; it can never replace a value the platform
 works out itself, such as `DOMAIN`, a secret, or the runner labels. If
@@ -171,7 +190,7 @@ a missing script is skipped.
 
 | Script | When it runs | What it does |
 |---|---|---|
-| `extensions/hooks/env.sh` | While `quarantine start` writes `.env` | Prints extra `KEY=value` lines for `.env`. The same rules as `settings.env` apply. Its output is never shown, so it may print secrets. |
+| `extensions/hooks/env.sh` | While `quarantine start` writes `.env` | Prints extra `KEY=value` lines for `.env`. The same rules as `settings.env` apply, and `settings.env` comes after it: for a `defaults.env` key both set, `settings.env` wins; any other key in both stops `start`. Its output is never shown, so it may print secrets. `quarantine check` does not run it. |
 | `extensions/hooks/pre-start.sh` | In `quarantine start`, after `.env` is written and before Traefik starts | Anything that must be in place before containers start |
 | `extensions/hooks/post-start.sh` | At the end of `quarantine start` | Anything that needs the running services |
 | `extensions/hooks/backup-paths.sh` | In `quarantine backup run` | Prints extra host folders to back up, one absolute path per line |

@@ -123,28 +123,6 @@ yq_set_inplace() {
   yq eval -i "${expr} = \"${value}\"" "$file"
 }
 
-# manifest_export_versions <manifest.yaml>
-# Reads `apps: [{name, version}, ...]` and exports <APP>_VERSION for each,
-# e.g. name "uptime-kuma" -> UPTIME_KUMA_VERSION. Used by `quarantine start`
-# before invoking compose so image tags resolve from the manifest.
-manifest_export_versions() {
-  local manifest="$1" count i name version varname
-  [[ -f "$manifest" ]] || die "manifest not found: $manifest"
-  count="$(yq eval '.apps | length' "$manifest")"
-  for (( i = 0; i < count; i++ )); do
-    name="$(yq eval ".apps[$i].name" "$manifest")"
-    version="$(yq eval ".apps[$i].version" "$manifest")"
-    [[ -z "$name" || "$name" == "null" ]] && continue
-    # No version pinned in the manifest -> don't export anything, so the
-    # compose fragment's own ${APP_VERSION:-default} applies. Exporting the
-    # literal string "null" here would override that default with an
-    # invalid image tag.
-    [[ -z "$version" || "$version" == "null" ]] && continue
-    varname="$(printf '%s' "$name" | tr '[:lower:]-' '[:upper:]_')_VERSION"
-    export "${varname}=${version}"
-  done
-}
-
 # ---------------------------------------------------------------------------
 # Secrets (SOPS + age)
 # ---------------------------------------------------------------------------
@@ -300,11 +278,24 @@ secrets_get() {
 qcompose() {
   local env="$1"; shift
   local org_root="${QUARANTINE_REPO:?QUARANTINE_REPO must be set}"
-  local compose_file="${org_root}/environments/${env}/compose.yaml"
-
-  [[ -f "$compose_file" ]] || die "no compose.yaml for environment '$env': $compose_file"
+  local compose_file
+  compose_file="$(env_compose_file "$org_root" "$env")" || exit 1
 
   qcompose_scoped "quarantine-${env}" "$env" -f "$compose_file" "$@"
+}
+
+# env_compose_file <org_root> <env> — the environment's compose file:
+# its own compose.yaml when it has one, else the compose.generated.yaml
+# that `quarantine start` writes (lib/assemble.sh).
+env_compose_file() {
+  local dir="${1}/environments/${2}"
+  if [[ -f "${dir}/compose.yaml" ]]; then
+    printf '%s\n' "${dir}/compose.yaml"
+  elif [[ -f "${dir}/compose.generated.yaml" ]]; then
+    printf '%s\n' "${dir}/compose.generated.yaml"
+  else
+    die "no compose file for environment '${2}': no compose.yaml or compose.generated.yaml in ${dir} (run 'quarantine start' to generate one)"
+  fi
 }
 
 # qcompose_scoped <project_name> <env> [docker compose args...]
@@ -333,9 +324,17 @@ qcompose_scoped() {
 
   [[ -f "$env_file" ]] || die "no .env for environment '$env': $env_file (run 'quarantine start' once to generate it)"
 
+  # The core's defaults.env first, then .env: a later --env-file wins, so a
+  # value from settings.env (in .env) still applies. This keeps compose
+  # working with an .env written before a core update added new keys.
+  local -a env_files=()
+  local defaults="${QUARANTINE_CORE:-}/defaults.env"
+  [[ -n "${QUARANTINE_CORE:-}" && -f "$defaults" ]] && env_files+=(--env-file "$defaults")
+  env_files+=(--env-file "$env_file")
+
   docker compose \
     --project-name "$project" \
-    --env-file "$env_file" \
+    "${env_files[@]}" \
     "$@"
 }
 

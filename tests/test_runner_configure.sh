@@ -98,3 +98,26 @@ cp "$compose" "$d/c3"
 assert_fails "a flow-style include is an error" run
 assert_eq "" "$(diff "$d/c3" "$compose")" "the file is unchanged after an error"
 assert_eq "" "$(find "$repo/environments/dev" -name 'compose.yaml.*')" "no temp file is left behind"
+
+# No compose.yaml (the CLI generates one): runner: true goes in the
+# manifest, and no compose.yaml is created.
+rm -f "$compose"
+manifest="$repo/environments/dev/manifest.yaml"
+printf 'apps: []\n' > "$manifest"
+run || fail "configure failed without compose.yaml"
+assert_eq "true" "$(yq '.runner' "$manifest")" "runner: true is set in the manifest"
+[[ ! -e "$compose" ]] || fail "no compose.yaml is created"
+cp "$manifest" "$d/m1"
+run || fail "second configure failed without compose.yaml"
+assert_eq "" "$(diff "$d/m1" "$manifest")" "second run leaves the manifest alone"
+
+# Both files: both are switched on.
+printf 'apps: []\n' > "$manifest"
+printf 'include:\n  - path: a.yaml\n' > "$compose"
+run || fail "configure failed with both files"
+assert_eq "true" "$(yq '.runner' "$manifest")" "manifest is set when compose.yaml exists too"
+assert_eq "1" "$(grep -c 'github-runner' "$compose")" "compose.yaml is switched on too"
+
+# Neither file: an error before anything is written.
+rm -f "$compose" "$manifest"
+assert_fails "no compose.yaml and no manifest is an error" run

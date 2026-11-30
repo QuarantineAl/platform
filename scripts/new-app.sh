@@ -24,6 +24,8 @@ REPO_ROOT="$(cd -P "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 source "${REPO_ROOT}/lib/common.sh"
 # shellcheck source=../lib/catalog.sh
 source "${REPO_ROOT}/lib/catalog.sh"
+# shellcheck source=../lib/envfile.sh
+source "${REPO_ROOT}/lib/envfile.sh"
 
 require_bash4
 require_cmd yq
@@ -80,7 +82,7 @@ else
   target_catalog="$(catalog_core_path "$REPO_ROOT")"
 fi
 target_catalog_name="$(basename "$target_catalog")"
-var_name="$(printf '%s' "$app_name" | tr '[:lower:]-' '[:upper:]_')_VERSION"
+var_name="$(app_env_var "$app_name")_VERSION"
 
 if [[ -d "$app_dir" ]]; then
   die "apps/${kind}/${app_name}/ already exists — refusing to overwrite. Remove it manually first if you really want to re-scaffold."

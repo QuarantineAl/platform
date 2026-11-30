@@ -1,0 +1,3 @@
+# Written by `quarantine start` when this environment has no compose.yaml
+# (lib/assemble.sh). Rewritten on every start, so never committed.
+compose.generated.yaml
