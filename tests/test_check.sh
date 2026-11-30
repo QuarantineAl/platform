@@ -81,6 +81,26 @@ assert_eq "1" "$rc" "an override service with no image does not render"
 assert_contains "$out" "warn: dev: overrides/signoz.yaml sets service signoz-nope" "the warning still comes first"
 printf 'services:\n  signoz-signoz-0:\n    mem_limit: 777m\n' > "$dev/overrides/signoz.yaml"
 
+# An org app's file is named relative to the org folder.
+printf 'services:\n  shop-nope:\n    image: busybox\n' > "$dev/overrides/shop.yaml"
+check --org "$org" --env dev
+assert_contains "$out" "which apps/first-party/shop/compose.yaml does not have" "an org app's file is shown relative to the org"
+printf 'services:\n  shop:\n    environment:\n      COLOUR: blue\n' > "$dev/overrides/shop.yaml"
+
+# --- check_override_not_used ------------------------------------------------
+# An override for a disabled component, the runner when it is off, or an
+# app not in the manifest is not applied: a warning.
+printf 'schema: 1\ndisable: [signoz]\n' > "$org/quarantine.yaml"
+printf 'services:\n  vaultwarden:\n    mem_limit: 100m\n' > "$dev/overrides/vaultwarden.yaml"
+printf 'services:\n  runner:\n    mem_limit: 100m\n' > "$dev/overrides/github-runner.yaml"
+check --org "$org" --env dev
+assert_eq "0" "$rc" "an unused override is only a warning: $out"
+assert_contains "$out" "warn: dev: overrides/signoz.yaml is not used, because signoz is in disable:" "disabled component"
+assert_contains "$out" "warn: dev: overrides/vaultwarden.yaml is not used, because vaultwarden is not in the manifest" "app not in the manifest"
+assert_contains "$out" "warn: dev: overrides/github-runner.yaml is not used, because the manifest does not have runner: true" "runner off"
+rm -f "$dev/overrides/vaultwarden.yaml" "$dev/overrides/github-runner.yaml"
+printf 'schema: 1\n' > "$org/quarantine.yaml"
+
 # --- check_bad_quarantine_yaml ----------------------------------------------
 printf 'schema: 2\n' > "$org/quarantine.yaml"
 check --org "$org" --env old

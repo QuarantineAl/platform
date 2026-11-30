@@ -26,6 +26,9 @@
 #      provisioner/OIDC/DB wiring behaves — see docs/architecture.md for
 #      what's still missing.
 #
+#      The same job then runs `quarantine check` on each environment the
+#      repository has (none in the core itself).
+#
 # `quarantine` itself (init/start/app add/remove/status/upgrade/destroy)
 # isn't exercised end-to-end here — there's no CI stand-in yet for a real
 # target server with Docker, open :80/:443, and a Cloudflare-delegated
@@ -167,6 +170,23 @@ jobs:
               config --quiet
             echo "::endgroup::"
           done
+
+      # `quarantine check` on the repository's own environments (not
+      # _template). It needs only docker and yq, no secrets. The core
+      # repository has no environments, so there it is skipped.
+      - name: quarantine check
+        shell: bash
+        run: |
+          set -euo pipefail
+          envs=()
+          for d in environments/*/; do
+            [[ "$d" == environments/_template/ ]] || envs+=("$d")
+          done
+          if (( ${#envs[@]} == 0 )); then
+            echo "no environments besides _template: nothing to check"
+            exit 0
+          fi
+          bin/quarantine check --org "$GITHUB_WORKSPACE"
 
   tests:
     timeout-minutes: 10

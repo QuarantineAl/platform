@@ -197,28 +197,56 @@ _check_quarantine_yaml() {
 # _check_overrides <core_root> <org_root> <env> — every service an
 # overrides/<name>.yaml sets should exist in <name>'s own compose file.
 # One that does not is most likely a typo: a warning, not an error.
+# An override that is not used (its component is in `disable:`, the runner
+# is off, or its app is not in the manifest) is a warning too.
 _check_overrides() {
   local core_root="$1" org_root="$2" env="$3"
   local dir="${org_root}/environments/${env}/overrides"
+  local manifest="${org_root}/environments/${env}/manifest.yaml"
   [[ -d "$dir" ]] || return 0
-  local catalog f name target line svc ours theirs
+  local catalog f name target line svc ours theirs is_comp off_list="" apps runner shown org_catalog
   catalog="$(catalog_file "$core_root" "$org_root")" || exit 1
+  org_catalog="$(catalog_org_path "$org_root")"
+  # assemble_compose has already checked both files, so these reads work.
+  [[ -f "${org_root}/quarantine.yaml" ]] && off_list="$(yq '(.disable // [])[]' "${org_root}/quarantine.yaml")"
+  apps="$(yq '(.apps // [])[].name' "$manifest")"
+  runner="$(yq '.runner // false' "$manifest")"
   for f in "$dir"/*.yaml; do
     [[ -e "$f" ]] || continue
     name="$(basename "$f" .yaml)"
     ours="$(yq '[(.services // {}) | keys | .[]] | join(" ")' "$f" 2>/dev/null)" \
       || die "environments/${env}/overrides/${name}.yaml is not valid YAML"
-    target=""
+    is_comp=0 target=""
     while IFS= read -r line || [[ -n "$line" ]]; do
       line="${line%%#*}"; line="${line//[[:space:]]/}"
-      [[ -n "$line" && "$(basename "$(dirname "$line")")" == "$name" ]] && target="${core_root}/${line}"
+      [[ -n "$line" && "$(basename "$(dirname "$line")")" == "$name" ]] && is_comp=1 target="${core_root}/${line}"
     done < "${core_root}/infra/components.txt"
+    if (( is_comp )) && grep -qxF -- "$name" <<< "$off_list"; then
+      printf 'warn: %s: overrides/%s.yaml is not used, because %s is in disable: in quarantine.yaml\n' "$env" "$name" "$name"
+      continue
+    fi
+    if (( is_comp )) && [[ "$name" == "github-runner" && "$runner" != "true" ]]; then
+      printf 'warn: %s: overrides/%s.yaml is not used, because the manifest does not have runner: true\n' "$env" "$name"
+      continue
+    fi
+    if (( ! is_comp )) && ! grep -qxF -- "$name" <<< "$apps"; then
+      printf 'warn: %s: overrides/%s.yaml is not used, because %s is not in the manifest\n' "$env" "$name" "$name"
+      continue
+    fi
     [[ -n "$target" ]] || target="$(_assemble_app_file "$core_root" "$org_root" "$catalog" "$name")" || continue
     theirs="$(yq '[(.services // {}) | keys | .[]] | join(" ")' "$target")" || die "failed to read ${target}"
+    # Show the file relative to the folder it is in: the core's for an infra
+    # component or a shared app, the org's for the org's own app.
+    if (( ! is_comp )) && [[ -f "$org_catalog" ]] \
+      && APP="$name" yq -e '(.apps // [])[] | select(.name == strenv(APP))' "$org_catalog" >/dev/null 2>&1; then
+      shown="${target#"${org_root}"/}"
+    else
+      shown="${target#"${core_root}"/}"
+    fi
     for svc in $ours; do
       [[ " $theirs " == *" $svc "* ]] \
         || printf 'warn: %s: overrides/%s.yaml sets service %s, which %s does not have (typo?)\n' \
-             "$env" "$name" "$svc" "${target#"${core_root}"/}"
+             "$env" "$name" "$svc" "$shown"
     done
   done
 }
@@ -277,6 +305,7 @@ check_org() {
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/quarantine-check.XXXXXX")" || die "could not create a temp folder"
   trap_add "rm -rf '${tmp}'"
   for env in "${envs[@]}"; do
+    # set -e is off inside this subshell (it is on the left of ||); _check_env stops by die.
     ( _check_env "$core_root" "$org_root" "$env" "$tmp" ) || failed=1
   done
   rm -rf "$tmp"

@@ -1150,7 +1150,8 @@ reconcile_apps() {
 # stop_removed_services <org_root> <env> — in an environment without
 # compose.yaml, stops and removes this environment's containers whose
 # service is no longer in the generated compose file (an app taken out of
-# the manifest). Volumes are kept. Only the project quarantine-<env> is
+# the manifest). Stopped containers of such a service are removed too.
+# Volumes are kept. Only the project quarantine-<env> is
 # looked at; other compose projects are left alone. The CI runner is
 # skipped under QUARANTINE_SKIP_RUNNER, as in cmd_start.
 stop_removed_services() {
@@ -1165,17 +1166,22 @@ stop_removed_services() {
     return 0
   fi
 
-  while read -r id svc; do
+  local state
+  while read -r id state svc; do
     [[ -z "$id" ]] && continue
     grep -qxF -- "$svc" <<< "$known" && continue
     if [[ "${QUARANTINE_SKIP_RUNNER:-false}" == "true" && "$svc" =~ ^runner(-.*)?$ ]]; then
       continue
     fi
-    log "stopping '${svc}' (no longer in the compose file)"
-    { docker stop "$id" >/dev/null && docker rm "$id" >/dev/null; } \
-      || warn "could not stop and remove '${svc}' (container ${id})"
-  done < <(docker ps --filter "label=com.docker.compose.project=quarantine-${env}" \
-    --format '{{.ID}} {{.Label "com.docker.compose.service"}}' 2>/dev/null)
+    if [[ "$state" == "running" ]]; then
+      log "stopping '${svc}' (no longer in the compose file)"
+      docker stop "$id" >/dev/null || { warn "could not stop '${svc}' (container ${id})"; continue; }
+    else
+      log "removing stopped '${svc}' (no longer in the compose file)"
+    fi
+    docker rm "$id" >/dev/null || warn "could not remove '${svc}' (container ${id})"
+  done < <(docker ps -a --filter "label=com.docker.compose.project=quarantine-${env}" \
+    --format '{{.ID}} {{.State}} {{.Label "com.docker.compose.service"}}' 2>/dev/null)
 }
 
 # ---------------------------------------------------------------------------

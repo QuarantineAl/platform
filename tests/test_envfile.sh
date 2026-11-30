@@ -103,10 +103,36 @@ assert_eq "TRAEFIK_HTTPS_PORT=3202" "$(grep '^TRAEFIK_HTTPS_PORT=' "$env_out")" 
   "settings.env may change a default, and the key is written once"
 
 # settings_may_not_override_generated
+before="$(cat "$env_out")"
 printf 'OIDC_CLIENT_ID_DEMO=mine\n' > "$org/environments/dev/settings.env"
 out="$(gen_env || true)"
 assert_contains "$out" "OIDC_CLIENT_ID_DEMO is set by the platform and cannot be overridden" \
   "settings.env may not change a generated value"
+assert_eq "$before" "$(cat "$env_out")" "a refused settings.env leaves .env as it was"
+
+# The env hook may change a default too, like settings.env.
+mkdir -p "$org/extensions/hooks"
+echo 'echo TRAEFIK_LOG_LEVEL=DEBUG' > "$org/extensions/hooks/env.sh"
+rm -f "$org/environments/dev/settings.env"
+gen_env >/dev/null || fail "generate_env_file failed when the env hook changes a default"
+assert_eq "TRAEFIK_LOG_LEVEL=DEBUG" "$(grep '^TRAEFIK_LOG_LEVEL=' "$env_out")" \
+  "the env hook may change a default, and the key is written once"
+
+# The hook and settings.env set the same default: settings.env comes last and wins.
+printf 'TRAEFIK_LOG_LEVEL=WARN\n' > "$org/environments/dev/settings.env"
+gen_env >/dev/null || fail "generate_env_file failed when the hook and settings.env set the same key"
+assert_eq "TRAEFIK_LOG_LEVEL=WARN" "$(grep '^TRAEFIK_LOG_LEVEL=' "$env_out")" \
+  "settings.env wins over the env hook, and the key is written once"
+rm -rf "$org/extensions" "$org/environments/dev/settings.env"
+
+# A missing or broken defaults.env stops start (it ships with the core).
+t="$d/defaults-target.env"
+: > "$t"
+out="$( (envfile_defaults "$d/no-defaults.env" "$t") 2>&1 || true)"
+assert_contains "$out" "no-defaults.env is missing" "a missing defaults.env is an error"
+printf 'GOOD=1\nbad line\n' > "$d/bad-defaults.env"
+out="$( (envfile_defaults "$d/bad-defaults.env" "$t") 2>&1 )" && fail "a bad defaults.env line must fail"
+assert_contains "$out" "defaults.env:2: expected KEY=value" "a bad defaults.env line names the line"
 
 # --- platform_env_keys: one list of the key names .env gets ---------------
 # app_env_var is the one name rule.

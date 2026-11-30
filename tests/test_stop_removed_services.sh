@@ -33,7 +33,11 @@ docker() {
   case "$1" in
     ps)
       [[ "$*" == *"label=com.docker.compose.project=quarantine-dev"* ]] || return 0
-      printf '%s\n' "c1 traefik" "c2 uptime-kuma" "c3 n8n" "c4 oauth2-proxy-n8n" "c5 runner-platform-deploy" ;;
+      # Stopped containers too: they are listed only with -a.
+      [[ "$*" == *" -a "* ]] || return 0
+      printf '%s\n' "c1 running traefik" "c2 running uptime-kuma" "c3 running n8n" \
+        "c4 running oauth2-proxy-n8n" "c5 running runner-platform-deploy" \
+        "c6 exited vaultwarden" "c7 exited postgres" "c8 exited runner" ;;
   esac
 }
 
@@ -42,8 +46,10 @@ QUARANTINE_SKIP_RUNNER=true stop_removed_services "$org" dev
 assert_eq "docker stop c3
 docker rm c3
 docker stop c4
-docker rm c4" "$(grep -v '^docker ps' "$calls")" "containers of services not in the compose file are stopped and removed; the runner is skipped"
+docker rm c4
+docker rm c6" "$(grep -v '^docker ps' "$calls")" "containers of services not in the compose file are stopped and removed, a stopped one only removed; the runner is skipped"
 assert_contains "$(cat "$logged")" "stopping 'n8n' (no longer in the compose file)" "says what it stops"
+assert_contains "$(cat "$logged")" "removing stopped 'vaultwarden'" "says what it removes"
 assert_contains "$(grep '^docker ps' "$calls")" "label=com.docker.compose.project=quarantine-dev" "only this environment's compose project is listed"
 
 : > "$calls"
