@@ -5,7 +5,7 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
-## 1.3.0
+## 1.5.0
 
 ### Changed
 
@@ -24,6 +24,37 @@ Nothing.
 
 Nothing. Take this release the old way, with `git merge`, as in "Take a
 platform update"; use `bin/quarantine core update` for the next one.
+
+## 1.3.0
+
+### Changed
+
+- SigNoz goes from v0.134.0 to v0.143.0, and its collector from v0.144.6
+  to v0.144.11. This is the first of two steps to SigNoz v0.152.0:
+  SigNoz requires every install to run v0.143.0 before any later release,
+  so 1.4.0 takes it the rest of the way.
+- The collector's traces pipeline gets the two processors SigNoz v0.143.0
+  expects (`signozspanmapper`, `signozllmpricing`). They are what SigNoz's
+  new AI Observability pages read.
+- Dashboards move to SigNoz's new format and alert channels are checked
+  on the first start. SigNoz does this by itself.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Only if `observability` is on in an environment:
+
+- Deploy this release and wait until SigNoz is up before you take 1.4.0.
+  Check with `docker ps --filter name=quarantine-signoz` on the server:
+  `quarantine-signoz` should say `healthy` and `quarantine-signoz-migrator`
+  should have exited with code 0.
+- Everyone who uses the SigNoz web UI has to sign in again once. SigNoz
+  now uses a different kind of login session.
+- Scripts that call SigNoz's old v1 dashboard API stop working. If you have
+  none, there is nothing to do.
 
 ## 1.2.0
 
