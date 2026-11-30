@@ -189,6 +189,27 @@ been run on the host (see [Backups and restore](guides/backups.md)).
 that is already running. `quarantine status` and `quarantine destroy` always
 include it.
 
+### Traces
+
+Where `observability: true`, Traefik also starts a trace for every HTTPS
+request and sends its span to the collector. It passes the trace id to the
+app in the standard `traceparent` header. An app that uses OpenTelemetry
+continues the same trace, so SigNoz shows the whole request, from Traefik
+to the database, and which step was slow. Elsewhere Traefik traces nothing.
+
+- The switch is `TRAEFIK_TRACING` in the generated `.env`. `quarantine`
+  writes it from the manifest: you do not set it yourself.
+- Apps reach the collector at `http://otel-collector:4318`. Pass the address
+  to an app through your own setting, for example
+  `OTLP_ENDPOINT=http://otel-collector:4318` in
+  `environments/<env>/settings.env`, then
+  `OTEL_EXPORTER_OTLP_ENDPOINT: ${OTLP_ENDPOINT:-}` in the app's compose file.
+- Traefik records each request's path. It hides query strings, but not a
+  token that is part of the path, so keep secrets out of paths or out of
+  who can open SigNoz.
+- A request that arrives with its own `traceparent` is filed under that
+  trace id. Traefik cannot be told to ignore it.
+
 ## CI runners
 
 `infra/ci/github-runner/` is an ephemeral, org-scoped

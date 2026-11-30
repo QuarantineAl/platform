@@ -38,6 +38,19 @@ services:
       - --entrypoints.web.http.redirections.entrypoint.to=websecure
       - --entrypoints.web.http.redirections.entrypoint.scheme=https
       - --entrypoints.websecure.address=:443
+      # Tracing: Traefik starts a trace for each request and passes its id
+      # to the app in the `traceparent` header, so a request can be followed
+      # from here to the database in SigNoz. Spans go to the OpenTelemetry
+      # collector (infra/observability/otel-collector/).
+      # TRAEFIK_TRACING is written by `quarantine` into the generated .env:
+      # true where the manifest has `observability: true`, else false. Off,
+      # Traefik sends nothing. A request that arrives with its own
+      # traceparent is filed under that trace; Traefik cannot ignore it.
+      - --tracing.serviceName=traefik
+      - --tracing.otlp.http.endpoint=http://otel-collector:4318/v1/traces
+      - --entrypoints.websecure.observability.tracing=${TRAEFIK_TRACING:-false}
+      # Port 80 only redirects to HTTPS: nothing worth a trace.
+      - --entrypoints.web.observability.tracing=false
       # ACME resolver 1: Cloudflare DNS-01 — wildcard-capable, primary
       - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL}
       - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
@@ -56,6 +69,9 @@ services:
       # target zone) is used here, NOT the legacy CF_API_EMAIL + CF_API_KEY
       # global-key pair.
       CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN}
+      # Read by Traefik's tracing, so its spans are filed under the
+      # environment like the apps' (deployment.environment).
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${QUARANTINE_ENV:-unknown}
     ports:
       - "80:80"
       - "443:443"
