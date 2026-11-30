@@ -5,6 +5,26 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.6.2
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+- A deploy that changed only a config file a container mounts (for
+  example the collector's `ingester.yaml` in 1.6.1) left the container
+  running on the old file: Compose does not notice such a change.
+  `quarantine start` now recreates any running container that mounts a
+  file from the repository newer than the container itself, and logs
+  which file it was.
+
+### Do this by hand
+
+Nothing. If you took 1.6.1, this deploy also recreates the collector, so
+its Docker API filter starts working.
+
 ## 1.6.1
 
 ### Changed
