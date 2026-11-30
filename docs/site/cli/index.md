@@ -56,8 +56,9 @@ the running Zitadel container and the local Docker daemon. None of these exist
 on a laptop, and the age key must not be copied off the VM. To use the CLI,
 SSH to the VM. The exceptions are [`core update`](core.md), which takes a
 platform release into your repository on your laptop, and
-[`check`](#check), which checks your repository before a deploy. `install.sh` is for provisioning a new Debian/Ubuntu **host**;
-see [Stand up a new environment](../guides/environments/new-environment.md).
+[`check`](#check), which checks your repository before a deploy.
+
+`install.sh` is for provisioning a new Debian/Ubuntu **host**; see [Stand up a new environment](../guides/environments/new-environment.md).
 :::
 
 ## Requirements

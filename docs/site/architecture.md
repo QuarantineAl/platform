@@ -204,9 +204,12 @@ to the database, and which step was slow. Elsewhere Traefik traces nothing.
   `OTLP_ENDPOINT=http://otel-collector:4318` in
   `environments/<env>/settings.env`, then
   `OTEL_EXPORTER_OTLP_ENDPOINT: ${OTLP_ENDPOINT:-}` in the app's compose file.
-- Traefik records each request's path. It hides query strings, but not a
-  token that is part of the path, so keep secrets out of paths or out of
-  who can open SigNoz.
+- Traefik records each request's path and hides query strings. The
+  collector hides tokens in the path: a segment of 20 or more letters,
+  digits, `-` and `_` (hex, base64url, a UUID), or a JWT, becomes
+  `{redacted}`. Short ids such as `/users/42` stay readable; long slugs are
+  hidden too. A secret shorter than 20 characters is not caught, so keep
+  those out of paths.
 - A request that arrives with its own `traceparent` is filed under that
   trace id. Traefik cannot be told to ignore it.
 - Traefik's Docker client also traces its calls to the Docker socket. The

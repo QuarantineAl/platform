@@ -15,15 +15,16 @@
 # (github.com/SigNoz/foundry/blob/main/docs/examples/docker/compose/
 # pours/deployment/ingester/). The mounted configs under ./config/
 # (ingester.yaml, opamp.yaml) are copied verbatim from that same example —
-# nothing in them is hand-invented, except the one processor noted below. Re-verify against a fresh
-# `foundryctl forge` output when you upgrade.
+# nothing in them is hand-invented, except the processors noted below.
+# Re-verify against a fresh `foundryctl forge` output when you upgrade.
 #
 # PIN CHECKPOINT: signoz/signoz-otel-collector:v0.144.17, paired with
 # signoz/signoz:v0.152.0 in ../signoz/ (verified 2026-11-30). Keep the
 # migrator's image in ../signoz/compose.yaml on the same version.
 # ./config/ingester.yaml matches Foundry's example at commit 5de989d,
-# plus one processor of ours, filter/drop_docker_api (marked in the file).
-# Keep it when you copy a newer Foundry config.
+# plus two processors of ours, filter/drop_docker_api and
+# transform/redact_path_secrets (marked in the file). Keep them when you
+# copy a newer Foundry config.
 #
 # Profile-gated behind `observability`, on by default: `quarantine init`
 # defaults every new environment's COMPOSE_PROFILES to include it, so this

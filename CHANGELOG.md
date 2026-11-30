@@ -5,6 +5,52 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.6.4
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+- Traefik records each request's full path in traces (1.5.0), so a token
+  in a path, such as `/invite/<token>`, was stored in SigNoz. The collector
+  now replaces long opaque path segments with `{redacted}`: 20 or more
+  letters, digits, `-` and `_` (hex, base64url, UUIDs), or a JWT. Short
+  ids such as `/users/42` stay readable. Long slugs are hidden too.
+
+### Do this by hand
+
+Nothing. Spans already stored keep their paths until they expire.
+
+## 1.6.3
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+- `quarantine core update`, the laptop command that takes a release:
+  - When `main` has commits not yet on origin, it now says so and how to
+    move them to a branch, instead of suggesting `git pull --ff-only`.
+  - A plain local tag on the same commit as upstream's release is used,
+    not refused.
+  - Ctrl-C during the merge (even pressed twice) undoes it and goes back
+    to `main`, like a failed merge, and exits with 130. So does a failure
+    while copying the deploy workflow.
+  - The command itself uses `git checkout` instead of `git switch`, so it
+    also runs with git older than 2.23. (The guides still show
+    `git switch` for the steps you type yourself.)
+  - It always merges the release tag, even if you have a branch with the
+    same name.
+  - Clearer messages for a detached HEAD, a missing subcommand and a
+    `VERSION` newer than upstream's newest release.
+
+### Do this by hand
+
+Nothing.
+
 ## 1.6.2
 
 ### Changed
