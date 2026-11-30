@@ -54,8 +54,8 @@ services:
         aliases:
           - otel-collector
     ports:
-      - "${OTEL_COLLECTOR_GRPC_PORT}:4317"
-      - "${OTEL_COLLECTOR_HTTP_PORT}:4318"
+      - "${OTEL_COLLECTOR_GRPC_PORT:?set in defaults.env}:4317"
+      - "${OTEL_COLLECTOR_HTTP_PORT:?set in defaults.env}:4318"
     volumes:
       - ./config/ingester.yaml:/etc/otel-collector-config.yaml:ro
       - ./config/opamp.yaml:/etc/opamp-config.yaml:ro
