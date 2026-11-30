@@ -62,12 +62,43 @@ cu_by_hand_notes() {
   done
 }
 
-# cu_undo <branch> — drop a merge in progress and the new branch, and go
-# back to main, so the person starts again from where they were.
+# cu_undo <branch> — drop a merge in progress and the new branch (if it
+# was made yet), and go back to main, so the person starts again from
+# where they were.
+# A second Ctrl-C must not stop it halfway. This script ignores Ctrl-C
+# meanwhile, but git catches it itself (to clean up its lock files) and
+# stops, so each step may fail: they are safe to repeat, so try again.
 cu_undo() {
-  git merge --abort 2>/dev/null || git reset -q --hard
-  git checkout -q main
-  git branch -q -D "$1"
+  trap '' INT TERM HUP
+  local try
+  for try in 1 2 3; do
+    git merge --abort 2>/dev/null || git reset -q --hard || true
+    git checkout -q main || true
+    if git rev-parse -q --verify "refs/heads/$1" >/dev/null; then
+      git branch -q -D "$1" || true
+    fi
+    [[ "$(git symbolic-ref --short -q HEAD || true)" == "main" ]] \
+      && ! git rev-parse -q --verify "refs/heads/$1" >/dev/null \
+      && break
+  done
+  trap - INT TERM HUP
+  if (( try == 3 )) && ! [[ "$(git symbolic-ref --short -q HEAD || true)" == "main" ]]; then
+    warn "could not undo everything. Finish by hand: git merge --abort; git checkout main; git branch -D $1"
+  fi
+}
+
+# cu_fail <branch> <message> — undo (see cu_undo) and stop with <message>.
+cu_fail() {
+  cu_undo "$1"
+  die "$2"
+}
+
+# cu_interrupted <branch> — Ctrl-C (or the terminal closing) while the
+# release is being merged: undo, and exit 130 like any interrupted command.
+cu_interrupted() {
+  cu_undo "$1"
+  printf '%s[quarantine] ERROR:%s interrupted. Nothing was changed: you are back on main.\n' "$(_q_color 31)" "$(_q_reset)" >&2
+  exit 130
 }
 
 core_usage() {
@@ -136,7 +167,8 @@ cu_update() {
     git merge-base --is-ancestor "$ours" "$theirs" \
       && die "main is behind origin's main. Run 'git pull --ff-only' first."
     git merge-base --is-ancestor "$theirs" "$ours" \
-      && die "main has commits that are not on origin. Put them through a pull request first, so the upgrade starts from what is on origin."
+      && die "main has commits that are not on origin (see them with: git log origin/main..main). Move them to a branch of their own and put them through a pull request first:
+  git branch my-changes && git reset --hard origin/main"
     die "main and origin's main have both moved on. Put your own commits through a pull request, then run 'git pull --ff-only'."
   fi
 
@@ -148,7 +180,7 @@ cu_update() {
   # the commit it points at.
   remote_tags="$(git ls-remote --tags upstream)" \
     || die "could not list tags on upstream ($(git remote get-url upstream))"
-  names="$(grep -v '\^{}$' <<< "$remote_tags" | sed 's#.*refs/tags/##')"
+  names="$(awk '{ print $2 }' <<< "$remote_tags" | grep -v '\^{}$' | sed 's#^refs/tags/##')"
   if [[ -n "$want" ]]; then
     tag="v${want#v}"
     [[ "$tag" =~ $CU_TAG_RE ]] || die "'${want}' is not a version like v1.3.0"
@@ -182,7 +214,10 @@ cu_update() {
   # A tag of the same name that you made yourself must not be merged by
   # mistake: it has to point at the same commit as upstream's.
   local commit
-  commit="$(awk -v r="refs/tags/${tag}" '$2 == r || $2 == r "^{}" { c = $1 } END { print c }' <<< "$remote_tags")"
+  commit="$(awk -v r="refs/tags/${tag}" '
+    $2 == r { plain = $1 }
+    $2 == r "^{}" { peeled = $1 }
+    END { print (peeled != "" ? peeled : plain) }' <<< "$remote_tags")"
   if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
     [[ "$(git rev-parse "refs/tags/${tag}^{commit}")" == "$commit" ]] \
       || die "your local tag ${tag} is not upstream's ${tag}. Delete it (git tag -d ${tag}) and run this again."
@@ -193,18 +228,17 @@ cu_update() {
 
   # Already merged but VERSION is older: the release was reverted. Merging
   # again would do nothing.
-  if git merge-base --is-ancestor "${tag}^{commit}" HEAD; then
+  if git merge-base --is-ancestor "refs/tags/${tag}^{commit}" HEAD; then
     die "${tag} is already in main's history, but VERSION says ${current}: it was reverted. To take it again, revert the revert (see 'Go back' in the upgrade guide)."
   fi
 
-  git checkout -q -b "$new"
   # Ctrl-C from here until the deploy workflow is committed: undo it all.
-  trap 'trap - INT TERM HUP; cu_undo "$new"; die "interrupted. Nothing was changed: you are back on main."' INT TERM HUP
+  trap 'cu_interrupted "$new"' INT TERM HUP
+  git checkout -q -b "$new" || cu_fail "$new" "could not make the branch ${new}."
   log "merging ${tag} into ${new}"
-  if ! git merge -q --no-ff --no-edit "$tag" >&2; then
+  if ! git merge -q --no-ff --no-edit -m "Merge tag '${tag}' into ${new}" "refs/tags/${tag}" >&2; then
     local files
     files="$(git diff --name-only --diff-filter=U)"
-    trap - INT TERM HUP
     cu_undo "$new"
     [[ -n "$files" ]] || die "the merge failed (see git's message above; a git hook can be the cause). Nothing was changed: you are back on main."
     die "${tag} changes the same lines as your repo in:
@@ -219,19 +253,18 @@ https://github.com/QuarantineAl/platform/blob/main/docs/site/guides/organization
   # the repo's checks fail when they differ.
   local example=.github/workflows/deploy.yml.example
   if [[ -f "$example" ]]; then
-    sed '1,/^$/d' "$example" > .github/workflows/deploy.yml
-    git add .github/workflows/deploy.yml
+    { sed '1,/^$/d' "$example" > .github/workflows/deploy.yml \
+        && git add .github/workflows/deploy.yml; } \
+      || cu_fail "$new" "copying the deploy workflow failed (see the message above). Nothing was changed: you are back on main."
     if ! git diff --cached --quiet && ! git commit -q -m "Copy the deploy workflow from ${tag}" >&2; then
-      trap - INT TERM HUP
-      cu_undo "$new"
-      die "committing the copied deploy workflow failed (see git's message above; a git hook can be the cause). Nothing was changed: you are back on main."
+      cu_fail "$new" "committing the copied deploy workflow failed (see git's message above; a git hook can be the cause). Nothing was changed: you are back on main."
     fi
   fi
   trap - INT TERM HUP
 
   local notes_file
   notes_file="$(mktemp)"
-  git show "${tag}:CHANGELOG.md" > "$notes_file" 2>/dev/null || true
+  git show "refs/tags/${tag}:CHANGELOG.md" > "$notes_file" 2>/dev/null || true
   printf '\nMerged %s into the new branch %s (you were on %s).\n\n' "$tag" "$new" "$current"
   printf 'Do this by hand, for every release from %s to %s, in order:\n\n' "$current" "$target"
   if [[ -s "$notes_file" ]]; then

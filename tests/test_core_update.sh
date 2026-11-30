@@ -242,7 +242,15 @@ o="$(org_clone "$own")"
 echo more > "$o/environments/dev/more.txt"
 git -C "$o" add -A && git -C "$o" commit -qm more && git -C "$o" push -q origin main
 cu "$d"; refused "main behind origin" "$d" "$h"
+assert_contains "$out" "is behind" "behind origin: says so"
 assert_contains "$out" "git pull --ff-only" "behind origin: says how to fix"
+
+# main and origin both moved on: a local commit, and another one on origin.
+echo mine > "$d/environments/dev/mine.txt"
+git -C "$d" add -A && git -C "$d" commit -qm mine
+h="$(git -C "$d" rev-parse HEAD)"
+cu "$d"; refused "main diverged from origin" "$d" "$h"
+assert_contains "$out" "both moved on" "diverged: says so"
 
 # A conflict is undone: back on main, nothing left over.
 d="$(org_clone "$(own_origin)")"
@@ -306,6 +314,7 @@ h="$(git -C "$d" rev-parse HEAD)"
 cu "$d"; refused "main ahead of origin" "$d" "$h"
 assert_contains "$out" "not on origin" "ahead of origin: says so"
 [[ "$out" != *"pull --ff-only"* ]] || fail "ahead of origin: must not suggest git pull ($out)"
+assert_contains "$out" "git log origin/main..main" "ahead of origin: says how to see the commits"
 
 # A plain (lightweight) local tag on upstream's commit is fine.
 d="$(org_clone)"
@@ -340,3 +349,38 @@ git -C "$d" commit -qam "Ahead of upstream" && git -C "$d" push -q origin main
 cu "$d"
 assert_eq "0" "$rc" "VERSION newer than upstream: succeeds ($out)"
 assert_contains "$out" "newest release on upstream is v1.2.0" "VERSION newer than upstream: names upstream's newest"
+
+# A real Ctrl-C reaches the command and git together, as one process
+# group. Here it comes once while git is merging, and again while the
+# command is undoing that: the undo must still finish.
+pg='kill -INT -- "-$(/bin/ps -o pgid= -p $$ | tr -d " ")"'
+d="$(org_clone)"; h="$(git -C "$d" rev-parse HEAD)"
+printf '#!/bin/sh\n: > .git/interrupted\n%s\n' "$pg" > "$d/.git/hooks/pre-merge-commit"
+printf '#!/bin/sh\n[ -f .git/interrupted ] || exit 0\n%s\n' "$pg" > "$d/.git/hooks/post-checkout"
+chmod +x "$d/.git/hooks/pre-merge-commit" "$d/.git/hooks/post-checkout"
+set -m   # the command gets its own process group
+( cd "$d" && exec env PATH="$minbin" "$root/bin/quarantine" core update ) > "$w/ctrl-c.out" 2>&1 &
+rc=0; wait $! || rc=$?
+set +m
+out="$(cat "$w/ctrl-c.out")"; rm -f "$d/.git/interrupted"
+assert_eq "130" "$rc" "Ctrl-C twice: exit 130 ($out)"
+refused "Ctrl-C twice" "$d" "$h"
+assert_eq "main" "$(git -C "$d" branch --show-current)" "Ctrl-C twice: back on main"
+assert_eq "" "$(git -C "$d" status --porcelain)" "Ctrl-C twice: nothing left over"
+assert_contains "$out" "nterrupted" "Ctrl-C twice: says so"
+
+# Copying the deploy workflow fails after the merge: everything is undone.
+d="$(org_clone)"; h="$(git -C "$d" rev-parse HEAD)"
+printf '#!/bin/sh\nrm .github/workflows/deploy.yml && /bin/mkdir .github/workflows/deploy.yml\n' > "$d/.git/hooks/post-merge"
+chmod +x "$d/.git/hooks/post-merge"
+cu "$d"; refused "deploy workflow copy fails" "$d" "$h"
+assert_eq "main" "$(git -C "$d" branch --show-current)" "copy fails: back on main"
+assert_eq "" "$(git -C "$d" status --porcelain)" "copy fails: nothing left over"
+assert_contains "$out" "deploy workflow" "copy fails: says what failed"
+
+# A branch named like the release does not get merged instead of the tag.
+d="$(org_clone)"
+git -C "$d" branch v1.2.0
+cu "$d"
+assert_eq "0" "$rc" "branch named like the tag: succeeds ($out)"
+assert_eq "$(git -C "$d" rev-parse 'v1.2.0^{tag}^{commit}' 2>/dev/null || git -C "$d" rev-parse 'refs/tags/v1.2.0^{commit}')" "$(git -C "$d" rev-parse HEAD~1^2)" "branch named like the tag: merged the tag"

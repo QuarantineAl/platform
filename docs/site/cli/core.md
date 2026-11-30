@@ -63,13 +63,15 @@ That deploys dev. Deploy prod by hand once dev looks right; see
 |---|---|
 | `you are on ...; run this on main` | `git checkout main` |
 | `main has changes that are not committed` | Commit or stash them (`git status`) |
+| `a merge is in progress` | Finish it, or `git merge --abort` |
 | `main is behind origin's main` | `git pull --ff-only` |
-| `main has commits that are not on origin` | Put them through a pull request first |
+| `main has commits that are not on origin` | Move them to a branch (`git branch my-changes && git reset --hard origin/main`) and put that through a pull request |
 | `main and origin's main have both moved on` | Put your commits through a pull request, then `git pull --ff-only` |
 | `no 'upstream' remote` | `git remote add upstream https://github.com/QuarantineAl/platform.git` |
 | `upstream has no release v...` | Check the version on the [releases page](https://github.com/QuarantineAl/platform/releases) |
 | `... is not newer` | You already have it |
 | `branch upgrade/core-v... already exists` | Switch to it, or delete it with `git branch -D` and run again |
+| `interrupted. Nothing was changed` | You pressed Ctrl-C; the merge was undone and you are back on `main`. Run again when ready |
 | `your local tag v... is not upstream's` | `git tag -d v...` and run again |
 | `... is already in main's history ... it was reverted` | Revert the revert instead; see [Go back](../guides/organizations/upgrade.md#go-back) |
 | `... changes the same lines as your repo in: ...` | The merge was undone. See [If git reports a conflict](../guides/organizations/upgrade.md#if-git-reports-a-conflict) |
