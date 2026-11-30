@@ -595,6 +595,8 @@ cmd_start() {
 
   reconcile_apps "$org_root" "$env" "$manifest" "$plaintext"
 
+  restart_stale_configs "$org_root" "$env"
+
   _start_hook post-start "$org_root" "$env" "$plaintext"
 
   log "quarantine start complete for environment '${env}'"
@@ -894,6 +896,55 @@ start_observability() {
   fi
   log "starting observability"
   qcompose "$env" --profile observability up -d "${services[@]}"
+}
+
+# restart_stale_configs <org_root> <env> — recreates every running
+# container that mounts a file from the repository which changed after the
+# container started.
+#
+# Why: Compose replaces a container when its compose settings change, not
+# when only a file it mounts changes. A deploy updates the checkout with
+# git, which writes a changed file as a new file, so a running container
+# even keeps reading the old copy. Seen on dev: core 1.6.1 changed only the
+# collector's ingester.yaml, and the collector kept the old config.
+#
+# Only regular files inside the repository count, because git puts them
+# there. Folders, sockets and files elsewhere (data) are left alone. The CI
+# runner is skipped under QUARANTINE_SKIP_RUNNER, as in cmd_start.
+restart_stale_configs() {
+  local org_root="$1" env="$2" id svc started src ref
+  local -a stale=()
+  ref="$(mktemp)"
+
+  while read -r id svc; do
+    [[ -z "$id" ]] && continue
+    if [[ "${QUARANTINE_SKIP_RUNNER:-false}" == "true" && "$svc" =~ ^runner(-.*)?$ ]]; then
+      continue
+    fi
+    # First line: when the container started. Then one line per bind mount.
+    {
+      read -r started || continue
+      touch -d "$started" "$ref" || continue
+      while read -r src; do
+        [[ "$src" == "$org_root"/* && -f "$src" ]] || continue
+        if [[ "$src" -nt "$ref" ]]; then
+          log "${svc}: ${src#"$org_root"/} changed after it started"
+          stale+=("$svc")
+          break
+        fi
+      done
+    } < <(docker inspect --format \
+      '{{.State.StartedAt}}{{println}}{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}{{println}}{{end}}{{end}}' \
+      "$id" 2>/dev/null)
+  done < <(docker ps --filter "label=com.docker.compose.project=quarantine-${env}" \
+    --format '{{.ID}} {{.Label "com.docker.compose.service"}}' 2>/dev/null)
+  rm -f "$ref"
+
+  (( ${#stale[@]} == 0 )) && return 0
+  log "recreating for their changed config: ${stale[*]}"
+  # '*' turns on every profile, so a profiled service (observability, an
+  # app) can be named too. --no-deps: only these containers.
+  qcompose "$env" --profile '*' up -d --no-deps --force-recreate "${stale[@]}"
 }
 
 # reconcile_apps <org_root> <env> <manifest> <plaintext_secrets_file>
