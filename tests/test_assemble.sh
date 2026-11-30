@@ -124,8 +124,9 @@ got="$(snap "$tpl/environments/all/compose.generated.yaml")"
 assert_eq "" "$(diff <(echo "$want") <(echo "$got"))" "assembled template equals the hand-written one"
 
 # --- apps_not_in_manifest_not_orphaned ------------------------------------
-# An app left out of the manifest is not in the generated file, so
-# --remove-orphans would delete its containers. The CLI must never pass it.
+# The CLI never passes --remove-orphans, which would act on anything compose
+# thinks is an orphan. An app removed from the manifest is stopped by
+# stop_removed_services instead, only within project quarantine-<env>.
 assert_eq "0" "$(grep -c -- '--remove-orphans' "$root/bin/quarantine")" "no --remove-orphans anywhere in the CLI"
 start_body="$(sed -n '/^cmd_start() {/,/^}/p' "$root/bin/quarantine")"
 assert_contains "$start_body" "ensure_env_compose" "start assembles the compose file when there is no compose.yaml"
