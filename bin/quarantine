@@ -647,6 +647,17 @@ req_secret() {
   printf '%s' "$val"
 }
 
+# traefik_tracing <manifest> — "true" when Traefik should trace requests,
+# else "false". Only where the manifest turns observability on: that is
+# where the collector runs (infra/edge/traefik/compose.yaml).
+traefik_tracing() {
+  if [[ "$(yq_get "$1" '.observability')" == "true" ]]; then
+    printf 'true'
+  else
+    printf 'false'
+  fi
+}
+
 # generate_env_file <org_root> <env> <plaintext_secrets_file> <manifest>
 # Writes environments/<env>/.env from decrypted secrets + manifest versions
 # + host config (DOMAIN/ACME_EMAIL). Regenerated on every `start`; must be
@@ -721,6 +732,7 @@ generate_env_file() {
     # simply never read. One runner pool per environment, distinguished by
     # this label (see docs/runners-and-sandboxing.md).
     printf 'RUNNER_LABELS=self-hosted,quarantine-%s\n' "$env"
+    printf 'TRAEFIK_TRACING=%s\n' "$(traefik_tracing "$manifest")"
   } > "$tmp"
 
   # OIDC_CLIENT_ID_<APP>/OIDC_CLIENT_SECRET_<APP> pairs are computed from

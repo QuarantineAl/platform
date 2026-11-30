@@ -5,7 +5,7 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
-## 1.5.0
+## 1.6.0
 
 ### Changed
 
@@ -24,6 +24,28 @@ Nothing.
 
 Nothing. Take this release the old way, with `git merge`, as in "Take a
 platform update"; use `bin/quarantine core update` for the next one.
+
+## 1.5.0
+
+### Changed
+
+- Traefik traces requests where `observability: true`. It starts a trace
+  for every HTTPS request, sends its span to the collector, and passes the
+  trace id to the app in the `traceparent` header, so an app with
+  OpenTelemetry joins the same trace. Elsewhere it traces nothing. See
+  "Traces" in [architecture.md](docs/site/architecture.md).
+- The generated `.env` has a new line, `TRAEFIK_TRACING`, written from the
+  manifest. Do not set it in `settings.env`: a key the platform writes
+  cannot be set there.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing. Traefik restarts once on the next deploy, which drops open
+connections for a moment.
 
 ## 1.4.0
 

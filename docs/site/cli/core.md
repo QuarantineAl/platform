@@ -20,7 +20,7 @@ The examples use the company QualiSoft and its repository
 
 ```bash title="Laptop, in qualisoft-platform"
 bin/quarantine core update            # the newest release
-bin/quarantine core update v1.6.0     # one release (1.6.0 works too)
+bin/quarantine core update v1.7.0     # one release (1.7.0 works too)
 ```
 
 ## What it does
@@ -32,7 +32,7 @@ bin/quarantine core update v1.6.0     # one release (1.6.0 works too)
    and pre-releases are never taken.
 3. Reads your current version from `VERSION` and refuses a release that is
    not newer.
-4. Makes the branch `upgrade/core-v1.6.0` and merges the release into it with
+4. Makes the branch `upgrade/core-v1.7.0` and merges the release into it with
    a merge commit.
 5. Copies `.github/workflows/deploy.yml.example` to `deploy.yml` again, in
    its own commit, if the release changed it.
@@ -75,6 +75,6 @@ That deploys dev. Deploy prod by hand once dev looks right; see
 ## Before your repository has it
 
 Your repository runs the CLI from its own copy of the platform, so this
-command arrives with release 1.5.0. Take 1.5.0 itself with the steps in
+command arrives with release 1.6.0. Take 1.6.0 itself with the steps in
 [Take a platform update](../guides/organizations/upgrade.md#take-a-release);
 use the command from then on.

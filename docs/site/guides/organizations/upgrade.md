@@ -8,13 +8,13 @@ sidebar:
 This page assumes your repository was set up as in
 [Use the platform for your organization](start.md). The examples use the
 company QualiSoft and its repository `QualiSoft/platform`, moving from
-platform `v1.5.0` to `v1.6.0`.
+platform `v1.6.0` to `v1.7.0`.
 
 ## How updates reach you
 
 The platform is released as git tags on
 [QuarantineAl/platform](https://github.com/QuarantineAl/platform), such as
-`v1.6.0`. Each release has a note on the
+`v1.7.0`. Each release has a note on the
 [releases page](https://github.com/QuarantineAl/platform/releases) that says
 what changed and what, if anything, you must do by hand.
 
@@ -58,10 +58,10 @@ Then, on your laptop:
 
 ```bash title="Laptop, in qualisoft-platform"
 git switch main && git pull
-bin/quarantine core update v1.6.0
+bin/quarantine core update v1.7.0
 ```
 
-[`core update`](../../cli/core.md) makes the branch `upgrade/core-v1.6.0`,
+[`core update`](../../cli/core.md) makes the branch `upgrade/core-v1.7.0`,
 merges the release into it, copies the example deploy workflow again in case
 the release changed it, and prints the "Do this by hand" part of every
 release it brings in. Leave out the version to take the newest release. If
@@ -77,14 +77,14 @@ gh pr create --fill
 
 ### Without the command
 
-`core update` arrives with release 1.5.0, so take 1.5.0 itself, or any
+`core update` arrives with release 1.6.0, so take 1.6.0 itself, or any
 release before it, by hand:
 
 ```bash title="Laptop, in qualisoft-platform"
 git switch main && git pull
 git fetch upstream --tags
-git switch -c upgrade/core-v1.5.0
-git merge --no-edit v1.5.0
+git switch -c upgrade/core-v1.6.0
+git merge --no-edit v1.6.0
 ```
 
 The merge should finish without questions. If git reports a conflict, see
@@ -97,7 +97,7 @@ copy changed something. Then push and open the pull request:
 ```bash title="Laptop, in qualisoft-platform"
 sed '1,/^$/d' .github/workflows/deploy.yml.example > .github/workflows/deploy.yml
 git add .github/workflows/deploy.yml
-git diff --cached --quiet || git commit -m "Copy the deploy workflow from v1.5.0"
+git diff --cached --quiet || git commit -m "Copy the deploy workflow from v1.6.0"
 git push -u origin HEAD
 gh pr create --fill
 ```
@@ -129,7 +129,7 @@ quarantine version
 ```
 
 ```text
-platform 1.6.0
+platform 1.7.0
 a1b2c3d
 ```
 
@@ -147,11 +147,11 @@ git switch main && git pull
 git log --first-parent --merges --oneline -5
 ```
 
-Take the hash of the line `Merge pull request #… from QualiSoft/upgrade/core-v1.6.0`,
+Take the hash of the line `Merge pull request #… from QualiSoft/upgrade/core-v1.7.0`,
 then:
 
 ```bash title="Laptop, in qualisoft-platform"
-git switch -c revert-core-v1.6.0
+git switch -c revert-core-v1.7.0
 git revert -m 1 --no-edit <merge-commit>
 git push -u origin HEAD
 gh pr create --fill
@@ -181,7 +181,7 @@ git merge --abort
 
 Then list the platform files you changed since the release you are on. The
 first line finds that release, the newest tag in your history, and the
-second line prints it (`v1.5.0` here). The diff leaves out the paths that
+second line prints it (`v1.6.0` here). The diff leaves out the paths that
 are yours:
 
 ```bash title="Laptop, in qualisoft-platform"
@@ -209,7 +209,7 @@ change cannot live in a file of yours, propose it to the platform instead
 
 ## Skipping versions
 
-You can go straight from `v1.5.0` to `v1.8.0`: merge `v1.8.0` and nothing in
+You can go straight from `v1.6.0` to `v1.9.0`: merge `v1.9.0` and nothing in
 between. Read every release note in between first, and do every "Do this by
 hand" step they list, in order. `core update` prints all of those steps,
 oldest first.
