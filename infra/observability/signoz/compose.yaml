@@ -38,9 +38,12 @@
 # hardcode those hostnames in several DSNs — renaming them means keeping
 # five files in sync instead of one.
 #
-# PIN CHECKPOINT: signoz/signoz:v0.134.0, clickhouse/clickhouse-server:25.12.5,
-# clickhouse/clickhouse-keeper:25.12.5 (verified 2026-07-26, matching
-# Foundry's example pairing for this SigNoz release).
+# PIN CHECKPOINT: signoz/signoz:v0.143.0, signoz/signoz-otel-collector:v0.144.11
+# (the migrator below; keep it equal to ../otel-collector/'s ingester),
+# clickhouse/clickhouse-server:25.12.5, clickhouse/clickhouse-keeper:25.12.5
+# (verified 2026-11-30). v0.143.0 is a required stop: SigNoz must run it
+# before any v0.150.0 or later (signoz.io/docs/operate/migration/
+# upgrade-0-150/), and it needs collector v0.144.11 or later.
 #
 # OIDC note: SigNoz Community Edition's only SSO option is Google Workspace
 # OAuth — generic OIDC/SAML is enterprise-only. This stack uses SigNoz's
@@ -53,7 +56,7 @@
 
 services:
   signoz-telemetrystore-migrator:
-    image: signoz/signoz-otel-collector:v0.144.6
+    image: signoz/signoz-otel-collector:v0.144.11
     container_name: quarantine-signoz-migrator
     restart: on-failure
     profiles: [observability]
@@ -194,7 +197,7 @@ services:
         done
 
   signoz-signoz-0:
-    image: signoz/signoz:v0.134.0
+    image: signoz/signoz:v0.143.0
     container_name: quarantine-signoz
     restart: unless-stopped
     profiles: [observability]

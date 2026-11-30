@@ -79,7 +79,7 @@ On your laptop:
 
 ```bash title="Laptop"
 gh repo create QualiSoft/platform --private
-git clone --branch v1.2.0 https://github.com/QuarantineAl/platform.git qualisoft-platform
+git clone --branch v1.3.0 https://github.com/QuarantineAl/platform.git qualisoft-platform
 cd qualisoft-platform
 git switch -c main
 git remote rename origin upstream
@@ -129,7 +129,7 @@ line, and leave **Allow write access** off.
 Then install, still as root on the dev server:
 
 ```bash title="Dev server, as root"
-curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/v1.2.0/install.sh \
+curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/v1.3.0/install.sh \
   | QUARANTINE_DEPLOY_KEY=/opt/quarantine/keys/repo_deploy_key \
     QUARANTINE_REPO_URL=git@github.com:QualiSoft/platform.git bash
 ```
