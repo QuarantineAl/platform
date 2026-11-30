@@ -5,6 +5,23 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.6.1
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+- With Traefik tracing on (1.5.0), Traefik's Docker client also traced
+  every call it made to the Docker socket: thousands of `GET /v1.54/...`
+  spans after each Traefik restart. The collector now drops spans sent to
+  the Docker socket, so SigNoz shows only real requests.
+
+### Do this by hand
+
+Nothing. Spans already stored stay until they expire.
+
 ## 1.6.0
 
 ### Changed
