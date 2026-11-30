@@ -1723,11 +1723,13 @@ cmd_deploy() {
   #    old_head (_deploy_fail).
   local old_head head
   old_head="$(git -C "$org" rev-parse HEAD)"
-  # Ctrl-C or SIGTERM from here until the switch also puts the org back
-  # (the EXIT hooks, like the lock's, still run after these exits).
+  # Ctrl-C, SIGTERM or a dropped SSH session (HUP) from here until the
+  # switch also puts the org back (the EXIT hooks, like the lock's, still
+  # run after these exits).
   _DEPLOY_ORG="$org" _DEPLOY_OLD_HEAD="$old_head"
-  trap '_deploy_restore_org; exit 130' INT
-  trap '_deploy_restore_org; exit 143' TERM
+  trap '_deploy_interrupted 130' INT
+  trap '_deploy_interrupted 143' TERM
+  trap '_deploy_interrupted 129' HUP
   log "updating ${org} to ${ref}"
   git -C "$org" fetch --quiet origin || die "git fetch failed in ${org}"
   git -C "$org" merge --quiet --ff-only "$ref" \
@@ -1776,7 +1778,7 @@ cmd_deploy() {
   # 6. Success: switch current and drop old releases (keeping the previous
   #    one for a rollback). A failed cleanup does not fail the deploy.
   core_switch "$version" || die "could not point core/current at ${version}"
-  trap - INT TERM
+  trap - INT TERM HUP
   log "core/current -> ${version}"
   core_prune 2 ${prev:+"$prev"} || warn "could not remove every old core release; the deploy itself worked"
 }
@@ -1792,6 +1794,17 @@ _deploy_restore_org() {
   log "putting ${_DEPLOY_ORG} back at ${_DEPLOY_OLD_HEAD}"
   git -C "$_DEPLOY_ORG" reset --quiet --keep "$_DEPLOY_OLD_HEAD" \
     || warn "could not put ${_DEPLOY_ORG} back at ${_DEPLOY_OLD_HEAD}; check it by hand"
+}
+
+# _deploy_interrupted <exit code> — the INT/TERM/HUP trap. A cancel means
+# stop: put the org back, say what state is left, and exit. It does not
+# start the previous core again.
+_deploy_interrupted() {
+  local cur
+  cur="$(core_current || true)"
+  _deploy_restore_org
+  warn "deploy interrupted: org put back at ${_DEPLOY_OLD_HEAD}; services may be half-started; core/current still points at ${cur:-nothing (first deploy)} — run 'quarantine deploy' again or 'quarantine start'"
+  exit "$1"
 }
 
 _deploy_fail() {

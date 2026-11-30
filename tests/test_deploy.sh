@@ -31,8 +31,9 @@ echo "$v \$1" >> "\$STUB_LOG"
 # The org commit this command saw (for checking the rollback order).
 echo "$v \$1 \$(git -C "\$QUARANTINE_ROOT/org" rev-parse HEAD)" >> "\$STUB_LOG.heads"
 [[ -e "\$STUB_FAIL_DIR/$v-\$1" ]] && exit 1
-# Stands in for Ctrl-C / a stopped service: signal the deploy that ran us.
-[[ -e "\$STUB_FAIL_DIR/$v-\$1-term" ]] && kill -TERM "\$PPID"
+# Stands in for Ctrl-C, a stopped job or a dropped SSH session: send the
+# signal named in this file to the deploy that ran us.
+[[ -e "\$STUB_FAIL_DIR/$v-\$1-sig" ]] && kill -"\$(cat "\$STUB_FAIL_DIR/$v-\$1-sig")" "\$PPID"
 exit 0
 EOF
   chmod +x "$src_work/bin/quarantine"
@@ -272,19 +273,26 @@ assert_contains "$out" "could not remove" "a prune failure warns"
 assert_eq 1.0.0 "$(current)" "a prune failure still switches"
 chmod 755 "$QUARANTINE_ROOT/core/0.8.0/locked"
 
-# term_during_start_restores_org: SIGTERM after the merge puts the org back.
-new_server
-deploy >/dev/null || fail "first deploy fails"
-old="$(org_head)"
-pin 1.1.0 "$c110"
-touch "$STUB_FAIL_DIR/1.1.0-start-term"
-"$cli" deploy >/dev/null 2>&1
-assert_eq 143 "$?" "deploy stopped by SIGTERM exits 143"
-assert_eq "$old" "$(org_head)" "SIGTERM puts the org back"
-assert_eq 1.0.0 "$(current)" "SIGTERM leaves current alone"
-rm -f "$STUB_FAIL_DIR/1.1.0-start-term"
-deploy >/dev/null || fail "deploy works again after SIGTERM (lock released)"
-assert_eq 1.1.0 "$(current)" "the next deploy switches"
+# signal_during_start_restores_org: TERM or HUP (an SSH drop) after the
+# merge puts the org back, says so, and starts nothing else.
+for sig in TERM:143 HUP:129; do
+  name="${sig%%:*}" code="${sig##*:}"
+  new_server
+  deploy >/dev/null || fail "first deploy fails"
+  old="$(org_head)"
+  pin 1.1.0 "$c110"
+  : > "$STUB_LOG"
+  echo "$name" > "$STUB_FAIL_DIR/1.1.0-start-sig"
+  out="$("$cli" deploy 2>&1)"
+  assert_eq "$code" "$?" "deploy stopped by SIG$name exits $code"
+  assert_eq "$old" "$(org_head)" "SIG$name puts the org back"
+  assert_eq 1.0.0 "$(current)" "SIG$name leaves current alone"
+  assert_contains "$out" "deploy interrupted: org put back at $old; services may be half-started; core/current still points at 1.0.0 — run 'quarantine deploy' again or 'quarantine start'" "SIG$name says what state it left"
+  assert_eq $'1.1.0 check\n1.1.0 start' "$(cat "$STUB_LOG")" "SIG$name starts no other core"
+  rm -f "$STUB_FAIL_DIR/1.1.0-start-sig"
+  deploy >/dev/null || fail "deploy works again after SIG$name (lock released)"
+  assert_eq 1.1.0 "$(current)" "the next deploy after SIG$name switches"
+done
 
 # refuses_core_folder_with_unreadable_status: a git status that fails is
 # not "clean".
