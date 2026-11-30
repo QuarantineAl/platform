@@ -1243,7 +1243,14 @@ cmd_app_add() {
   # or SQL context.
   [[ "$app_name" =~ ^[a-z][a-z0-9-]*$ ]] || die "invalid app name '${app_name}': lowercase letters, digits, hyphens only, must start with a letter"
   [[ -z "$version" || "$version" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid --version '${version}': only letters, digits, dots, underscores, hyphens allowed"
+  _app_add_to_manifest "$app_name" "$version"
+}
 
+# _app_add_to_manifest <app> [version] — what `app add` does once its
+# arguments are checked and the lock is held: add the app to this
+# environment's manifest, or set its version when it is already there.
+_app_add_to_manifest() {
+  local app_name="$1" version="${2:-}"
   local manifest="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml"
   local exists
   exists="$(yq eval "[.apps[] | select(.name == \"${app_name}\")] | length" "$(catalog_file "$QUARANTINE_CORE" "$QUARANTINE_REPO")")"
@@ -1303,6 +1310,207 @@ cmd_app_remove() {
   log "remember to git add/commit/push environments/${QUARANTINE_ENV}/manifest.yaml"
 }
 
+# ---------------------------------------------------------------------------
+# app deploy / sandbox — what the reusable workflows run on a server
+# ---------------------------------------------------------------------------
+# The image is built and pushed by the workflow (.github/workflows/
+# deploy-app.yml, pr-sandbox-up.yml). These commands do the server side.
+# They never pull, merge, commit or reset the org repo: only
+# `quarantine deploy` moves it.
+
+# _require_catalog_app <name> — dies unless <name> is a valid app name
+# listed in catalog.yaml or catalog.org.yaml.
+_require_catalog_app() {
+  local app_name="$1" n
+  [[ "$app_name" =~ ^[a-z][a-z0-9-]*$ ]] || die "invalid app name '${app_name}': lowercase letters, digits, hyphens only, must start with a letter"
+  n="$(yq eval "[.apps[] | select(.name == \"${app_name}\")] | length" "$(catalog_file "$QUARANTINE_CORE" "$QUARANTINE_REPO")")"
+  [[ "$n" != "0" ]] || die "'${app_name}' is not in catalog.yaml or catalog.org.yaml — see docs/adding-an-app.md"
+}
+
+# _app_compose_file <name> — the app's own compose file (core or org).
+_app_compose_file() {
+  local f
+  f="$(_assemble_app_file "$QUARANTINE_CORE" "$QUARANTINE_REPO" "$(catalog_file "$QUARANTINE_CORE" "$QUARANTINE_REPO")" "$1")" \
+    || die "'${1}' has no compose_path in the catalog"
+  [[ -f "$f" ]] || die "compose file for '${1}' not found: ${f}"
+  printf '%s\n' "$f"
+}
+
+# _app_version_var <name> — the variable its compose file reads the image
+# tag from: shop-api -> SHOP_API_VERSION.
+_app_version_var() {
+  printf '%s_VERSION\n' "$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"
+}
+
+# _wait_for_url <url> — wait until <url> answers 2xx, or die. 30 tries,
+# 4 seconds apart (QUARANTINE_HEALTH_TRIES / _INTERVAL change that).
+_wait_for_url() {
+  local url="$1" tries="${QUARANTINE_HEALTH_TRIES:-30}" interval="${QUARANTINE_HEALTH_INTERVAL:-4}" i
+  for (( i = 0; i < tries; i++ )); do
+    if curl -fsS -o /dev/null "$url" 2>/dev/null; then
+      log "${url} is up"
+      return 0
+    fi
+    sleep "$interval"
+  done
+  die "${url} did not answer in time"
+}
+
+app_deploy_usage() {
+  cat <<'EOF'
+Usage: quarantine app deploy <app> --ref <sha> [--wait] [--health-url URL] [--tenants]
+
+Start a new build of one app on this server, without touching anything else.
+The image must already be pushed with the tag <sha> (the deploy-app
+workflow does that).
+
+  1. Sets the app's version in environments/<env>/manifest.yaml to the
+     environment's name (the tag every build for it also gets), so the file
+     stays the same from one deploy to the next. Nothing is committed.
+  2. Starts only this app's containers, from the image tagged <sha>.
+  --wait        wait for the containers to be healthy (up to 180 s)
+  --health-url  then wait for this URL to answer
+  --tenants     then run the org's 'tenant upgrade-all <sha>'
+                (extensions/commands/tenant.sh), when it has one
+EOF
+}
+
+cmd_app_deploy() {
+  local a
+  for a in "$@"; do
+    [[ "$a" == -h || "$a" == --help ]] && { app_deploy_usage; return 0; }
+  done
+  load_config
+  [[ $# -ge 1 && "$1" != -* ]] || { app_deploy_usage >&2; die "app deploy needs an app name"; }
+  local app_name="$1"; shift
+  local ref="" tenants=false wait=false health_url=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --ref) [[ $# -ge 2 ]] || die "--ref needs a commit"; ref="$2"; shift 2 ;;
+      --health-url) [[ -n "${2:-}" ]] || die "--health-url needs a URL"; health_url="$2"; shift 2 ;;
+      --wait) wait=true; shift ;;
+      --tenants) tenants=true; shift ;;
+      *) app_deploy_usage >&2; die "unknown option for app deploy: $1" ;;
+    esac
+  done
+  _require_catalog_app "$app_name"
+  [[ "$ref" =~ ^[0-9a-f]{40}$ ]] \
+    || die "--ref must be a full commit (40 hex characters), got '${ref}'"
+
+  local env="$QUARANTINE_ENV" org="$QUARANTINE_REPO"
+  local -a files=(-f "$(_app_compose_file "$app_name")")
+  # Same override `start` layers on top (only with a generated compose file).
+  local override="${org}/environments/${env}/overrides/${app_name}.yaml"
+  if [[ ! -f "${org}/environments/${env}/compose.yaml" && -f "$override" ]]; then
+    files+=(-f "$override")
+  fi
+  local -a up=(up -d)
+  [[ "$wait" == true ]] && up+=(--wait --wait-timeout 180)
+
+  # In a subshell so the lock is let go before the tenant extension runs:
+  # it may run commands that take the same lock.
+  (
+    acquire_lock "$org" "$env"
+    _app_add_to_manifest "$app_name" "$env"
+    # Only reads git. The server never commits; say when the file differs.
+    if git -C "$org" rev-parse --git-dir >/dev/null 2>&1 \
+      && ! git -C "$org" diff --quiet -- "environments/${env}/manifest.yaml"; then
+      warn "environments/${env}/manifest.yaml changed on this server and differs from git. Commit that change to the org repo through a pull request."
+      git -C "$org" diff -- "environments/${env}/manifest.yaml" >&2 || true
+    fi
+    # The exact build, not the moving <env> tag: that one may already
+    # point at a newer build by now.
+    export "$(_app_version_var "$app_name")=${ref}"
+    log "starting ${app_name} at ${ref}"
+    # Only this app's file, in the environment's own project: nothing else
+    # (Traefik, Postgres, the runner running this job) is recreated.
+    qcompose_scoped "quarantine-${env}" "$env" "${files[@]}" --profile "$app_name" "${up[@]}"
+  )
+
+  [[ -z "$health_url" ]] || _wait_for_url "$health_url"
+
+  if [[ "$tenants" == true ]]; then
+    local ext
+    if ext="$(ext_command_path "$org" tenant)"; then
+      log "upgrading tenants to ${ref}"
+      QUARANTINE_APP="$app_name" "$BASH" "$ext" upgrade-all "$ref"
+    else
+      warn "--tenants: this org has no extensions/commands/tenant.sh, so there are no tenants to upgrade"
+    fi
+  fi
+}
+
+sandbox_usage() {
+  cat <<'EOF'
+Usage: quarantine sandbox up <app> <pr> --ref <sha>
+       quarantine sandbox down <app> <pr>
+
+A preview of one pull request, at https://pr-<pr>-<app>.<domain>. It is
+its own compose project (pr-<pr>-<app>) and is not in the manifest.
+  up    start it from the image tagged <sha>; for an app with
+        needs_oidc: true, also add its login redirect URI. Prints the URL.
+  down  remove its containers and volumes, then the redirect URI.
+EOF
+}
+
+cmd_sandbox() {
+  local action="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  case "$action" in
+    up|down) ;;
+    -h|--help|help) sandbox_usage; return 0 ;;
+    *) sandbox_usage >&2; die "unknown 'sandbox' subcommand: ${action}" ;;
+  esac
+  load_config
+  [[ $# -ge 2 ]] || { sandbox_usage >&2; die "sandbox ${action} needs an app and a pull request number"; }
+  local app_name="$1" pr="$2"; shift 2
+  local ref=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --ref)
+        [[ "$action" == up ]] || die "sandbox down takes no --ref"
+        [[ $# -ge 2 ]] || die "--ref needs a commit"; ref="$2"; shift 2 ;;
+      *) sandbox_usage >&2; die "unknown option for sandbox ${action}: $1" ;;
+    esac
+  done
+  _require_catalog_app "$app_name"
+  [[ "$pr" =~ ^[1-9][0-9]*$ ]] || die "pull request number must be a number, got '${pr}'"
+  if [[ "$action" == up ]]; then
+    [[ "$ref" =~ ^[0-9a-f]{40}$ ]] \
+      || die "--ref must be a full commit (40 hex characters), got '${ref}'"
+  fi
+
+  local project="pr-${pr}-${app_name}" needs_oidc url
+  url="https://${project}.${DOMAIN}"
+  needs_oidc="$(catalog_field "$app_name" needs_oidc)"
+  local -a files=(-f "$(_app_compose_file "$app_name")")
+  # Older apps get the shared `edge` network from this file.
+  local edge="${QUARANTINE_CORE}/infra/edge/oauth2-proxy/compose.yaml"
+  if [[ "$needs_oidc" == true && -f "$edge" ]]; then
+    files+=(-f "$edge")
+  fi
+  # The app's compose file builds its hostnames from SUBDOMAIN.
+  export SUBDOMAIN="$project"
+
+  if [[ "$action" == up ]]; then
+    export "$(_app_version_var "$app_name")=${ref}"
+    log "starting sandbox ${project} at ${ref}"
+    qcompose_scoped "$project" "$QUARANTINE_ENV" "${files[@]}" --profile "$app_name" up -d
+    if [[ "$needs_oidc" == true ]]; then
+      _oidc_redirect add-redirect "$app_name" "${url}/oauth2/callback"
+    fi
+    printf '%s\n' "$url"
+  else
+    log "removing sandbox ${project}"
+    qcompose_scoped "$project" "$QUARANTINE_ENV" "${files[@]}" --profile "$app_name" down -v
+    # After the containers are gone. A failure here still fails the command:
+    # a stale redirect URI should be noticed.
+    if [[ "$needs_oidc" == true ]]; then
+      _oidc_redirect remove-redirect "$app_name" "${url}/oauth2/callback"
+    fi
+  fi
+}
+
 # _require_oidc_app <name> — dies unless <name> is a catalog app with
 # needs_oidc: true. Shared gate for add-redirect/remove-redirect: both only
 # ever make sense against an app whose Zitadel Application already exists
@@ -1347,12 +1555,16 @@ cmd_app_add_redirect() {
   [[ $# -eq 2 ]] || die "usage: quarantine app add-redirect <name> <redirect_uri>"
   local app_name="$1" redirect_uri="$2"
   _require_oidc_app "$app_name"
+  _oidc_redirect add-redirect "$app_name" "$redirect_uri"
+}
 
-  local plaintext
+# _oidc_redirect add-redirect|remove-redirect <app> <uri> — decrypt the
+# secrets and ask provisioners/zitadel.sh to add or remove one redirect URI.
+_oidc_redirect() {
+  local mode="$1" app_name="$2" redirect_uri="$3" plaintext
   plaintext="$(secrets_decrypt_to_tmpfs "$QUARANTINE_REPO" "$QUARANTINE_ENV")"
   trap_add "shred_file '${plaintext}'"
-
-  "${QUARANTINE_CORE}/provisioners/zitadel.sh" add-redirect \
+  "${QUARANTINE_CORE}/provisioners/zitadel.sh" "$mode" \
     "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$plaintext" "$app_name" "$redirect_uri"
 }
 
@@ -1361,13 +1573,7 @@ cmd_app_remove_redirect() {
   [[ $# -eq 2 ]] || die "usage: quarantine app remove-redirect <name> <redirect_uri>"
   local app_name="$1" redirect_uri="$2"
   _require_oidc_app "$app_name"
-
-  local plaintext
-  plaintext="$(secrets_decrypt_to_tmpfs "$QUARANTINE_REPO" "$QUARANTINE_ENV")"
-  trap_add "shred_file '${plaintext}'"
-
-  "${QUARANTINE_CORE}/provisioners/zitadel.sh" remove-redirect \
-    "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$plaintext" "$app_name" "$redirect_uri"
+  _oidc_redirect remove-redirect "$app_name" "$redirect_uri"
 }
 
 # ---------------------------------------------------------------------------
@@ -2058,6 +2264,15 @@ Commands:
   app add <name> [--version V]
                           Add an app from the catalog to this environment.
   app remove <name>       Remove an app from this environment's manifest.
+  app deploy <name> --ref <sha> [--wait] [--health-url URL] [--tenants]
+                          Start a new build of one app (image tag <sha>)
+                          and nothing else. Used by the deploy-app
+                          workflow. Never commits or pulls the org repo.
+  sandbox up <app> <pr> --ref <sha>
+                          Start a pull request preview at
+                          https://pr-<pr>-<app>.<domain> (compose project
+                          pr-<pr>-<app>). Prints the URL.
+  sandbox down <app> <pr> Remove that preview, with its volumes.
   app add-redirect <name> <redirect_uri>
                           Add one redirect URI to a needs_oidc app's shared
                           Zitadel Application (e.g. a PR sandbox's own
@@ -2188,7 +2403,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(init start app user machine signup backup status version upgrade deploy destroy runner repo core check help)
+_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup status version upgrade deploy destroy runner repo core check help)
 
 _is_core_command() {
   local c
@@ -2214,6 +2429,7 @@ main() {
       [[ $# -gt 0 ]] && shift
       case "$subcmd" in
         add) cmd_app_add "$@" ;;
+        deploy) cmd_app_deploy "$@" ;;
         remove) cmd_app_remove "$@" ;;
         add-redirect) cmd_app_add_redirect "$@" ;;
         remove-redirect) cmd_app_remove_redirect "$@" ;;
@@ -2224,6 +2440,7 @@ main() {
       esac
       ;;
     user) cmd_user "$@" ;;
+    sandbox) cmd_sandbox "$@" ;;
     machine) cmd_machine "$@" ;;
     signup) cmd_signup "$@" ;;
     backup) cmd_backup "$@" ;;
