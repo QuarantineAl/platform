@@ -56,7 +56,7 @@ the running Zitadel container and the local Docker daemon. None of these exist
 on a laptop, and the age key must not be copied off the VM. To use the CLI,
 SSH to the VM. The exceptions are [`core update`](core.md), which takes a
 platform release into your repository on your laptop, and
-[`check`](#check), which checks your repository before a deploy.
+[`check`](check.md), which checks your repository before a deploy.
 
 `install.sh` is for provisioning a new Debian/Ubuntu **host**; see [Stand up a new environment](../guides/environments/new-environment.md).
 :::
@@ -126,7 +126,7 @@ commit it. See [Secrets](../guides/secrets.md).
 | Backups | `backup init`, `backup run`, `backup list`, `backup status`, `backup restore`, `backup restore-volume` | [backup](backup.md) |
 | GitHub runners | `runner configure` | below |
 | Platform releases (on a laptop) | `core update` | [core update](core.md) |
-| Checks (CI or a laptop) | `check` | below |
+| Checks (CI or a laptop) | `check` | [check](check.md) |
 
 An organization can add its own commands next to these; see
 [What is yours and what is the platform's](../guides/organizations/what-goes-where.md#your-own-commands-and-hooks).
@@ -147,7 +147,9 @@ Sets up the GitHub Actions runners of this environment, which are off in a
 new one. It writes `ORG_NAME`, `RUNNER_GROUP` and `RUNNER_GROUP_DEPLOY` to
 `environments/<env>/settings.env` (both groups default to GitHub's
 `Default`), stores the GitHub token at `core.github_runner.pat` in the
-secrets, and uncomments the runner line in `environments/<env>/compose.yaml`.
+secrets, and turns the runners on: `runner: true` in
+`environments/<env>/manifest.yaml`, and the runner line in
+`environments/<env>/compose.yaml` when the environment has that file.
 It asks for anything missing when run in a terminal; `--pat-stdin` reads the
 token from stdin instead.
 
@@ -156,39 +158,10 @@ quarantine runner configure --org QualiSoft
 quarantine start
 ```
 
-Then commit `settings.env`, `compose.yaml` and `secrets.sops.yaml` from
+Then commit `settings.env`, `manifest.yaml`, `compose.yaml` (if any) and `secrets.sops.yaml` from
 `environments/dev/` through a pull request. The other settings
 `settings.env` can hold are listed in
 [What is yours and what is the platform's](../guides/organizations/what-goes-where.md#settings).
-
-## check
-
-```text
-quarantine check [--org <path>] [--env <env>]...
-```
-
-Checks your organization's files against this platform version before a
-deploy, for example in a pull request. It runs anywhere with Docker: no
-server, no config file and no secrets. For each environment (all of them
-except `_template`, or the ones you name with `--env`) it checks:
-
-- `quarantine.yaml` has a `schema:` this version reads (no file is fine);
-- `settings.env` changes only keys from `defaults.env`, not a value the
-  platform sets, such as a secret;
-- every service an `overrides/<name>.yaml` sets exists in `<name>`'s own
-  compose file. One that does not is a `warn:` line, usually a typo;
-- the compose file renders with `docker compose config`, using dummy
-  values (`tests/fixtures/ci.env`, plus `extensions/tests/ci.env` when you
-  have one). An environment with no `compose.yaml` is assembled into a
-  temporary file; your repository is not changed.
-
-`--org` defaults to `$QUARANTINE_REPO`, else the folder the CLI is in. It
-exits 1 on an error and 0 otherwise, also when it printed warnings.
-
-```bash title="Laptop, in qualisoft-platform"
-bin/quarantine check
-bin/quarantine check --env dev
-```
 
 ## Common errors
 

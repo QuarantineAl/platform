@@ -159,7 +159,7 @@ bash_command_lines() {
   ' "$1"
 }
 
-for g in start upgrade what-goes-where; do
+for g in start upgrade what-goes-where overrides; do
   f="docs/site/guides/organizations/${g}.md"
   if [[ ! -f "$f" ]]; then
     fail "$f: missing"
