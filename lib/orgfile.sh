@@ -15,8 +15,16 @@
 
 ORG_CORE_DEFAULT_SOURCE="https://github.com/QuarantineAl/platform.git"
 
+# _org_need_file <org_root> — dies when <org_root>/quarantine.yaml is
+# missing (a clear message instead of a raw yq error).
+_org_need_file() {
+  [[ -f "$1/quarantine.yaml" ]] \
+    || die "no $1/quarantine.yaml (the org file that pins the core release)"
+}
+
 org_core_version() {
   local v
+  _org_need_file "$1"
   v="$(yq_get "$1/quarantine.yaml" '.core.version')"
   [[ -n "$v" ]] || die "$1/quarantine.yaml has no core.version"
   [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
@@ -26,6 +34,7 @@ org_core_version() {
 
 org_core_commit() {
   local c
+  _org_need_file "$1"
   c="$(yq_get "$1/quarantine.yaml" '.core.commit')"
   [[ -n "$c" ]] || die "$1/quarantine.yaml has no core.commit"
   [[ "$c" =~ ^[0-9a-f]{40}$ ]] \
@@ -35,6 +44,7 @@ org_core_commit() {
 
 org_core_source() {
   local s
+  _org_need_file "$1"
   s="$(yq_get "$1/quarantine.yaml" '.core.source')"
   printf '%s\n' "${s:-$ORG_CORE_DEFAULT_SOURCE}"
 }
