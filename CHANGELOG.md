@@ -5,6 +5,26 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.6.0
+
+### Changed
+
+- New: `quarantine core update [vX.Y.Z]`, run on your laptop in your
+  organization's repository. It makes the branch `upgrade/core-vX.Y.Z`,
+  merges the release into it, copies the deploy workflow, and prints the
+  "Do this by hand" part of every release it brings in. It pushes nothing.
+  Without a version it takes the newest release. It needs only `git` and
+  Bash 4.4.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing. Take this release the old way, with `git merge`, as in "Take a
+platform update"; use `bin/quarantine core update` for the next one.
+
 ## 1.5.0
 
 ### Changed

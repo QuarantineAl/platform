@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+# `quarantine core update`: the helpers on their own, then the whole
+# command against local repos standing in for GitHub.
+source "$(dirname "$0")/helpers.sh"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+(
+  set -euo pipefail
+  source "$root/lib/common.sh"
+  source "$root/lib/coreupdate.sh"
+
+  cu_version_gt 1.10.0 1.9.0 || fail "1.10.0 > 1.9.0 (numbers, not text)"
+  cu_version_gt 2.0.0 1.99.99 || fail "2.0.0 > 1.99.99"
+  ! cu_version_gt 1.2.0 1.2.0 || fail "1.2.0 is not > 1.2.0"
+  ! cu_version_gt 1.2.0 1.3.0 || fail "1.2.0 is not > 1.3.0"
+
+  newest="$(printf '%s\n' v1.2.0 v1.10.0 v1.3.0-rc1 org-1 v1.9.9 v20 | cu_newest_tag)"
+  assert_eq "v1.10.0" "$newest" "newest release tag, others ignored"
+  assert_eq "" "$(printf 'x\n' | cu_newest_tag)" "no release tags: nothing"
+
+  cl="$HARNESS_TMP/CHANGELOG.md"
+  cat > "$cl" <<'EOF'
+# Changelog
+
+## 1.3.0
+
+### Changed
+
+- Three.
+
+### Do this by hand
+
+Run three.
+
+## 1.2.0
+
+### Changed
+
+- Two, with no hand steps heading.
+
+## 1.1.0
+
+### Do this by hand
+
+Run one.
+
+More for one.
+
+### Fixed
+
+Not a hand step.
+
+## 1.0.0
+
+### Do this by hand
+
+Too old.
+EOF
+  notes="$(cu_by_hand_notes "$cl" 1.0.0 1.3.0)"
+  expected="== 1.1.0 ==
+Run one.
+
+More for one.
+
+== 1.2.0 ==
+(no notes)
+
+== 1.3.0 ==
+Run three."
+  assert_eq "$expected" "$notes" "notes after 1.0.0 up to 1.3.0, oldest first"
+  assert_eq "== 1.1.0 ==
+Run one.
+
+More for one." "$(cu_by_hand_notes "$cl" 1.0.0 1.1.0)" "stops at the target"
+
+  # Trailing spaces on the headings must not hide the steps.
+  printf '## 1.4.0  \n\n### Do this by hand \n\nRun four.\n' > "$cl"
+  assert_eq "== 1.4.0 ==
+Run four." "$(cu_by_hand_notes "$cl" 1.3.0 1.4.0)" "headings with trailing spaces"
+)
+
+# ---------------------------------------------------------------------------
+# The whole command
+# ---------------------------------------------------------------------------
+
+# Same results whatever the person's own git settings are.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+
+w="$(mktemp -d "$HARNESS_TMP/cu.XXXXXX")"
+
+# A PATH with only what a laptop surely has: no docker, sops, age, yq, flock.
+minbin="$w/minbin"
+mkdir -p "$minbin"
+for c in bash git sed awk grep sort tail head tr cat mktemp dirname basename readlink rm env; do
+  ln -s "$(command -v "$c")" "$minbin/$c"
+done
+PATH="$minbin" command -v docker >/dev/null && fail "the test PATH must not have docker"
+
+# upstream: the public core, with releases v1.0.0, v1.1.0 and v1.2.0.
+# v1.1.0 changes a line of core.txt; v1.2.0 changes the deploy workflow.
+up="$w/up-work"
+git init -q -b main "$up"
+mkdir -p "$up/.github/workflows"
+release() { # release <version> <hand step or "">
+  local v="$1" hand="$2" entry
+  printf '%s\n' "$v" > "$up/VERSION"
+  entry="## $v"$'\n\n'"### Changed"$'\n\n'"- Release $v."$'\n'
+  [[ -n "$hand" ]] && entry+=$'\n'"### Do this by hand"$'\n\n'"$hand"$'\n'
+  { printf '# Changelog\n\n%s\n' "$entry"; sed '1,2d' "$up/CHANGELOG.md" 2>/dev/null || true; } > "$up/CHANGELOG.md.new"
+  mv "$up/CHANGELOG.md.new" "$up/CHANGELOG.md"
+  git -C "$up" add -A
+  git -C "$up" commit -qm "Release $v"
+  git -C "$up" tag -a "v$v" -m "v$v"
+}
+printf 'line a\nline b\n' > "$up/core.txt"
+printf '# Copy me.\n\non: push # v1\n' > "$up/.github/workflows/deploy.yml.example"
+release 1.0.0 ""
+printf 'line a, changed in 1.1.0\nline b\n' > "$up/core.txt"
+release 1.1.0 "Hand step for 1.1.0."
+printf '# Copy me.\n\non: push # v2\n' > "$up/.github/workflows/deploy.yml.example"
+release 1.2.0 "Hand step for 1.2.0."
+git -C "$up" tag org-tag   # not a release
+git clone -q --bare "$up" "$w/upstream.git"
+
+# origin: the organization's repo, on v1.0.0, with its own files.
+seed="$w/seed"
+git clone -q "$w/upstream.git" "$seed"
+git -C "$seed" switch -q -C main v1.0.0
+mkdir -p "$seed/environments/dev"
+printf 'apps: []\n' > "$seed/environments/dev/manifest.yaml"
+sed '1,/^$/d' "$seed/.github/workflows/deploy.yml.example" > "$seed/.github/workflows/deploy.yml"
+git -C "$seed" add -A
+git -C "$seed" commit -qm "Our environments"
+git init -q --bare -b main "$w/origin.git"
+git -C "$seed" push -q "$w/origin.git" main
+
+# org_clone — a fresh clone of the organization's repo, with upstream set.
+# Pass an origin from own_origin when the test pushes to it.
+org_clone() {
+  local d
+  d="$(mktemp -d "$w/org.XXXXXX")"
+  git clone -q "${1:-$w/origin.git}" "$d"
+  git -C "$d" remote add upstream "$w/upstream.git"
+  printf '%s\n' "$d"
+}
+# own_origin — a copy of origin.git for one test to push to.
+own_origin() {
+  local o
+  o="$(mktemp -d "$w/origin.XXXXXX")"
+  git clone -q --bare "$w/origin.git" "$o"
+  printf '%s\n' "$o"
+}
+# cu <dir> [args] — run `quarantine core update` in <dir>; output in $out,
+# exit status in $rc.
+cu() {
+  local d="$1"; shift
+  rc=0
+  out="$(cd "$d" && PATH="$minbin" "$root/bin/quarantine" core update "$@" 2>&1)" || rc=$?
+}
+# refused <msg> <dir> <head-before> — the command failed and changed nothing.
+refused() {
+  local msg="$1" d="$2" head="$3"
+  [[ "$rc" != 0 ]] || fail "$msg: should fail"
+  assert_eq "$head" "$(git -C "$d" rev-parse HEAD)" "$msg: HEAD unchanged"
+  assert_eq "" "$(git -C "$d" branch --list 'upgrade/*')" "$msg: no upgrade branch"
+}
+
+# No version: the newest release.
+d="$(org_clone)"
+old="$(git -C "$d" rev-parse HEAD)"
+cu "$d"
+assert_eq "0" "$rc" "no version: succeeds ($out)"
+assert_eq "upgrade/core-v1.2.0" "$(git -C "$d" branch --show-current)" "no version: branch for the newest release"
+assert_eq "1.2.0" "$(cat "$d/VERSION")" "no version: VERSION is the release's"
+assert_eq "Copy the deploy workflow from v1.2.0" "$(git -C "$d" log -1 --format=%s)" "deploy.yml copied in its own commit"
+assert_eq "on: push # v2" "$(cat "$d/.github/workflows/deploy.yml")" "deploy.yml is the example below its header"
+assert_eq "$old" "$(git -C "$d" rev-parse HEAD~1^1)" "a merge commit on top of the old main"
+assert_eq "$(git -C "$d" rev-parse 'v1.2.0^{commit}')" "$(git -C "$d" rev-parse HEAD~1^2)" "merging the release tag"
+assert_contains "$out" "Hand step for 1.1.0." "notes of the skipped release"
+assert_contains "$out" "Hand step for 1.2.0." "notes of the target release"
+[[ "$out" == *"1.1.0."*"1.2.0."* ]] || fail "notes oldest first"
+assert_contains "$out" "git push -u origin HEAD" "says what to do next"
+
+# A version, with or without the v.
+for v in v1.1.0 1.1.0; do
+  d="$(org_clone)"
+  cu "$d" "$v"
+  assert_eq "0" "$rc" "$v: succeeds ($out)"
+  assert_eq "upgrade/core-v1.1.0" "$(git -C "$d" branch --show-current)" "$v: its branch"
+  assert_eq "Merge tag 'v1.1.0' into upgrade/core-v1.1.0" "$(git -C "$d" log -1 --format=%s)" "$v: no deploy.yml commit when the copy changes nothing"
+  [[ "$out" != *"1.2.0"* ]] || fail "$v: no notes after the target"
+done
+
+# Runs from a subfolder, and untracked files are fine.
+d="$(org_clone)"
+touch "$d/scratch.txt"
+cu "$d/environments/dev"
+assert_eq "0" "$rc" "subfolder and an untracked file: succeeds ($out)"
+
+# Refusals.
+d="$(org_clone)"; h="$(git -C "$d" rev-parse HEAD)"
+cu "$d" v1.0.0; refused "not newer" "$d" "$h"
+assert_contains "$out" "not newer" "not newer: says so"
+cu "$d" v9.9.9; refused "missing release" "$d" "$h"
+assert_contains "$out" "v1.2.0" "missing release: lists the releases there are"
+cu "$d" org-tag; refused "not a release tag" "$d" "$h"
+echo change >> "$d/core.txt"
+cu "$d"; refused "uncommitted change" "$d" "$h"
+git -C "$d" checkout -q -- core.txt
+git -C "$d" switch -q -c other
+cu "$d"; [[ "$rc" != 0 ]] || fail "on another branch: should fail"
+assert_contains "$out" "git switch main" "another branch: says how to fix"
+git -C "$d" switch -q main
+git -C "$d" branch -q upgrade/core-v1.2.0
+cu "$d"; [[ "$rc" != 0 ]] || fail "existing branch: should fail"
+assert_contains "$out" "already exists" "existing branch: says so"
+git -C "$d" branch -q -D upgrade/core-v1.2.0
+git -C "$d" tag v1.2.0 HEAD
+cu "$d"; refused "local tag that is not upstream's" "$d" "$h"
+assert_contains "$out" "git tag -d v1.2.0" "local tag: says how to fix"
+git -C "$d" tag -d -q v1.2.0 2>/dev/null || git -C "$d" tag -d v1.2.0 >/dev/null
+git -C "$d" remote remove upstream
+cu "$d"; refused "no upstream remote" "$d" "$h"
+assert_contains "$out" "git remote add upstream" "no upstream: prints the line to add it"
+git -C "$d" remote add upstream "$w/upstream.git"
+d="$(org_clone "$(own_origin)")"
+printf 'core:\n  version: 1.2.0\n' > "$d/quarantine.yaml"
+git -C "$d" add quarantine.yaml && git -C "$d" commit -qm pin && git -C "$d" push -q origin main
+h="$(git -C "$d" rev-parse HEAD)"
+cu "$d"; refused "pinned layout" "$d" "$h"
+assert_contains "$out" "core.version" "pinned layout: says what to change instead"
+
+# main behind origin (someone merged since the last pull).
+own="$(own_origin)"
+d="$(org_clone "$own")"; h="$(git -C "$d" rev-parse HEAD)"
+o="$(org_clone "$own")"
+echo more > "$o/environments/dev/more.txt"
+git -C "$o" add -A && git -C "$o" commit -qm more && git -C "$o" push -q origin main
+cu "$d"; refused "main behind origin" "$d" "$h"
+assert_contains "$out" "git pull --ff-only" "behind origin: says how to fix"
+
+# A conflict is undone: back on main, nothing left over.
+d="$(org_clone "$(own_origin)")"
+printf 'line a, our own edit\nline b\n' > "$d/core.txt"
+git -C "$d" commit -qam "Edit a core file" && git -C "$d" push -q origin main
+h="$(git -C "$d" rev-parse HEAD)"
+cu "$d"; refused "conflict" "$d" "$h"
+assert_eq "main" "$(git -C "$d" branch --show-current)" "conflict: back on main"
+assert_eq "" "$(git -C "$d" status --porcelain)" "conflict: nothing left over"
+assert_contains "$out" "core.txt" "conflict: names the file"
+assert_contains "$out" "If git reports a conflict" "conflict: points at the guide"
+
+# A reverted release is already in main's history.
+d="$(org_clone "$(own_origin)")"
+cu "$d" v1.1.0
+git -C "$d" switch -q main
+git -C "$d" merge -q --no-ff --no-edit upgrade/core-v1.1.0
+git -C "$d" revert -m 1 --no-edit HEAD >/dev/null
+git -C "$d" push -q origin main
+git -C "$d" branch -q -D upgrade/core-v1.1.0
+h="$(git -C "$d" rev-parse HEAD)"
+cu "$d" v1.1.0; refused "reverted release" "$d" "$h"
+assert_contains "$out" "revert the revert" "reverted release: says what to do"
+
+# Already on the newest release: nothing to do, and that is not an error.
+d="$(org_clone "$(own_origin)")"
+cu "$d"
+git -C "$d" switch -q main
+git -C "$d" merge -q --no-ff --no-edit upgrade/core-v1.2.0
+git -C "$d" push -q origin main
+git -C "$d" branch -q -D upgrade/core-v1.2.0
+h="$(git -C "$d" rev-parse HEAD)"
+cu "$d"
+assert_eq "0" "$rc" "already newest: succeeds ($out)"
+assert_contains "$out" "Nothing to do" "already newest: says so"
+assert_eq "$h" "$(git -C "$d" rev-parse HEAD)" "already newest: HEAD unchanged"
+
+# A change that is only staged (the file itself is back as it was) is not
+# lost: the command refuses.
+d="$(org_clone)"; h="$(git -C "$d" rev-parse HEAD)"
+echo change >> "$d/core.txt"
+git -C "$d" add core.txt
+git -C "$d" show HEAD:core.txt > "$d/core.txt"
+cu "$d"; refused "staged-only change" "$d" "$h"
+assert_eq "MM core.txt" "$(git -C "$d" status --porcelain)" "staged-only change: still staged"
+
+# A git hook that fails the deploy.yml commit: everything is undone.
+d="$(org_clone)"; h="$(git -C "$d" rev-parse HEAD)"
+printf '#!/bin/sh\nexit 1\n' > "$d/.git/hooks/pre-commit"
+chmod +x "$d/.git/hooks/pre-commit"
+cu "$d"; refused "failing pre-commit hook" "$d" "$h"
+assert_eq "main" "$(git -C "$d" branch --show-current)" "failing hook: back on main"
+assert_eq "" "$(git -C "$d" status --porcelain)" "failing hook: nothing left over"
+assert_contains "$out" "hook" "failing hook: says a hook may be why"

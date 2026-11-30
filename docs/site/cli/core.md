@@ -1,0 +1,80 @@
+---
+title: core update
+description: quarantine core update, the one laptop command. It takes a platform release into your organization's repository.
+sidebar:
+  order: 9
+---
+
+`quarantine core update` takes a platform release into your organization's
+repository. Unlike every other command, you run it **on your laptop**, in
+your checkout of that repository, not on a server. It needs only `git` and
+Bash 4.4 or newer (on macOS: `brew install bash`).
+
+It does the git part of [Take a platform update](../guides/organizations/upgrade.md)
+for you and stops before anything leaves your laptop. Pushing and opening
+the pull request stay with you, after you have read what the release asks
+you to do by hand.
+
+The examples use the company QualiSoft and its repository
+`QualiSoft/platform`.
+
+```bash title="Laptop, in qualisoft-platform"
+bin/quarantine core update            # the newest release
+bin/quarantine core update v1.7.0     # one release (1.7.0 works too)
+```
+
+## What it does
+
+1. Checks that you are on `main`, with nothing uncommitted, and that `main`
+   is the same as `origin`'s `main`.
+2. Checks that the repository has the `upstream` remote (the public
+   platform), and looks up its releases: tags like `v1.3.0`. Your own tags
+   and pre-releases are never taken.
+3. Reads your current version from `VERSION` and refuses a release that is
+   not newer.
+4. Makes the branch `upgrade/core-v1.7.0` and merges the release into it with
+   a merge commit.
+5. Copies `.github/workflows/deploy.yml.example` to `deploy.yml` again, in
+   its own commit, if the release changed it.
+6. Prints the "Do this by hand" part of every release from your version to
+   the new one, oldest first, and what to do next.
+
+When it refuses, or a merge or commit fails, it leaves your branches and
+files as they were (it may have fetched from GitHub) and says how to fix it.
+
+## Next steps
+
+The command prints these too:
+
+```bash title="Laptop, in qualisoft-platform"
+bash tests/run.sh
+git push -u origin HEAD
+gh pr create --fill
+```
+
+Merge the pull request with **Create a merge commit**, not squash or rebase.
+That deploys dev. Deploy prod by hand once dev looks right; see
+[Take a platform update](../guides/organizations/upgrade.md#take-a-release).
+
+## Errors
+
+| Error | Fix |
+|---|---|
+| `you are on '...'; run this on main` | `git switch main` |
+| `main has changes that are not committed` | Commit or stash them (`git status`) |
+| `main is not the same as origin's main` | `git pull --ff-only` |
+| `no 'upstream' remote` | `git remote add upstream https://github.com/QuarantineAl/platform.git` |
+| `upstream has no release v...` | Check the version on the [releases page](https://github.com/QuarantineAl/platform/releases) |
+| `... is not newer` | You already have it |
+| `branch upgrade/core-v... already exists` | Switch to it, or delete it with `git branch -D` and run again |
+| `your local tag v... is not upstream's` | `git tag -d v...` and run again |
+| `... is already in main's history ... it was reverted` | Revert the revert instead; see [Go back](../guides/organizations/upgrade.md#go-back) |
+| `... changes the same lines as your repo in: ...` | The merge was undone. See [If git reports a conflict](../guides/organizations/upgrade.md#if-git-reports-a-conflict) |
+| `this repo pins the core in quarantine.yaml` | A later layout; change `core.version` and `core.commit` by hand |
+
+## Before your repository has it
+
+Your repository runs the CLI from its own copy of the platform, so this
+command arrives with release 1.6.0. Take 1.6.0 itself with the steps in
+[Take a platform update](../guides/organizations/upgrade.md#take-a-release);
+use the command from then on.
