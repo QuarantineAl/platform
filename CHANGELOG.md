@@ -25,6 +25,39 @@ Nothing.
 Nothing. Take this release the old way, with `git merge`, as in "Take a
 platform update"; use `bin/quarantine core update` for the next one.
 
+## 1.4.0
+
+### Changed
+
+- SigNoz goes from v0.143.0 to v0.152.0, and its collector from v0.144.11
+  to v0.144.17. ClickHouse stays on 25.12.5.
+- Logs are now written twice for a while: SigNoz is moving log bodies to
+  a new storage format and fills both the old and the new one. Expect
+  more disk for logs (up to the size of the log bodies, reached one
+  retention period after the upgrade) and roughly 25% more CPU and memory
+  for the collector. See SigNoz's
+  [guide](https://signoz.io/guides/json-logs-migration).
+- The collector drops data older than 15 days when it arrives, and tidies
+  log fields before they are stored (`filter/drop_stale`,
+  `signozlogsnormalizer`, as in SigNoz's own example).
+- Alert rules move to SigNoz's new format on the first start. SigNoz does
+  this by itself.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Only if `observability` is on in an environment:
+
+- Take 1.3.0 first and deploy it everywhere `observability` is on.
+  SigNoz cannot go from v0.134.0 straight to v0.152.0.
+- Check there is room for the extra log data, and give the collector more
+  memory if you limit it.
+- Scripts that call SigNoz's old v1 alert rules or saved views APIs stop
+  working. If you have none, there is nothing to do.
+
 ## 1.3.0
 
 ### Changed
