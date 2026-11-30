@@ -79,6 +79,7 @@ jobs:
             lib/versions.sh
             lib/repoaccess.sh
             lib/coreupdate.sh
+            lib/assemble.sh
             infra/ci/github-runner/watchdog.sh
             tests/run.sh
             tests/helpers.sh
@@ -100,6 +101,7 @@ jobs:
             tests/test_repoaccess.sh
             tests/test_docs.sh
             tests/test_core_update.sh
+            tests/test_assemble.sh
           )
           # The organization's extensions are picked up by folder, so a new
           # one is linted without editing this list.

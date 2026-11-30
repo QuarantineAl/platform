@@ -51,6 +51,8 @@ source "${QUARANTINE_HOME}/lib/extensions.sh"
 source "${QUARANTINE_HOME}/lib/repoaccess.sh"
 # shellcheck source=../lib/coreupdate.sh
 source "${QUARANTINE_HOME}/lib/coreupdate.sh"
+# shellcheck source=../lib/assemble.sh
+source "${QUARANTINE_HOME}/lib/assemble.sh"
 
 require_bash4
 
@@ -243,6 +245,7 @@ cmd_init() {
     mkdir -p "$env_dir"
     cp "${template_dir}/compose.yaml" "${env_dir}/compose.yaml"
     cp "${template_dir}/manifest.yaml" "${env_dir}/manifest.yaml"
+    cp "${template_dir}/.gitignore" "${env_dir}/.gitignore"
   else
     log "environment '${env_name}' already exists at ${env_dir}"
   fi
@@ -487,17 +490,27 @@ generate_secrets() {
 
 cmd_start() {
   load_config
-  # Compose is only assembled from one folder so far (a later step).
-  _same_folder "$QUARANTINE_REPO" "$QUARANTINE_HOME" \
-    || die "quarantine start does not support a separate core and organization folder yet (the CLI is in ${QUARANTINE_HOME}, the repo is ${QUARANTINE_REPO})"
   local org_root="$QUARANTINE_REPO" env="$QUARANTINE_ENV"
   local env_dir="${org_root}/environments/${env}"
   local manifest="${env_dir}/manifest.yaml"
+
+  # A hand-written compose.yaml includes core files by relative path
+  # (../../infra/...), which only works when core and org are one folder.
+  # Without one, the file is generated with absolute paths, so any layout works.
+  if [[ -f "${env_dir}/compose.yaml" ]]; then
+    _same_folder "$QUARANTINE_REPO" "$QUARANTINE_HOME" \
+      || die "quarantine start does not support a separate core and organization folder when environments/${env}/compose.yaml exists (the CLI is in ${QUARANTINE_HOME}, the repo is ${QUARANTINE_REPO}); remove that file to have start generate one"
+  fi
 
   [[ -d "$env_dir" ]] || die "environment '${env}' not found at ${env_dir} — run 'quarantine init' first"
   [[ -f "$manifest" ]] || die "no manifest.yaml for environment '${env}': ${manifest}"
 
   acquire_lock "$org_root" "$env"
+
+  # compose.yaml if the environment has one, else write compose.generated.yaml.
+  local compose_file
+  compose_file="$(ensure_env_compose "$QUARANTINE_CORE" "$org_root" "$env")" || exit 1
+  log "using ${compose_file#"$org_root"/}"
 
   ensure_edge_network
 
@@ -555,11 +568,11 @@ cmd_start() {
     log "note: this never stops observability that is already running — 'quarantine status' will still show it"
   fi
 
-  # No manifest flag for this on purpose: whether the CI runner exists for
-  # an environment is decided by that environment's own compose.yaml
-  # include graph (infra/ci/github-runner/ is added by hand per environment
-  # — see that fragment's own comment), never by a toggle here. Checking the
-  # assembled service list is what actually reflects that.
+  # Whether the CI runner exists for an environment is decided by its
+  # compose file: a hand-written compose.yaml includes
+  # infra/ci/github-runner/ or not, and a generated one includes it when the
+  # manifest has `runner: true` (`quarantine runner configure` sets both).
+  # Checking the assembled service list is what actually reflects that.
   #
   # Matches `runner` AND any `runner-<suffix>` service (e.g.
   # runner-platform-deploy, a second isolated instance for this repo's own
@@ -898,7 +911,7 @@ start_observability() {
     [[ -n "$svc" ]] && services+=("$svc")
   done < <(profile_services "$env" observability)
   if (( ${#services[@]} == 0 )); then
-    log "observability is enabled for '${env}', but its compose.yaml includes no observability services — skipping"
+    log "observability is enabled for '${env}', but its compose file includes no observability services — skipping"
     return 0
   fi
   log "starting observability"
@@ -1176,11 +1189,14 @@ cmd_app_add() {
   fi
 
   # Without the include line the app has no services here, and `start`
-  # would provision it but run nothing, with no error.
+  # would provision it but run nothing, with no error. Only a hand-written
+  # compose.yaml needs it: a generated one includes every manifest app.
   local compose_path env_compose="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/compose.yaml"
-  compose_path="$(catalog_field "$app_name" compose_path)"
-  if ! _env_includes "$env_compose" "${QUARANTINE_REPO}/${compose_path}"; then
-    die "environments/${QUARANTINE_ENV}/compose.yaml does not include ${compose_path} — add '- path: ../../${compose_path}' under include: first, then run this again"
+  if [[ -f "$env_compose" ]]; then
+    compose_path="$(catalog_field "$app_name" compose_path)"
+    if ! _env_includes "$env_compose" "${QUARANTINE_REPO}/${compose_path}"; then
+      die "environments/${QUARANTINE_ENV}/compose.yaml does not include ${compose_path} — add '- path: ../../${compose_path}' under include: first, then run this again"
+    fi
   fi
 
   if [[ -n "$version" ]]; then
@@ -1676,6 +1692,9 @@ cmd_runner_configure() {
   local org_root="$QUARANTINE_REPO" env="$QUARANTINE_ENV"
   local env_dir="${org_root}/environments/${env}"
   [[ -d "$env_dir" ]] || die "environment '${env}' not found at ${env_dir} — run 'quarantine init' first"
+  local manifest="${env_dir}/manifest.yaml"
+  [[ -f "${env_dir}/compose.yaml" || -f "$manifest" ]] \
+    || die "no compose.yaml or manifest.yaml in ${env_dir}"
   # Same lock as `start`: an auto-deploy must not run while we edit files.
   acquire_lock "$org_root" "$env"
 
@@ -1730,9 +1749,23 @@ cmd_runner_configure() {
     log "stored the token in secrets.sops.yaml"
   fi
 
-  _runner_enable_include "${env_dir}/compose.yaml"
+  # A hand-written compose.yaml needs the include line; a generated one
+  # includes the runner when the manifest says `runner: true`. Set both.
+  local changed="settings.env, secrets.sops.yaml"
+  if [[ -f "${env_dir}/compose.yaml" ]]; then
+    _runner_enable_include "${env_dir}/compose.yaml"
+    changed+=", compose.yaml"
+  fi
+  if [[ -f "$manifest" ]]; then
+    # Only write when it changes: yq -i may reformat the file.
+    if [[ "$(yq '.runner' "$manifest")" != "true" ]]; then
+      yq -i '.runner = true' "$manifest"
+      log "set runner: true in ${manifest}"
+    fi
+    changed+=", manifest.yaml"
+  fi
 
-  log "done. Next: run 'quarantine start', then commit environments/${env}/settings.env, compose.yaml and secrets.sops.yaml"
+  log "done. Next: run 'quarantine start', then commit ${changed} in environments/${env}/"
 }
 
 # ---------------------------------------------------------------------------
@@ -1865,7 +1898,8 @@ Commands:
                           Set up the GitHub Actions runners: writes the org
                           and runner groups (default 'Default') to
                           settings.env, stores the token in secrets, and
-                          switches the runner on in compose.yaml. Asks for
+                          switches the runner on (compose.yaml and/or
+                          runner: true in manifest.yaml). Asks for
                           anything missing when run in a terminal.
 
   repo use-deploy-key --url git@github.com:<org>/<repo>.git [--key PATH]

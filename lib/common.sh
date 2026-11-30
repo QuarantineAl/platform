@@ -300,11 +300,24 @@ secrets_get() {
 qcompose() {
   local env="$1"; shift
   local org_root="${QUARANTINE_REPO:?QUARANTINE_REPO must be set}"
-  local compose_file="${org_root}/environments/${env}/compose.yaml"
-
-  [[ -f "$compose_file" ]] || die "no compose.yaml for environment '$env': $compose_file"
+  local compose_file
+  compose_file="$(env_compose_file "$org_root" "$env")" || exit 1
 
   qcompose_scoped "quarantine-${env}" "$env" -f "$compose_file" "$@"
+}
+
+# env_compose_file <org_root> <env> — the environment's compose file:
+# its own compose.yaml when it has one, else the compose.generated.yaml
+# that `quarantine start` writes (lib/assemble.sh).
+env_compose_file() {
+  local dir="${1}/environments/${2}"
+  if [[ -f "${dir}/compose.yaml" ]]; then
+    printf '%s\n' "${dir}/compose.yaml"
+  elif [[ -f "${dir}/compose.generated.yaml" ]]; then
+    printf '%s\n' "${dir}/compose.generated.yaml"
+  else
+    die "no compose file for environment '${2}': no compose.yaml or compose.generated.yaml in ${dir} (run 'quarantine start' to generate one)"
+  fi
 }
 
 # qcompose_scoped <project_name> <env> [docker compose args...]

@@ -42,6 +42,10 @@ environments/*/apps/.*.env.*
 # committed, same rationale as environments/*/.env
 environments/*/generated/
 
+# compose file written by `quarantine start` when an environment has no
+# compose.yaml (lib/assemble.sh); rewritten on every start
+environments/*/compose.generated.yaml
+
 # per-environment quarantine CLI locks (flock targets, empty/advisory only)
 /.quarantine-locks/
 
