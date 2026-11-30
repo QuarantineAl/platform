@@ -11,7 +11,7 @@
 # A file environments/<env>/overrides/<name>.yaml is layered on top of the
 # component or app called <name>.
 #
-# Needs lib/common.sh and lib/catalog.sh sourced first.
+# Needs lib/common.sh, lib/catalog.sh and lib/envfile.sh sourced first.
 #
 #   assemble_compose <core_root> <org_root> <env> [<out_file>]
 #                     writes compose.generated.yaml (or <out_file>) and
@@ -184,51 +184,6 @@ compose_env_files() {
   fi
 }
 
-# The keys generate_env_file (bin/quarantine) always writes. settings.env
-# may not set them. tests/test_check.sh checks this list against it.
-CHECK_FIXED_PLATFORM_KEYS=(
-  DOMAIN QUARANTINE_ENV ACME_EMAIL CF_DNS_API_TOKEN POSTGRES_ADMIN_PASSWORD
-  ZITADEL_MASTERKEY ZITADEL_ADMIN_PASSWORD ZITADEL_DATABASE_POSTGRES_DSN
-  ZITADEL_PROJECT_ID OAUTH2_PROXY_COOKIE_SECRET GH_RUNNER_PAT RUNNER_LABELS
-  TRAEFIK_TRACING
-)
-
-# _check_platform_keys <catalog> <manifest> — every key `quarantine start`
-# writes into .env itself, one per line: the fixed ones, then the ones the
-# catalog and the manifest add (OIDC, buckets, generated secrets, versions).
-_check_platform_keys() {
-  local catalog="$1" manifest="$2" app var
-  printf '%s\n' "${CHECK_FIXED_PLATFORM_KEYS[@]}"
-  local oidc bucket
-  oidc="$(yq '.apps[] | select(.needs_oidc == true) | .name' "$catalog")" || die "failed to read the catalog"
-  bucket="$(yq '.apps[] | select(.needs_bucket == true) | .name' "$catalog")" || die "failed to read the catalog"
-  while IFS= read -r app; do
-    [[ -z "$app" ]] && continue
-    var="$(printf '%s' "$app" | tr '[:lower:]-' '[:upper:]_')"
-    printf '%s\n' "OIDC_CLIENT_ID_${var}" "OIDC_CLIENT_SECRET_${var}" "ZITADEL_PROJECT_ID_${var}"
-  done <<< "$oidc"
-  while IFS= read -r app; do
-    [[ -z "$app" ]] && continue
-    var="$(printf '%s' "$app" | tr '[:lower:]-' '[:upper:]_')"
-    printf '%s\n' "S3_BUCKET_${var}" "S3_ACCESS_KEY_ID_${var}" "S3_SECRET_ACCESS_KEY_${var}"
-  done <<< "$bucket"
-  [[ -f "$manifest" ]] || return 0
-  # Generated secrets of the manifest's apps, and the version of each app
-  # the manifest pins.
-  local apps pinned
-  apps="$(yq '(.apps // [])[].name' "$manifest")" || die "failed to read ${manifest}"
-  pinned="$(yq '(.apps // [])[] | select(.version != null) | .name' "$manifest")" || die "failed to read ${manifest}"
-  while IFS= read -r app; do
-    [[ -z "$app" ]] && continue
-    APP="$app" yq '.apps[] | select(.name == strenv(APP)) | (.generated_secrets // [])[] | .env' "$catalog" \
-      || die "failed to read the catalog"
-  done <<< "$apps"
-  while IFS= read -r app; do
-    [[ -n "$app" ]] && printf '%s_VERSION\n' "$(printf '%s' "$app" | tr '[:lower:]-' '[:upper:]_')"
-  done <<< "$pinned"
-  return 0
-}
-
 # _check_quarantine_yaml <core_root> <org_root> — the org's quarantine.yaml
 # must be a schema this core reads. No file means schema 1.
 _check_quarantine_yaml() {
@@ -275,15 +230,11 @@ _check_env() {
   local env_dir="${org_root}/environments/${env}"
   [[ -d "$env_dir" ]] || die "no environment '${env}': ${env_dir} does not exist"
 
-  # settings.env, with the same rule `quarantine start` uses, against
-  # dummy values for every key the platform writes.
-  local catalog keys key target="${tmp}/${env}.env"
+  # settings.env, with the same rule `quarantine start` uses (lib/envfile.sh).
+  local catalog
   catalog="$(catalog_file "$core_root" "$org_root")" || exit 1
-  keys="$(_check_platform_keys "$catalog" "${env_dir}/manifest.yaml")" || exit 1
-  : > "$target"
-  envfile_defaults "${core_root}/defaults.env" "$target"
-  for key in $keys; do printf '%s=dummy\n' "$key" >> "$target"; done
-  envfile_append "${env_dir}/settings.env" "$target" "environments/${env}/settings.env" "${core_root}/defaults.env"
+  settings_check "${core_root}/defaults.env" "${env_dir}/settings.env" "environments/${env}/settings.env" \
+    "$catalog" "${env_dir}/manifest.yaml" "${tmp}/${env}.env"
 
   # The compose file: compose.yaml as it is, or assembled into the temp
   # folder (the org's own compose.generated.yaml is left alone).

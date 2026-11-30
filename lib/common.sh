@@ -123,28 +123,6 @@ yq_set_inplace() {
   yq eval -i "${expr} = \"${value}\"" "$file"
 }
 
-# manifest_export_versions <manifest.yaml>
-# Reads `apps: [{name, version}, ...]` and exports <APP>_VERSION for each,
-# e.g. name "uptime-kuma" -> UPTIME_KUMA_VERSION. Used by `quarantine start`
-# before invoking compose so image tags resolve from the manifest.
-manifest_export_versions() {
-  local manifest="$1" count i name version varname
-  [[ -f "$manifest" ]] || die "manifest not found: $manifest"
-  count="$(yq eval '.apps | length' "$manifest")"
-  for (( i = 0; i < count; i++ )); do
-    name="$(yq eval ".apps[$i].name" "$manifest")"
-    version="$(yq eval ".apps[$i].version" "$manifest")"
-    [[ -z "$name" || "$name" == "null" ]] && continue
-    # No version pinned in the manifest -> don't export anything, so the
-    # compose fragment's own ${APP_VERSION:-default} applies. Exporting the
-    # literal string "null" here would override that default with an
-    # invalid image tag.
-    [[ -z "$version" || "$version" == "null" ]] && continue
-    varname="$(printf '%s' "$name" | tr '[:lower:]-' '[:upper:]_')_VERSION"
-    export "${varname}=${version}"
-  done
-}
-
 # ---------------------------------------------------------------------------
 # Secrets (SOPS + age)
 # ---------------------------------------------------------------------------

@@ -67,7 +67,10 @@ cmd_check() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --org) [[ -n "${2:-}" ]] || die "--org needs a path"; org="$2"; shift 2 ;;
-      --env) [[ -n "${2:-}" ]] || die "--env needs a name"; envs+=("$2"); shift 2 ;;
+      --env)
+        [[ -n "${2:-}" ]] || die "--env needs a name"
+        [[ "$2" != */* && "$2" != .* ]] || die "--env ${2}: not an environment name (a folder name under environments/)"
+        envs+=("$2"); shift 2 ;;
       -h|--help)
         echo "Usage: quarantine check [--org <path>] [--env <env>]..."
         return 0 ;;
@@ -795,14 +798,17 @@ generate_env_file() {
   # right below: a new needs_oidc app needs this function untouched.
   # Values are legitimately empty until provisioners/zitadel.sh has run
   # once for that app — read directly via secrets_get, not req_secret.
+  # The key names come from lib/envfile.sh (env_oidc_apps, app_env_var, ...),
+  # which `quarantine check` uses too.
+  local catalog
+  catalog="$(catalog_file "$QUARANTINE_CORE" "$org_root")" || exit 1
   local oidc_apps oidc_app oidc_id oidc_secret oidc_var
-  oidc_apps="$(yq eval '.apps[] | select(.needs_oidc == true) | .name' "$(catalog_file "$QUARANTINE_CORE" "$org_root")")" \
-    || die "failed to read catalog.yaml for needs_oidc apps — check for syntax errors"
+  oidc_apps="$(env_oidc_apps "$catalog")" || exit 1
   while IFS= read -r oidc_app; do
     [[ -z "$oidc_app" ]] && continue
     oidc_id="$(secrets_get "$plaintext" ".apps[\"${oidc_app}\"].oidc_client_id")"
     oidc_secret="$(secrets_get "$plaintext" ".apps[\"${oidc_app}\"].oidc_client_secret")"
-    oidc_var="$(printf '%s' "$oidc_app" | tr '[:lower:]-' '[:upper:]_')"
+    oidc_var="$(app_env_var "$oidc_app")"
     printf 'OIDC_CLIENT_ID_%s=%s\n' "$oidc_var" "$oidc_id" >> "$tmp"
     printf 'OIDC_CLIENT_SECRET_%s=%s\n' "$oidc_var" "$oidc_secret" >> "$tmp"
     # The app's own Zitadel project (provisioners/zitadel.sh persists it), for
@@ -813,27 +819,14 @@ generate_env_file() {
   # S3 bucket and key for every needs_bucket app, same idea as the OIDC
   # pairs above. Keys are empty until provisioners/garage.sh has run once.
   local bucket_apps bucket_app bucket_var
-  bucket_apps="$(yq eval '.apps[] | select(.needs_bucket == true) | .name' "$(catalog_file "$QUARANTINE_CORE" "$org_root")")" \
-    || die "failed to read catalog.yaml for needs_bucket apps — check for syntax errors"
+  bucket_apps="$(env_bucket_apps "$catalog")" || exit 1
   while IFS= read -r bucket_app; do
     [[ -z "$bucket_app" ]] && continue
-    bucket_var="$(printf '%s' "$bucket_app" | tr '[:lower:]-' '[:upper:]_')"
+    bucket_var="$(app_env_var "$bucket_app")"
     printf 'S3_BUCKET_%s=%s\n' "$bucket_var" "$bucket_app" >> "$tmp"
     printf 'S3_ACCESS_KEY_ID_%s=%s\n' "$bucket_var" "$(secrets_get "$plaintext" ".apps[\"${bucket_app}\"].s3_access_key_id")" >> "$tmp"
     printf 'S3_SECRET_ACCESS_KEY_%s=%s\n' "$bucket_var" "$(secrets_get "$plaintext" ".apps[\"${bucket_app}\"].s3_secret_access_key")" >> "$tmp"
   done <<< "$bucket_apps"
-
-  # This environment's manifest app list, read once and shared by the two
-  # blocks below (generated secrets, then version vars) — both are driven by
-  # "which apps does this environment actually run".
-  local -a manifest_app_names=()
-  local manifest_app_count app_i app_nm
-  manifest_app_count="$(yq eval '.apps | length' "$manifest")"
-  for (( app_i = 0; app_i < manifest_app_count; app_i++ )); do
-    app_nm="$(yq eval ".apps[$app_i].name" "$manifest")"
-    [[ -z "$app_nm" || "$app_nm" == "null" ]] && continue
-    manifest_app_names+=("$app_nm")
-  done
 
   # Per-app generated secrets, declared in catalog.yaml's own
   # `generated_secrets` (not a hardcoded list here — same reasoning as the
@@ -851,56 +844,43 @@ generate_env_file() {
   # instances are deliberately not in any manifest, and get their own
   # per-tenant key from the organization's own tenant tooling, from the same
   # catalog declaration.
-  local gs_app gs_count gs_i gs_key gs_env gs_generator gs_path gs_value
+  local gs_list gs_app gs_key gs_env gs_generator gs_path gs_value
   local secrets_dirty=false
-  for gs_app in "${manifest_app_names[@]}"; do
-    gs_count="$(yq eval "[.apps[] | select(.name == \"${gs_app}\") | .generated_secrets[]?] | length" "$(catalog_file "$QUARANTINE_CORE" "$org_root")")"
-    for (( gs_i = 0; gs_i < gs_count; gs_i++ )); do
-      gs_key="$(yq eval ".apps[] | select(.name == \"${gs_app}\") | .generated_secrets[${gs_i}].key" "$(catalog_file "$QUARANTINE_CORE" "$org_root")")"
-      gs_env="$(yq eval ".apps[] | select(.name == \"${gs_app}\") | .generated_secrets[${gs_i}].env" "$(catalog_file "$QUARANTINE_CORE" "$org_root")")"
-      gs_generator="$(yq eval ".apps[] | select(.name == \"${gs_app}\") | .generated_secrets[${gs_i}].generator" "$(catalog_file "$QUARANTINE_CORE" "$org_root")")"
-      [[ -z "$gs_key" || "$gs_key" == "null" ]] && continue
-
-      gs_path=".apps[\"${gs_app}\"].${gs_key}"
-      gs_value="$(secrets_get "$plaintext" "$gs_path")"
-      if [[ -z "$gs_value" || "$gs_value" == CHANGEME* ]]; then
-        log "generating ${gs_env} for '${gs_app}' (first run; persisted to secrets.sops.yaml and never regenerated)"
-        gs_value="$(gen_secret "$gs_generator")"
-        [[ -n "$gs_value" ]] || die "generator '${gs_generator}' produced an empty value for ${gs_path}"
-        secrets_set "$org_root" "$env" "$gs_path" "$gs_value"
-        secrets_dirty=true
-      fi
-      printf '%s=%s\n' "$gs_env" "$gs_value" >> "$tmp"
-    done
-  done
+  gs_list="$(env_generated_secrets "$catalog" "$manifest")" || exit 1
+  while IFS='|' read -r gs_app gs_key gs_env gs_generator; do
+    [[ -z "$gs_app" ]] && continue
+    gs_path=".apps[\"${gs_app}\"].${gs_key}"
+    gs_value="$(secrets_get "$plaintext" "$gs_path")"
+    if [[ -z "$gs_value" || "$gs_value" == CHANGEME* ]]; then
+      log "generating ${gs_env:-${gs_key}} for '${gs_app}' (first run; persisted to secrets.sops.yaml and never regenerated)"
+      gs_value="$(gen_secret "$gs_generator")"
+      [[ -n "$gs_value" ]] || die "generator '${gs_generator}' produced an empty value for ${gs_path}"
+      secrets_set "$org_root" "$env" "$gs_path" "$gs_value"
+      secrets_dirty=true
+    fi
+    # An entry with no env is generated and kept, but not put in .env.
+    if [[ -n "$gs_env" ]]; then printf '%s=%s\n' "$gs_env" "$gs_value" >> "$tmp"; fi
+  done <<< "$gs_list"
   if [[ "$secrets_dirty" == true ]]; then
     log "secrets.sops.yaml was updated — remember to git add/commit/push environments/${env}/secrets.sops.yaml"
   fi
 
-  # Version vars are computed from the manifest's OWN app list (not a
-  # hardcoded name list) and explicitly unset before manifest_export_versions
-  # runs, so a stale/ambient shell-exported var of the same generic name
-  # (e.g. a CI job that happens to already export IMMICH_VERSION for an
-  # unrelated reason) can never leak into the generated .env — only a
-  # version manifest_export_versions itself exports THIS run survives the
-  # `${!var:-}` check below. This also means any future catalog app gets
-  # its pinned version persisted automatically, with no hardcoded list to
-  # keep in sync.
-  local -a version_vars=()
-  local nm vn var
-  for nm in "${manifest_app_names[@]}"; do
-    vn="$(printf '%s' "$nm" | tr '[:lower:]-' '[:upper:]_')_VERSION"
-    version_vars+=("$vn")
-    unset "$vn"
-  done
-
-  manifest_export_versions "$manifest"
-
-  for var in "${version_vars[@]}"; do
-    if [[ -n "${!var:-}" ]]; then
-      printf '%s=%s\n' "$var" "${!var}" >> "$tmp"
-    fi
-  done
+  # <APP>_VERSION for each app the manifest pins (env_pinned_versions); an
+  # app with no version keeps its compose file's own default. Every manifest
+  # app's variable is unset first, so a value already exported in this shell
+  # (e.g. by a CI job) cannot reach the compose commands that follow.
+  local names nm var version pinned
+  names="$(yq '(.apps // [])[] | .name | select(. != null and . != "")' "$manifest")" \
+    || die "failed to read ${manifest} — check for syntax errors"
+  while IFS= read -r nm; do
+    if [[ -n "$nm" ]]; then unset "$(app_env_var "$nm")_VERSION"; fi
+  done <<< "$names"
+  pinned="$(env_pinned_versions "$manifest")" || exit 1
+  while IFS=$'\t' read -r var version; do
+    [[ -z "$var" ]] && continue
+    export "${var}=${version}"
+    printf '%s=%s\n' "$var" "$version" >> "$tmp"
+  done <<< "$pinned"
 
   # Extra lines from the organization's extensions/hooks/env.sh, checked
   # like settings.env (only a defaults.env key can be changed).

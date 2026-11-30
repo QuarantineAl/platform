@@ -49,6 +49,11 @@ out="$(unset QUARANTINE_CATALOG_FILE; QUARANTINE_REPO="$org" bash "$root/bin/qua
 assert_eq "0" "$rc" "QUARANTINE_REPO is the default org: $out"
 check --org "$org" --env nope
 assert_eq "1" "$rc" "an unknown environment is an error"
+for bad in ../org dev/x .hidden; do
+  check --org "$org" --env "$bad"
+  assert_eq "1" "$rc" "--env $bad is refused"
+  assert_contains "$out" "not an environment name" "--env $bad: message"
+done
 
 # --- check_bad_settings_key -------------------------------------------------
 printf 'ORG_NAME=QualiSoft\nZITADEL_MASTERKEY=x\n' > "$dev/settings.env"
@@ -101,13 +106,3 @@ assert_eq "1" "$rc" "a compose.yaml that does not render is an error"
 # check, from one helper, so the lists cannot drift apart.
 assert_contains "$(cat "$root/tests/compose-snapshot.sh")" "compose_env_files" "compose-snapshot.sh uses compose_env_files"
 assert_contains "$(cat "$root/tests/test_assemble.sh")" "compose_env_files" "test_assemble.sh uses compose_env_files"
-
-# --- platform keys match generate_env_file ----------------------------------
-# check_platform_keys lists the keys `quarantine start` writes itself; the
-# fixed ones must be the same as generate_env_file's.
-want="$(sed -n '/^generate_env_file() {/,/^}/p' "$root/bin/quarantine" \
-  | grep -oE "printf '[A-Z][A-Z0-9_]*=" | sed -E "s/printf '//; s/=$//" | sort -u | xargs)"
-got="$(source "$root/lib/common.sh"; source "$root/lib/catalog.sh"; source "$root/lib/assemble.sh"; \
-  printf '%s\n' "${CHECK_FIXED_PLATFORM_KEYS[@]}" | sort -u | xargs)"
-[[ -n "$want" ]] || fail "found no keys in generate_env_file"
-assert_eq "$want" "$got" "CHECK_FIXED_PLATFORM_KEYS matches generate_env_file"
