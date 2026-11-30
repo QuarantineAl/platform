@@ -1671,21 +1671,26 @@ Pinned layout (org: in the server config): fast-forward the org repo to
 <sha> (default origin/main), fetch the core release it pins, run that
 core's check and start, then point core/current at it. If start fails,
 the previous core starts again and core/current stays as it was.
-Fork layout (repo:): the same as 'quarantine upgrade'.
+Fork layout (repo:): the same as 'quarantine upgrade', and takes no options.
 EOF
 }
 
 cmd_deploy() {
   [[ -f "$QUARANTINE_CONFIG_FILE" ]] || die "no config at ${QUARANTINE_CONFIG_FILE} — run 'quarantine init' first"
   if [[ "$(config_layout)" == fork ]]; then
-    cmd_upgrade "$@"
+    [[ $# -eq 0 ]] \
+      || die "deploy takes no options with repo: in the server config (fork layout); --ref is only supported in the pinned layout (org:)"
+    cmd_upgrade
     return
   fi
 
-  local ref="origin/main"
+  local ref="origin/main" want=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --ref) [[ -n "${2:-}" ]] || die "--ref needs a commit"; ref="$2"; shift 2 ;;
+      --ref)
+        [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] \
+          || die "--ref must be a full commit (40 hex characters), got '${2:-}'"
+        ref="$2"; want="$2"; shift 2 ;;
       -h|--help) deploy_usage; return 0 ;;
       *) deploy_usage >&2; die "unknown option for deploy: $1" ;;
     esac
@@ -1700,53 +1705,84 @@ cmd_deploy() {
   [[ -n "$env" ]] || die "no env: in ${QUARANTINE_CONFIG_FILE}"
   export QUARANTINE_CONFIG_FILE
 
+  # One deploy at a time, from here to the end.
+  core_lock
+
+  # Same rule as upgrade: a checkout hand-switched off main fails clearly.
+  local branch
+  branch="$(git -C "$org" symbolic-ref --short -q HEAD || true)"
+  [[ "$branch" == "main" ]] \
+    || die "expected ${org} to be on branch 'main' for 'quarantine deploy' (found '${branch:-a detached HEAD}') — check out main manually first"
+
   # 1. Bring the org up to date. A non-fast-forward stops here, before
-  #    anything else changes.
+  #    anything else changes. From here on, a failure puts the org back at
+  #    old_head (_deploy_fail).
+  local old_head head
+  old_head="$(git -C "$org" rev-parse HEAD)"
   log "updating ${org} to ${ref}"
   git -C "$org" fetch --quiet origin || die "git fetch failed in ${org}"
   git -C "$org" merge --quiet --ff-only "$ref" \
     || die "cannot fast-forward ${org} to ${ref}; nothing was changed"
+  head="$(git -C "$org" rev-parse HEAD)"
+  if [[ -n "$want" && "$head" != "$want" ]]; then
+    _deploy_fail "${org} is at ${head} after merging --ref ${want} (is --ref older than what is deployed?)"
+  fi
+  log "deploying org commit ${head}"
 
   # 2. Read the pin.
-  local version commit source dir have
-  version="$(org_core_version "$org")"
-  commit="$(org_core_commit "$org")"
-  source="$(org_core_source "$org")"
+  local version commit source dir
+  version="$(org_core_version "$org")" || _deploy_fail "the core pin in ${org}/quarantine.yaml is not usable"
+  commit="$(org_core_commit "$org")" || _deploy_fail "the core pin in ${org}/quarantine.yaml is not usable"
+  source="$(org_core_source "$org")" || _deploy_fail "the core pin in ${org}/quarantine.yaml is not usable"
   dir="$(core_base)/${version}"
 
   # 3. Fetch the release if it is not here yet. One already here is used
-  #    only if it is at the pinned commit.
+  #    only if it is a clean clone at the pinned commit.
   if [[ -e "$dir" ]]; then
-    have="$(git -C "$dir" rev-parse HEAD 2>/dev/null || echo "no git commit")"
-    [[ "$have" == "$commit" ]] \
-      || die "${dir} is at ${have}, but the org pins ${commit}; remove that folder or fix the pin"
+    core_folder_ok "$dir" "$commit" || _deploy_fail "cannot use ${dir} for core ${version}"
   else
     log "fetching core ${version} from ${source}"
-    core_fetch "$source" "$version" "$commit" "$dir" || die "could not fetch core ${version}"
+    core_fetch "$source" "$version" "$commit" "$dir" || _deploy_fail "could not fetch core ${version}"
   fi
 
   # 4-5. Check and start with the new core.
   local prev
   prev="$(core_current)"
   log "checking with core ${version}"
-  "${dir}/bin/quarantine" check --org "$org" --env "$env" \
-    || die "core ${version} check failed; nothing was started and core/current is unchanged"
+  core_run_unlocked "${dir}/bin/quarantine" check --org "$org" --env "$env" \
+    || _deploy_fail "core ${version} check failed; nothing was started and core/current is unchanged"
   log "starting with core ${version}"
-  if ! "${dir}/bin/quarantine" start; then
-    if [[ -z "$prev" ]]; then
-      die "start with core ${version} failed, and there is no previous core to go back to"
-    fi
+  if ! core_run_unlocked "${dir}/bin/quarantine" start; then
+    _deploy_restore_org
+    [[ -n "$prev" ]] \
+      || die "start with core ${version} failed, and there is no previous core to go back to"
+    [[ "$prev" != "$version" ]] \
+      || die "start with core ${version} failed: same core, no rollback possible"
     warn "start with core ${version} failed; starting again with core ${prev}"
-    "$(core_base)/${prev}/bin/quarantine" start \
+    core_run_unlocked "$(core_base)/${prev}/bin/quarantine" start \
       || warn "start with core ${prev} failed too"
     die "deploy failed; core/current still points at ${prev}"
   fi
 
   # 6. Success: switch current and drop old releases (keeping the previous
-  #    one for a rollback).
+  #    one for a rollback). A failed cleanup does not fail the deploy.
   core_switch "$version" || die "could not point core/current at ${version}"
   log "core/current -> ${version}"
-  core_prune 2 ${prev:+"$prev"}
+  core_prune 2 ${prev:+"$prev"} || warn "could not remove every old core release; the deploy itself worked"
+}
+
+# _deploy_restore_org / _deploy_fail <msg> — used inside cmd_deploy (they
+# read its org and old_head). Put the org back where it was before this
+# deploy. --keep, not --hard: servers hold uncommitted generated files.
+_deploy_restore_org() {
+  log "putting ${org} back at ${old_head}"
+  git -C "$org" reset --quiet --keep "$old_head" \
+    || warn "could not put ${org} back at ${old_head}; check it by hand"
+}
+
+_deploy_fail() {
+  _deploy_restore_org
+  die "$1"
 }
 
 # ---------------------------------------------------------------------------

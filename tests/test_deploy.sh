@@ -28,6 +28,8 @@ for v in 1.0.0 1.1.0; do
   cat > "$src_work/bin/quarantine" <<EOF
 #!/usr/bin/env bash
 echo "$v \$1" >> "\$STUB_LOG"
+# The org commit this command saw (for checking the rollback order).
+echo "$v \$1 \$(git -C "\$QUARANTINE_ROOT/org" rev-parse HEAD)" >> "\$STUB_LOG.heads"
 [[ -e "\$STUB_FAIL_DIR/$v-\$1" ]] && exit 1
 exit 0
 EOF
@@ -61,6 +63,7 @@ new_server() {
   export QUARANTINE_CONFIG_FILE="$QUARANTINE_ROOT/quarantine.yaml"
   printf 'org: %s\nenv: dev\ndomain: example.test\n' "$QUARANTINE_ROOT/org" > "$QUARANTINE_CONFIG_FILE"
   : > "$STUB_LOG"
+  : > "$STUB_LOG.heads"
   rm -f "$STUB_FAIL_DIR"/*
 }
 # pin <version> <commit>: commit a new pin on the laptop and push it.
@@ -72,6 +75,9 @@ pin() {
   return 0
 }
 current() { readlink "$QUARANTINE_ROOT/core/current" 2>/dev/null || echo none; }
+org_head() { git -C "$QUARANTINE_ROOT/org" rev-parse HEAD; }
+# leftovers: temporary files deploy may leave in core/ (the lock file stays).
+leftovers() { find "$QUARANTINE_ROOT/core" -maxdepth 1 \( -name '.fetch-*' -o -name '.current*' \); }
 deploy() { "$cli" deploy "$@" 2>&1; }
 
 # fetches_and_switches
@@ -88,14 +94,17 @@ assert_eq 1.1.0 "$(current)" "current moves to 1.1.0"
 assert_eq "$sha" "$(git -C "$QUARANTINE_ROOT/org" rev-parse HEAD)" "the org is at --ref"
 assert_eq $'1.1.0 check\n1.1.0 start' "$(cat "$STUB_LOG")" "1.1.0 checks, then starts"
 [[ -d "$QUARANTINE_ROOT/core/1.0.0" ]] || fail "the previous core stays for a rollback"
-[[ -z "$(find "$QUARANTINE_ROOT/core" -maxdepth 1 -name '.*' ! -name . )" ]] || fail "no temporary files are left in core/"
+assert_eq "" "$(leftovers)" "no temporary files are left in core/"
+assert_contains "$out" "deploying org commit $sha" "deploy logs the org commit"
 
 # refuses_moved_tag: the pin says 1.1.0 but names 1.0.0's commit.
 new_server
 deploy >/dev/null || fail "first deploy fails"
+old="$(org_head)"
 pin 1.1.0 "$c100"
 : > "$STUB_LOG"
 out="$(deploy)" && fail "a moved tag must fail the deploy"
+assert_eq "$old" "$(org_head)" "a moved tag puts the org back"
 assert_contains "$out" "$c110" "the message names the tag's commit"
 assert_contains "$out" "$c100" "the message names the pinned commit"
 assert_eq 1.0.0 "$(current)" "current is unchanged after a moved tag"
@@ -119,27 +128,34 @@ deploy >/dev/null || fail "first deploy fails"
 pin 2.0.0 "$c110"
 out="$(deploy)" && fail "a missing tag must fail the deploy"
 [[ ! -e "$QUARANTINE_ROOT/core/2.0.0" ]] || fail "a failed fetch leaves no core/2.0.0"
-[[ -z "$(find "$QUARANTINE_ROOT/core" -maxdepth 1 -name '.*' ! -name . )" ]] || fail "a failed fetch leaves no temporary folder"
+assert_eq "" "$(leftovers)" "a failed fetch leaves no temporary folder"
 assert_eq 1.0.0 "$(current)" "current is unchanged after a failed fetch"
 
 # failed_check_changes_nothing
 new_server
 deploy >/dev/null || fail "first deploy fails"
+old="$(org_head)"
 pin 1.1.0 "$c110"
 : > "$STUB_LOG"
 touch "$STUB_FAIL_DIR/1.1.0-check"
 out="$(deploy)" && fail "a failed check must fail the deploy"
+assert_eq "$old" "$(org_head)" "a failed check puts the org back"
 assert_eq "1.1.0 check" "$(cat "$STUB_LOG")" "nothing starts after a failed check"
 assert_eq 1.0.0 "$(current)" "current is unchanged after a failed check"
 
 # failed_start_rolls_back
 new_server
 deploy >/dev/null || fail "first deploy fails"
+old="$(org_head)"
 pin 1.1.0 "$c110"
+new="$(git -C "$laptop" rev-parse HEAD)"
 : > "$STUB_LOG"
+: > "$STUB_LOG.heads"
 touch "$STUB_FAIL_DIR/1.1.0-start"
 "$cli" deploy >/dev/null 2>&1
 assert_eq 1 "$?" "a failed start exits 1"
+assert_eq "$old" "$(org_head)" "a failed start puts the org back"
+assert_eq $'1.1.0 check '"$new"$'\n1.1.0 start '"$new"$'\n1.0.0 start '"$old" "$(cat "$STUB_LOG.heads")" "the org is put back before the previous core starts"
 assert_eq $'1.1.0 check\n1.1.0 start\n1.0.0 start' "$(cat "$STUB_LOG")" "the previous core starts again"
 assert_eq 1.0.0 "$(current)" "current is unchanged after a failed start"
 
@@ -162,6 +178,97 @@ out="$(deploy)" && fail "a non-fast-forward must fail the deploy"
 assert_eq "" "$(cat "$STUB_LOG")" "nothing runs after a non-fast-forward"
 [[ ! -e "$QUARANTINE_ROOT/core/1.1.0" ]] || fail "nothing is fetched after a non-fast-forward"
 assert_eq 1.0.0 "$(current)" "current is unchanged after a non-fast-forward"
+
+# same_core_no_rollback: an org-only change whose start fails. The previous
+# core is the same version, so there is nothing else to start.
+new_server
+deploy >/dev/null || fail "first deploy fails"
+old="$(org_head)"
+printf 'x\n' > "$laptop/note.txt"
+g -C "$laptop" add -A
+g -C "$laptop" commit -m "an org change"
+g -C "$laptop" push origin main
+: > "$STUB_LOG"
+touch "$STUB_FAIL_DIR/1.0.0-start"
+out="$(deploy)" && fail "a failed start with the same core must fail the deploy"
+assert_contains "$out" "same core, no rollback possible" "same core says so"
+assert_eq "$old" "$(org_head)" "same core still puts the org back"
+assert_eq $'1.0.0 check\n1.0.0 start' "$(cat "$STUB_LOG")" "same core starts nothing else"
+
+# ref_must_be_full_sha
+new_server
+out="$(deploy --ref abc123)" && fail "a short --ref must fail"
+assert_contains "$out" "--ref must be a full commit (40 hex characters)" "a short --ref says why"
+assert_eq none "$(current)" "a short --ref changes nothing"
+
+# ref_behind_head_refused: --ref names an older commit than the org has.
+new_server
+deploy >/dev/null || fail "first deploy fails"
+older="$(org_head)"
+pin 1.1.0 "$c110"
+deploy >/dev/null || fail "deploy 1.1.0 fails"
+now="$(org_head)"
+out="$(deploy --ref "$older")" && fail "a --ref behind HEAD must fail"
+assert_contains "$out" "$older" "the message names --ref"
+assert_contains "$out" "$now" "the message names HEAD"
+assert_eq "$now" "$(org_head)" "a --ref behind HEAD leaves the org alone"
+assert_eq 1.1.0 "$(current)" "a --ref behind HEAD leaves current alone"
+
+# requires_main_branch
+new_server
+g -C "$QUARANTINE_ROOT/org" checkout -b other
+out="$(deploy)" && fail "deploy off main must fail"
+assert_contains "$out" "expected $QUARANTINE_ROOT/org to be on branch 'main'" "deploy off main says why"
+assert_eq none "$(current)" "deploy off main changes nothing"
+
+# held_lock_refuses: a second deploy fails fast.
+new_server
+mkdir -p "$QUARANTINE_ROOT/core"
+exec 8>"$QUARANTINE_ROOT/core/.deploy.lock"
+flock -n 8 || fail "test could not take the lock"
+out="$(deploy)" && fail "deploy must fail while another holds the lock"
+assert_contains "$out" "another deploy is running" "a held lock says so"
+assert_eq "" "$(cat "$STUB_LOG")" "nothing runs while the lock is held"
+exec 8>&-
+deploy >/dev/null || fail "deploy works once the lock is free"
+
+# stale_fetch_is_pruned: a .fetch-* folder left by a killed run goes.
+new_server
+mkdir -p "$QUARANTINE_ROOT/core/.fetch-1.0.0.AbCdEf"
+touch "$QUARANTINE_ROOT/core/.fetch-1.0.0.AbCdEf/half-cloned"
+deploy >/dev/null || fail "deploy with a stale fetch folder fails"
+assert_eq "" "$(leftovers)" "a stale .fetch-* folder is pruned"
+assert_eq 1.0.0 "$(current)" "deploy with a stale fetch folder still switches"
+
+# refuses_modified_core_folder: a core folder with local edits is not trusted.
+new_server
+mkdir -p "$QUARANTINE_ROOT/core"
+g clone --branch v1.1.0 "$base/core.git" "$QUARANTINE_ROOT/core/1.1.0"
+echo changed > "$QUARANTINE_ROOT/core/1.1.0/VERSION"
+pin 1.1.0 "$c110"
+out="$(deploy)" && fail "a modified core folder must fail the deploy"
+assert_contains "$out" "has local changes" "a modified core folder says why"
+assert_eq "" "$(cat "$STUB_LOG")" "nothing runs from a modified core folder"
+
+# refuses_core_folder_inside_another_repo: a plain folder inside some other
+# git repo would report that repo's HEAD.
+new_server
+mkdir -p "$QUARANTINE_ROOT/core/1.1.0"
+g init "$QUARANTINE_ROOT/core"
+pin 1.1.0 "$c110"
+out="$(deploy)" && fail "a core folder that is not its own repo must fail"
+assert_contains "$out" "is not a git clone of its own" "a folder inside another repo says why"
+rm -rf "$QUARANTINE_ROOT/core/.git"
+
+# prune_failure_only_warns: an old folder that cannot be removed.
+new_server
+mkdir -p "$QUARANTINE_ROOT/core/0.8.0/locked" "$QUARANTINE_ROOT/core/0.9.0"
+touch "$QUARANTINE_ROOT/core/0.8.0/locked/file"
+chmod 555 "$QUARANTINE_ROOT/core/0.8.0/locked"
+out="$(deploy)" || fail "a prune failure must not fail the deploy: $out"
+assert_contains "$out" "could not remove" "a prune failure warns"
+assert_eq 1.0.0 "$(current)" "a prune failure still switches"
+chmod 755 "$QUARANTINE_ROOT/core/0.8.0/locked"
 
 # keeps_two_versions: an older core folder goes; current and the one before stay.
 new_server
@@ -205,3 +312,8 @@ assert_eq "$(git -C "$fork_work" rev-parse HEAD)" "$(git -C "$fork" rev-parse HE
 assert_contains "$out" "fetching latest 'main'" "fork deploy runs upgrade"
 assert_contains "$out" "environment 'nope' not found" "fork deploy then runs start"
 [[ ! -e "$QUARANTINE_ROOT" ]] || fail "fork deploy touches no pinned folders"
+
+# fork_layout_refuses_ref
+out="$("$fork/bin/quarantine" deploy --ref "$(git -C "$fork" rev-parse HEAD)" 2>&1)" && fail "fork deploy --ref must fail"
+assert_contains "$out" "--ref is only supported in the pinned layout" "fork deploy --ref says why"
+assert_eq "$(git -C "$fork_work" rev-parse HEAD)" "$(git -C "$fork" rev-parse HEAD)" "fork deploy --ref changes nothing"
