@@ -18,7 +18,7 @@
 #      *some* value for every ${VAR} the included fragments reference —
 #      those vars only get real values once `quarantine init`/`start` has
 #      generated an actual environment .env from secrets.sops.yaml, which
-#      doesn't exist in CI — so this step uses dummy placeholder values
+#      doesn't exist in CI — so this step uses defaults.env plus dummy values
 #      from tests/fixtures/ci.env, plus extensions/tests/ci.env for an
 #      organization's own apps when it exists. This validates shape
 #      only: it does not (and can't, without a live target host) confirm
@@ -146,9 +146,11 @@ jobs:
           for f in environments/*/compose.yaml; do
             [[ "$f" == environments/_template/* ]] || files+=("$f")
           done
-          # Dummy values: the core's, then the organization's own when it
-          # has them (same as tests/compose-snapshot.sh).
-          env_files=(--env-file "$GITHUB_WORKSPACE/tests/fixtures/ci.env")
+          # The core's defaults.env first, then dummy values: the core's,
+          # then the organization's own when it has them (same as
+          # tests/compose-snapshot.sh).
+          env_files=(--env-file "$GITHUB_WORKSPACE/defaults.env"
+                     --env-file "$GITHUB_WORKSPACE/tests/fixtures/ci.env")
           if [[ -f extensions/tests/ci.env ]]; then
             env_files+=(--env-file "$GITHUB_WORKSPACE/extensions/tests/ci.env")
           fi

@@ -72,7 +72,8 @@ ext_run_hook() {
 
 # The env hook's output can hold secrets, so it goes to a mode 600 temp file
 # next to the .env (never to the terminal or the log), and through the same
-# checks as settings.env: plain KEY=value lines, and no key the platform set.
+# checks as settings.env: plain KEY=value lines, and no key the platform set
+# except those listed in the core's defaults.env.
 ext_env_append() {
   local org_root="$1" env="$2" plaintext="$3" target="$4"
   local out rc=0
@@ -88,6 +89,6 @@ ext_env_append() {
     shred_file "$out"
     die "extensions/hooks/env.sh failed (exit ${rc})"
   fi
-  envfile_append "$out" "$target" "extensions/hooks/env.sh"
+  envfile_append "$out" "$target" "extensions/hooks/env.sh" "${QUARANTINE_CORE:-}/defaults.env"
   shred_file "$out"
 }

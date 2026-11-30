@@ -57,3 +57,53 @@ printf 'ORG_NAME=Old\n' > "$f"; chmod 644 "$f"
 settings_set "$f" ORG_NAME New
 assert_eq "-rw-r--r--" "$(ls -l "$f" | cut -c1-10)" "permissions are kept"
 assert_eq "" "$(find "$d" -name 's.env.*')" "no temp file is left behind"
+
+# defaults.env: core values an organization may change in settings.env.
+# These run the real generate_env_file, cut out of bin/quarantine (which
+# cannot be sourced), the same way as tests/test_hook_env.sh.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/lib/extensions.sh"
+source "$root/lib/catalog.sh"
+# shellcheck disable=SC2034 # read by the code cut out of bin/quarantine
+QUARANTINE_HOME="$root"
+eval "$(sed -n '/^QUARANTINE_CORE=/,/^export QUARANTINE_CORE/p; /^req_secret() {/,/^}/p; /^traefik_tracing() {/,/^}/p; /^generate_env_file() {/,/^}/p' "$root/bin/quarantine")"
+declare -F generate_env_file >/dev/null || fail "generate_env_file not found in bin/quarantine"
+
+org="$(mk_repo)"
+printf 'apps:\n  - name: demo\n    needs_oidc: true\n' > "$org/catalog.yaml"
+printf 'apps: []\n' > "$org/environments/dev/manifest.yaml"
+cat > "$HARNESS_TMP/secrets.yaml" <<'YAML'
+core:
+  traefik: {cloudflare_api_token: t}
+  postgres: {admin_password: p}
+  zitadel: {masterkey: m, admin_password: a, db_password: d}
+  oauth2_proxy: {cookie_secret: c}
+YAML
+# shellcheck disable=SC2034 # read by generate_env_file
+DOMAIN=example.test ACME_EMAIL=ops@example.test
+QUARANTINE_CATALOG_FILE="$org/catalog.yaml"
+gen_env() {
+  ( generate_env_file "$org" dev "$HARNESS_TMP/secrets.yaml" "$org/environments/dev/manifest.yaml" ) 2>&1
+}
+env_out="$org/environments/dev/.env"
+
+# defaults_present_without_settings
+rm -f "$org/environments/dev/settings.env"
+gen_env >/dev/null || fail "generate_env_file failed without settings.env"
+[[ -f "$root/defaults.env" ]] || fail "defaults.env is missing from the core"
+while IFS= read -r line; do
+  [[ -z "$line" || "$line" == \#* ]] && continue
+  assert_contains "$(cat "$env_out")" "$line" "defaults: .env has ${line%%=*}"
+done < "$root/defaults.env"
+
+# settings_may_override_a_default
+printf 'TRAEFIK_HTTPS_PORT=3202\n' > "$org/environments/dev/settings.env"
+gen_env >/dev/null || fail "generate_env_file failed when settings.env changes a default"
+assert_eq "TRAEFIK_HTTPS_PORT=3202" "$(grep '^TRAEFIK_HTTPS_PORT=' "$env_out")" \
+  "settings.env may change a default, and the key is written once"
+
+# settings_may_not_override_generated
+printf 'OIDC_CLIENT_ID_DEMO=mine\n' > "$org/environments/dev/settings.env"
+out="$(gen_env || true)"
+assert_contains "$out" "OIDC_CLIENT_ID_DEMO is set by the platform and cannot be overridden" \
+  "settings.env may not change a generated value"

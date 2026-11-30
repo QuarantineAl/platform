@@ -91,10 +91,12 @@ The idempotent reconcile. Safe to run at any time; a second run changes
 nothing. In order it:
 
 1. Takes the environment lock and creates the `edge` network if missing.
-2. Decrypts secrets and regenerates `environments/<env>/.env`. The lines
-   from `extensions/hooks/env.sh` (if your organization has one) and from
-   `environments/<env>/settings.env` go last; a key the platform already set
-   stops `start` with `<key> is set by the platform and cannot be overridden`.
+2. Decrypts secrets and regenerates `environments/<env>/.env`. The core's
+   `defaults.env` goes first. The lines from `extensions/hooks/env.sh` (if
+   your organization has one) and from `environments/<env>/settings.env` go
+   last; they may change a key from `defaults.env`, but any other key the
+   platform already set stops `start` with
+   `<key> is set by the platform and cannot be overridden`.
    Then decrypts each `environments/<env>/apps/<app>.sops.env` to
    `<app>.env` and runs `extensions/hooks/pre-start.sh`, if there is one.
 3. Starts Traefik, then Postgres (waiting for each to be healthy), ensures

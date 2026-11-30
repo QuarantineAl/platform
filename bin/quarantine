@@ -661,8 +661,9 @@ traefik_tracing() {
 }
 
 # generate_env_file <org_root> <env> <plaintext_secrets_file> <manifest>
-# Writes environments/<env>/.env from decrypted secrets + manifest versions
-# + host config (DOMAIN/ACME_EMAIL). Regenerated on every `start`; must be
+# Writes environments/<env>/.env from the core's defaults.env, then
+# decrypted secrets + manifest versions + host config (DOMAIN/ACME_EMAIL),
+# then the env hook and settings.env. Regenerated on every `start`; must be
 # byte-for-byte deterministic given unchanged secrets/manifest, since
 # `quarantine start` run twice must produce no compose-level changes.
 generate_env_file() {
@@ -708,6 +709,10 @@ generate_env_file() {
   # reads it as its token audience (ZITADEL_AUDIENCE in its compose file).
   zitadel_project_id="$(secrets_get "$plaintext" '.core.zitadel.project_id')"
 
+  # The core's defaults.env goes first: values an organization may change
+  # through settings.env (ports, memory caps, ...).
+  envfile_defaults "${QUARANTINE_CORE}/defaults.env" "$tmp"
+
   {
     printf 'DOMAIN=%s\n' "$DOMAIN"
     printf 'QUARANTINE_ENV=%s\n' "$env"
@@ -735,7 +740,7 @@ generate_env_file() {
     # this label (see docs/runners-and-sandboxing.md).
     printf 'RUNNER_LABELS=self-hosted,quarantine-%s\n' "$env"
     printf 'TRAEFIK_TRACING=%s\n' "$(traefik_tracing "$manifest")"
-  } > "$tmp"
+  } >> "$tmp"
 
   # OIDC_CLIENT_ID_<APP>/OIDC_CLIENT_SECRET_<APP> pairs are computed from
   # catalog.yaml's OWN needs_oidc entries (not a hardcoded per-app list —
@@ -851,12 +856,14 @@ generate_env_file() {
   done
 
   # Extra lines from the organization's extensions/hooks/env.sh, checked
-  # like settings.env (a platform key cannot be overridden).
+  # like settings.env (only a defaults.env key can be changed).
   ext_env_append "$org_root" "$env" "$plaintext" "$tmp"
 
-  # The organization's own settings (ORG_NAME, ...) go last. A bad line or
-  # a key the platform already set stops here, before .env is replaced.
-  envfile_append "${org_root}/environments/${env}/settings.env" "$tmp" "environments/${env}/settings.env"
+  # The organization's own settings (ORG_NAME, ...) go last. A key from
+  # defaults.env may be changed here; a bad line or any other key the
+  # platform already set stops here, before .env is replaced.
+  envfile_append "${org_root}/environments/${env}/settings.env" "$tmp" "environments/${env}/settings.env" \
+    "${QUARANTINE_CORE}/defaults.env"
 
   mv "$tmp" "$env_file"
   chmod 600 "$env_file"

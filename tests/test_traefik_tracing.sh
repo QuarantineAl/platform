@@ -22,7 +22,7 @@ assert_eq "false" "$(traefik_tracing "$manifest")" "no observability line: Traef
 # The compose file: off unless TRAEFIK_TRACING=true, and never on port 80.
 traefik_command() {
   env -i PATH="$PATH" HOME="$HOME" "$@" docker compose -f "$root/infra/edge/traefik/compose.yaml" \
-    --env-file "$root/tests/fixtures/ci.env" config --format json 2>/dev/null \
+    --env-file "$root/defaults.env" --env-file "$root/tests/fixtures/ci.env" config --format json 2>/dev/null \
     | yq -p json -o tsv '.services.traefik.command[]'
 }
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then

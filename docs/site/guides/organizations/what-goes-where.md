@@ -85,6 +85,12 @@ file, which every compose file reads. Settings the platform reads:
 
 Your own apps' compose files can read any key you add, as `${KEY}`.
 
+The core's `defaults.env` lists more values you can change the same way:
+host ports and memory caps of Traefik, Zitadel, Postgres and the
+OpenTelemetry collector. Each key there has a comment and today's value.
+For example, `TRAEFIK_HTTPS_PORT=8443` in `settings.env` makes Traefik
+listen on port 8443.
+
 A setting fills in a default; it can never replace a value the platform
 works out itself, such as `DOMAIN`, a secret, or the runner labels. If
 `settings.env` tries, `quarantine start` stops before it writes the new `.env`:
