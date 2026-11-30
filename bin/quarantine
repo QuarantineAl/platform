@@ -932,7 +932,7 @@ start_observability() {
 # them there. Folders, sockets and files elsewhere (data) are left alone. The CI
 # runner is skipped under QUARANTINE_SKIP_RUNNER, as in cmd_start.
 restart_stale_configs() {
-  local org_root="$1" env="$2" core_root="$3" id svc started src ref rel
+  local org_root="$1" env="$2" core_root="${3:?core_root required}" id svc started src ref rel
   local -a stale=()
   ref="$(mktemp)"
 
@@ -1127,6 +1127,41 @@ reconcile_apps() {
       qcompose "$env" --profile "$catalog_name" stop "${svc_list[@]}"
     fi
   done <<< "$catalog_list"
+
+  # The loop above only finds apps the compose file still has. A generated
+  # file has only the manifest's apps, so removed ones are handled here.
+  stop_removed_services "$org_root" "$env"
+}
+
+# stop_removed_services <org_root> <env> — in an environment without
+# compose.yaml, stops and removes this environment's containers whose
+# service is no longer in the generated compose file (an app taken out of
+# the manifest). Volumes are kept. Only the project quarantine-<env> is
+# looked at; other compose projects are left alone. The CI runner is
+# skipped under QUARANTINE_SKIP_RUNNER, as in cmd_start.
+stop_removed_services() {
+  local org_root="$1" env="$2" known id svc
+  [[ -f "${org_root}/environments/${env}/compose.yaml" ]] && return 0
+
+  # Every service in the file, all profiles. If this fails, stop nothing:
+  # an empty list would mean every container.
+  known="$(qcompose "$env" --profile '*' config --services 2>/dev/null)" || known=""
+  if [[ -z "$known" ]]; then
+    warn "could not list the services in the compose file — not stopping removed apps"
+    return 0
+  fi
+
+  while read -r id svc; do
+    [[ -z "$id" ]] && continue
+    grep -qxF -- "$svc" <<< "$known" && continue
+    if [[ "${QUARANTINE_SKIP_RUNNER:-false}" == "true" && "$svc" =~ ^runner(-.*)?$ ]]; then
+      continue
+    fi
+    log "stopping '${svc}' (no longer in the compose file)"
+    { docker stop "$id" >/dev/null && docker rm "$id" >/dev/null; } \
+      || warn "could not stop and remove '${svc}' (container ${id})"
+  done < <(docker ps --filter "label=com.docker.compose.project=quarantine-${env}" \
+    --format '{{.ID}} {{.Label "com.docker.compose.service"}}' 2>/dev/null)
 }
 
 # ---------------------------------------------------------------------------

@@ -67,3 +67,5 @@ restart_stale_configs "$repo" dev "$core"
 assert_eq "--profile * up -d --no-deps --force-recreate ingester" "$(cat "$calls")" \
   "a changed file in the core folder marks the service stale"
 assert_contains "$(cat "$logged")" "ingester: infra/ingester.yaml changed" "the log names the core file relative to the core folder"
+
+assert_fails "the core root is required" restart_stale_configs "$repo" dev
