@@ -1,0 +1,100 @@
+name: Deploy platform (reusable)
+
+# Deploys an organization's repo onto one server: runs `quarantine deploy`,
+# which brings the org checkout (/opt/quarantine/org) up to `ref`, fetches
+# the core release it pins, checks it, starts it and switches core/current.
+# Call it from the org repo, for example on every push to main:
+#
+#   jobs:
+#     deploy:
+#       uses: <core repo>/.github/workflows/deploy-platform.yml@v<version>
+#       with:
+#         environment: dev
+#         ref: ${{ github.sha }}
+#
+# Use the same version you pin in quarantine.yaml. The job runs on the
+# server's own runner (labels self-hosted + quarantine-<environment>),
+# which mounts /opt/quarantine at the same path and runs as root.
+# Nothing is built or pushed here.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Which server to deploy (its runner label is quarantine-<environment>)
+        required: true
+        type: string
+      ref:
+        description: Org commit to deploy (40 hex characters). Empty means origin/main. Leave it empty on a server still using repo:, where deploy takes no options.
+        required: false
+        default: ""
+        type: string
+
+# One deploy per server at a time: `quarantine deploy` takes a lock and
+# fails rather than waits, so a second run would just fail.
+concurrency:
+  group: deploy-platform-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    timeout-minutes: 30
+    runs-on: [self-hosted, "quarantine-${{ inputs.environment }}"]
+    env:
+      QUARANTINE_CONFIG_FILE: /opt/quarantine/quarantine.yaml
+      # This job runs inside the CI runner that `quarantine start` would
+      # recreate, which would kill the job. Skip the runner; apply a change
+      # to it with `quarantine start` over SSH (see the last step).
+      QUARANTINE_SKIP_RUNNER: "true"
+    steps:
+      # The core in use on the server (core/current), or the one checkout
+      # of a server still using repo:. Its install-deps.sh puts sops, yq and
+      # age into this container, which does not have them.
+      - name: Set up the quarantine CLI
+        run: |
+          set -euo pipefail
+          core=/opt/quarantine/core/current
+          [[ -x "$core/bin/quarantine" ]] || core=/opt/quarantine/repo
+          bash "$core/scripts/install-deps.sh"
+          echo "Q=$core/bin/quarantine" >> "$GITHUB_ENV"
+
+      # Files the server wrote under environments/ and nobody committed are
+      # often generated secrets that exist nowhere else. Stop and say so,
+      # rather than deploy around them. Only reads git.
+      - name: Refuse to deploy onto uncommitted changes
+        run: |
+          set -euo pipefail
+          org="$(yq '.org // .repo' "$QUARANTINE_CONFIG_FILE")"
+          dirty="$(git -C "$org" status --porcelain -- environments/ || true)"
+          if [[ -n "$dirty" ]]; then
+            echo "::error::${org} has uncommitted changes under environments/; refusing to deploy."
+            echo "$dirty"
+            echo "These are likely secrets this server generated. Do not discard them:"
+            echo "copy them off, commit them through a pull request, then restore this server's copy."
+            exit 1
+          fi
+
+      - name: Remember the core in use
+        run: echo "CORE_BEFORE=$(readlink /opt/quarantine/core/current || true)" >> "$GITHUB_ENV"
+
+      - name: Deploy
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          args=()
+          [[ -z "$REF" ]] || args=(--ref "$REF")
+          "$Q" deploy "${args[@]}"
+
+      # QUARANTINE_SKIP_RUNNER means a change to the runner's own compose
+      # file was not applied. Say so, so it does not look deployed.
+      - name: Warn if the runner changed
+        if: always()
+        run: |
+          set -euo pipefail
+          after="$(readlink /opt/quarantine/core/current || true)"
+          [[ -n "$CORE_BEFORE" && -n "$after" && "$CORE_BEFORE" != "$after" ]] || exit 0
+          runner=infra/ci/github-runner
+          if ! diff -rq "/opt/quarantine/core/$CORE_BEFORE/$runner" "/opt/quarantine/core/$after/$runner" >/dev/null 2>&1; then
+            echo "::warning::Core ${after} changed the CI runner's compose file, which this job did not apply. Run 'quarantine start' on this server over SSH."
+          fi

@@ -1,0 +1,60 @@
+name: PR sandbox down (reusable)
+
+# Removes a pull request's preview with `quarantine sandbox down`: its
+# containers and volumes, then (for an app with needs_oidc: true) its login
+# redirect URI. Call it from the app's repo on pull_request closed:
+#
+#   jobs:
+#     sandbox:
+#       uses: <core repo>/.github/workflows/pr-sandbox-down.yml@v<version>
+#       with:
+#         app: shop
+#         environment: dev
+#         pr_number: ${{ github.event.pull_request.number }}
+#
+# Use the same environment as pr-sandbox-up.yml. Images stay in the
+# registry.
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: The app's name in catalog.yaml or catalog.org.yaml
+        required: true
+        type: string
+      environment:
+        description: The server the preview runs on (the same as for pr-sandbox-up.yml)
+        required: true
+        type: string
+      pr_number:
+        description: The pull request's number
+        required: true
+        type: string
+
+jobs:
+  down:
+    timeout-minutes: 15
+    # Up and down for the same pull request never run at the same time.
+    concurrency:
+      group: sandbox-${{ inputs.app }}-${{ inputs.pr_number }}
+      cancel-in-progress: false
+    runs-on: [self-hosted, "quarantine-${{ inputs.environment }}"]
+    env:
+      QUARANTINE_CONFIG_FILE: /opt/quarantine/quarantine.yaml
+    steps:
+      # The core in use on the server (core/current), or the one checkout
+      # of a server still using repo:. Its install-deps.sh puts sops, yq and
+      # age into this container, which does not have them.
+      - name: Set up the quarantine CLI
+        run: |
+          set -euo pipefail
+          core=/opt/quarantine/core/current
+          [[ -x "$core/bin/quarantine" ]] || core=/opt/quarantine/repo
+          bash "$core/scripts/install-deps.sh"
+          echo "Q=$core/bin/quarantine" >> "$GITHUB_ENV"
+
+      - name: Remove the preview
+        env:
+          APP: ${{ inputs.app }}
+          PR: ${{ inputs.pr_number }}
+        run: '"$Q" sandbox down "$APP" "$PR"'
