@@ -54,18 +54,22 @@ the runner container mounts `/opt/quarantine` at the same path.
 The CLI needs the environment's age key (`/opt/quarantine/keys/age-<env>.txt`),
 the running Zitadel container and the local Docker daemon. None of these exist
 on a laptop, and the age key must not be copied off the VM. To use the CLI,
-SSH to the VM. `install.sh` is for provisioning a new Debian/Ubuntu **host**;
+SSH to the VM. The one exception is [`core update`](core.md), which takes a
+platform release into your repository on your laptop. `install.sh` is for provisioning a new Debian/Ubuntu **host**;
 see [Stand up a new environment](../guides/environments/new-environment.md).
 :::
 
 ## Requirements
 
-`bin/quarantine` checks for these on every run and stops with
+`bin/quarantine` checks for these on every server command and stops with
 `missing required command(s): ...` if any is absent: Bash 4.4 or newer,
 `docker` with the Compose v2 plugin, `yq` (mikefarah/yq v4, **not** the Python
 `yq` that Debian's apt installs), `sops`, `age-keygen`, `curl`, `git` and
 `flock`. `install.sh` installs pinned, checksum-verified `sops` 3.13.3 and `yq`
 4.53.3, plus `age` from apt.
+
+`core update` is the exception: it runs on a laptop and needs only Bash 4.4
+and `git`.
 
 ## How secrets are handled
 
@@ -118,6 +122,7 @@ commit it. See [Secrets](../guides/secrets.md).
 | Self sign-up | `signup status`, `signup on`, `signup off` | [signup](signup.md) |
 | Backups | `backup init`, `backup run`, `backup list`, `backup status`, `backup restore`, `backup restore-volume` | [backup](backup.md) |
 | GitHub runners | `runner configure` | below |
+| Platform releases (on a laptop) | `core update` | [core update](core.md) |
 
 An organization can add its own commands next to these; see
 [What is yours and what is the platform's](../guides/organizations/what-goes-where.md#your-own-commands-and-hooks).
