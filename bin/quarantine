@@ -1676,6 +1676,11 @@ EOF
 }
 
 cmd_deploy() {
+  # Help works in both layouts and without a config.
+  local a
+  for a in "$@"; do
+    [[ "$a" == -h || "$a" == --help ]] && { deploy_usage; return 0; }
+  done
   [[ -f "$QUARANTINE_CONFIG_FILE" ]] || die "no config at ${QUARANTINE_CONFIG_FILE} — run 'quarantine init' first"
   if [[ "$(config_layout)" == fork ]]; then
     [[ $# -eq 0 ]] \
@@ -1691,7 +1696,6 @@ cmd_deploy() {
         [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] \
           || die "--ref must be a full commit (40 hex characters), got '${2:-}'"
         ref="$2"; want="$2"; shift 2 ;;
-      -h|--help) deploy_usage; return 0 ;;
       *) deploy_usage >&2; die "unknown option for deploy: $1" ;;
     esac
   done
@@ -1719,6 +1723,11 @@ cmd_deploy() {
   #    old_head (_deploy_fail).
   local old_head head
   old_head="$(git -C "$org" rev-parse HEAD)"
+  # Ctrl-C or SIGTERM from here until the switch also puts the org back
+  # (the EXIT hooks, like the lock's, still run after these exits).
+  _DEPLOY_ORG="$org" _DEPLOY_OLD_HEAD="$old_head"
+  trap '_deploy_restore_org; exit 130' INT
+  trap '_deploy_restore_org; exit 143' TERM
   log "updating ${org} to ${ref}"
   git -C "$org" fetch --quiet origin || die "git fetch failed in ${org}"
   git -C "$org" merge --quiet --ff-only "$ref" \
@@ -1767,17 +1776,22 @@ cmd_deploy() {
   # 6. Success: switch current and drop old releases (keeping the previous
   #    one for a rollback). A failed cleanup does not fail the deploy.
   core_switch "$version" || die "could not point core/current at ${version}"
+  trap - INT TERM
   log "core/current -> ${version}"
   core_prune 2 ${prev:+"$prev"} || warn "could not remove every old core release; the deploy itself worked"
 }
 
-# _deploy_restore_org / _deploy_fail <msg> — used inside cmd_deploy (they
-# read its org and old_head). Put the org back where it was before this
-# deploy. --keep, not --hard: servers hold uncommitted generated files.
+# _deploy_restore_org / _deploy_fail <msg> — used by cmd_deploy and its
+# signal traps. Put the org back where it was before this deploy (globals
+# set by cmd_deploy). --keep, not --hard: servers hold uncommitted
+# generated files.
+_DEPLOY_ORG=""
+_DEPLOY_OLD_HEAD=""
 _deploy_restore_org() {
-  log "putting ${org} back at ${old_head}"
-  git -C "$org" reset --quiet --keep "$old_head" \
-    || warn "could not put ${org} back at ${old_head}; check it by hand"
+  [[ -n "$_DEPLOY_ORG" && -n "$_DEPLOY_OLD_HEAD" ]] || return 0
+  log "putting ${_DEPLOY_ORG} back at ${_DEPLOY_OLD_HEAD}"
+  git -C "$_DEPLOY_ORG" reset --quiet --keep "$_DEPLOY_OLD_HEAD" \
+    || warn "could not put ${_DEPLOY_ORG} back at ${_DEPLOY_OLD_HEAD}; check it by hand"
 }
 
 _deploy_fail() {

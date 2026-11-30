@@ -31,6 +31,8 @@ echo "$v \$1" >> "\$STUB_LOG"
 # The org commit this command saw (for checking the rollback order).
 echo "$v \$1 \$(git -C "\$QUARANTINE_ROOT/org" rev-parse HEAD)" >> "\$STUB_LOG.heads"
 [[ -e "\$STUB_FAIL_DIR/$v-\$1" ]] && exit 1
+# Stands in for Ctrl-C / a stopped service: signal the deploy that ran us.
+[[ -e "\$STUB_FAIL_DIR/$v-\$1-term" ]] && kill -TERM "\$PPID"
 exit 0
 EOF
   chmod +x "$src_work/bin/quarantine"
@@ -270,6 +272,53 @@ assert_contains "$out" "could not remove" "a prune failure warns"
 assert_eq 1.0.0 "$(current)" "a prune failure still switches"
 chmod 755 "$QUARANTINE_ROOT/core/0.8.0/locked"
 
+# term_during_start_restores_org: SIGTERM after the merge puts the org back.
+new_server
+deploy >/dev/null || fail "first deploy fails"
+old="$(org_head)"
+pin 1.1.0 "$c110"
+touch "$STUB_FAIL_DIR/1.1.0-start-term"
+"$cli" deploy >/dev/null 2>&1
+assert_eq 143 "$?" "deploy stopped by SIGTERM exits 143"
+assert_eq "$old" "$(org_head)" "SIGTERM puts the org back"
+assert_eq 1.0.0 "$(current)" "SIGTERM leaves current alone"
+rm -f "$STUB_FAIL_DIR/1.1.0-start-term"
+deploy >/dev/null || fail "deploy works again after SIGTERM (lock released)"
+assert_eq 1.1.0 "$(current)" "the next deploy switches"
+
+# refuses_core_folder_with_unreadable_status: a git status that fails is
+# not "clean".
+new_server
+mkdir -p "$QUARANTINE_ROOT/core"
+g clone --branch v1.1.0 "$base/core.git" "$QUARANTINE_ROOT/core/1.1.0"
+echo garbage > "$QUARANTINE_ROOT/core/1.1.0/.git/index"
+pin 1.1.0 "$c110"
+out="$(deploy)" && fail "a core folder whose git status fails must fail the deploy"
+assert_contains "$out" "could not read git status" "a failing git status says so"
+assert_eq "" "$(cat "$STUB_LOG")" "nothing runs from a folder with a failing git status"
+
+# dubious_ownership_is_named: git refuses a folder owned by another user.
+# A git wrapper fakes that refusal for core/1.1.0 only.
+new_server
+mkdir -p "$QUARANTINE_ROOT/core"
+g clone --branch v1.1.0 "$base/core.git" "$QUARANTINE_ROOT/core/1.1.0"
+pin 1.1.0 "$c110"
+fakebin="$base/fakebin"
+mkdir -p "$fakebin"
+realgit="$(command -v git)"
+cat > "$fakebin/git" <<EOF
+#!/usr/bin/env bash
+if [[ "\$1" == -C && "\$2" == "$QUARANTINE_ROOT/core/1.1.0" ]]; then
+  echo "fatal: detected dubious ownership in repository at '\$2'" >&2
+  exit 128
+fi
+exec "$realgit" "\$@"
+EOF
+chmod +x "$fakebin/git"
+out="$(PATH="$fakebin:$PATH" deploy)" && fail "a folder git refuses must fail the deploy"
+assert_contains "$out" "dubious ownership" "the git error is shown"
+assert_contains "$out" "owned by another user" "ownership is named as the cause"
+
 # keeps_two_versions: an older core folder goes; current and the one before stay.
 new_server
 mkdir -p "$QUARANTINE_ROOT/core"
@@ -313,7 +362,19 @@ assert_contains "$out" "fetching latest 'main'" "fork deploy runs upgrade"
 assert_contains "$out" "environment 'nope' not found" "fork deploy then runs start"
 [[ ! -e "$QUARANTINE_ROOT" ]] || fail "fork deploy touches no pinned folders"
 
-# fork_layout_refuses_ref
-out="$("$fork/bin/quarantine" deploy --ref "$(git -C "$fork" rev-parse HEAD)" 2>&1)" && fail "fork deploy --ref must fail"
+# fork_layout_refuses_ref: origin has a new commit, so a deploy that ran
+# anyway would move the checkout.
+before="$(git -C "$fork" rev-parse HEAD)"
+printf 'three\n' > "$fork_work/three.txt"
+g -C "$fork_work" add -A
+g -C "$fork_work" commit -m three
+g -C "$fork_work" push "$fork_origin" main
+out="$("$fork/bin/quarantine" deploy --ref "$(git -C "$fork_work" rev-parse HEAD)" 2>&1)" && fail "fork deploy --ref must fail"
 assert_contains "$out" "--ref is only supported in the pinned layout" "fork deploy --ref says why"
-assert_eq "$(git -C "$fork_work" rev-parse HEAD)" "$(git -C "$fork" rev-parse HEAD)" "fork deploy --ref changes nothing"
+assert_eq "$before" "$(git -C "$fork" rev-parse HEAD)" "fork deploy --ref does not move the checkout"
+case "$out" in *"fetching latest 'main'"*) fail "fork deploy --ref must not run upgrade" ;; esac
+
+# fork_layout_help
+out="$("$fork/bin/quarantine" deploy --help 2>&1)" || fail "fork deploy --help must exit 0: $out"
+assert_contains "$out" "Usage: quarantine deploy" "fork deploy --help shows usage"
+assert_eq "$before" "$(git -C "$fork" rev-parse HEAD)" "fork deploy --help does not move the checkout"

@@ -62,10 +62,18 @@ core_run_unlocked() {
 # it is a git clone of its own, at <commit>, with no local changes.
 # Otherwise it warns why and returns 1.
 core_folder_ok() {
-  local dir="$1" commit="$2" top="" head=""
-  top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || top=""
-  if [[ -z "$top" || "$(cd -P "$top" && pwd)" != "$(cd -P "$dir" && pwd)" ]]; then
-    warn "${dir} is not a git clone of its own; remove it so deploy can fetch it again"
+  local dir="$1" commit="$2" top="" head="" changes=""
+  # 2>&1: on failure, keep git's own message to show it.
+  if ! top="$(git -C "$dir" rev-parse --show-toplevel 2>&1)"; then
+    if [[ "$top" == *"dubious ownership"* ]]; then
+      warn "git refuses ${dir}: it is likely owned by another user than the one running deploy (git said: ${top}); fix its owner or remove it"
+    else
+      warn "${dir} is not a git clone of its own (git said: ${top}); remove it so deploy can fetch it again"
+    fi
+    return 1
+  fi
+  if [[ "$(cd -P "$top" && pwd)" != "$(cd -P "$dir" && pwd)" ]]; then
+    warn "${dir} is not a git clone of its own (it is inside ${top}); remove it so deploy can fetch it again"
     return 1
   fi
   head="$(git -C "$dir" rev-parse -q --verify HEAD)" || head="no commit"
@@ -73,7 +81,12 @@ core_folder_ok() {
     warn "${dir} is at ${head}, but the org pins ${commit}; remove that folder or fix the pin"
     return 1
   fi
-  if [[ -n "$(git -C "$dir" status --porcelain)" ]]; then
+  # A git status that fails is not "clean".
+  if ! changes="$(git -C "$dir" status --porcelain)"; then
+    warn "could not read git status of ${dir}; remove that folder so deploy can fetch it again"
+    return 1
+  fi
+  if [[ -n "$changes" ]]; then
     warn "${dir} has local changes; remove that folder so deploy can fetch it again"
     return 1
   fi
@@ -117,7 +130,7 @@ core_fetch() {
 # link under a temporary name, then renames it over current: a rename is
 # atomic, so current is never missing or half-written.
 core_switch() {
-  local version="$1" base tmp
+  local version="$1" base tmp err=""
   base="$(core_base)"
   [[ -d "${base}/${version}" && ! -L "${base}/${version}" ]] \
     || { warn "core_switch: no folder ${base}/${version}"; return 1; }
@@ -126,13 +139,15 @@ core_switch() {
   # Relative target, so the link names the version folder next to it.
   ln -sfn "$version" "$tmp" || return 1
   # A plain mv onto a link to a folder would move INTO that folder. GNU
-  # mv -T and BSD (macOS) mv -h both rename over the link itself; BSD mv
-  # has no -T, so it fails without doing anything and we try -h.
-  if ! mv -T "$tmp" "${base}/current" 2>/dev/null \
-      && ! mv -h "$tmp" "${base}/current"; then
-    rm -f "$tmp"
-    warn "core_switch: could not rename ${tmp} to ${base}/current"
-    return 1
+  # mv -T and BSD (macOS) mv -h both rename over the link itself. BSD mv
+  # has no -T: it says "illegal option" and does nothing, and only then we
+  # try -h. Any other -T error is a real one and is shown as is.
+  if ! err="$(mv -T "$tmp" "${base}/current" 2>&1)"; then
+    if [[ "$err" != *option* ]] || ! mv -h "$tmp" "${base}/current"; then
+      rm -f "$tmp"
+      warn "core_switch: could not rename ${tmp} to ${base}/current: ${err}"
+      return 1
+    fi
   fi
 }
 
