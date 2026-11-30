@@ -214,7 +214,7 @@ cu "$d"; refused "uncommitted change" "$d" "$h"
 git -C "$d" checkout -q -- core.txt
 git -C "$d" switch -q -c other
 cu "$d"; [[ "$rc" != 0 ]] || fail "on another branch: should fail"
-assert_contains "$out" "git switch main" "another branch: says how to fix"
+assert_contains "$out" "git checkout main" "another branch: says how to fix"
 git -C "$d" switch -q main
 git -C "$d" branch -q upgrade/core-v1.2.0
 cu "$d"; [[ "$rc" != 0 ]] || fail "existing branch: should fail"
@@ -297,3 +297,46 @@ cu "$d"; refused "failing pre-commit hook" "$d" "$h"
 assert_eq "main" "$(git -C "$d" branch --show-current)" "failing hook: back on main"
 assert_eq "" "$(git -C "$d" status --porcelain)" "failing hook: nothing left over"
 assert_contains "$out" "hook" "failing hook: says a hook may be why"
+
+# main ahead of origin (a commit not pushed yet): pulling would not help.
+d="$(org_clone)"
+echo ours > "$d/environments/dev/ours.txt"
+git -C "$d" add -A && git -C "$d" commit -qm ours
+h="$(git -C "$d" rev-parse HEAD)"
+cu "$d"; refused "main ahead of origin" "$d" "$h"
+assert_contains "$out" "not on origin" "ahead of origin: says so"
+[[ "$out" != *"pull --ff-only"* ]] || fail "ahead of origin: must not suggest git pull ($out)"
+
+# A plain (lightweight) local tag on upstream's commit is fine.
+d="$(org_clone)"
+git -C "$d" fetch -q --no-tags upstream main
+git -C "$d" tag v1.2.0 'FETCH_HEAD^{commit}'
+cu "$d"
+assert_eq "0" "$rc" "lightweight tag on the right commit: succeeds ($out)"
+assert_eq "upgrade/core-v1.2.0" "$(git -C "$d" branch --show-current)" "lightweight tag: branch made"
+
+# Interrupted during the merge (Ctrl-C): everything is undone. The hook
+# sends SIGINT to the command itself while git is merging.
+d="$(org_clone)"; h="$(git -C "$d" rev-parse HEAD)"
+printf '#!/bin/sh\nkill -INT "$(/bin/ps -o ppid= -p "$PPID" | tr -d " ")"\n' > "$d/.git/hooks/pre-merge-commit"
+chmod +x "$d/.git/hooks/pre-merge-commit"
+cu "$d"; refused "interrupted" "$d" "$h"
+assert_eq "main" "$(git -C "$d" branch --show-current)" "interrupted: back on main"
+assert_eq "" "$(git -C "$d" status --porcelain)" "interrupted: nothing left over"
+assert_contains "$out" "nterrupted" "interrupted: says so"
+
+# Messages.
+d="$(org_clone)"
+rc=0; out="$(cd "$d" && PATH="$minbin" "$root/bin/quarantine" core 2>&1)" || rc=$?
+[[ "$rc" != 0 ]] || fail "core with no subcommand: should fail"
+[[ "$out" != *"''"* ]] || fail "core with no subcommand: no empty name in quotes ($out)"
+git -C "$d" switch -q --detach
+cu "$d"
+assert_contains "$out" "you are on a detached HEAD" "detached HEAD: not quoted like a branch"
+git -C "$d" switch -q main
+d="$(org_clone "$(own_origin)")"
+echo 9.0.0 > "$d/VERSION"
+git -C "$d" commit -qam "Ahead of upstream" && git -C "$d" push -q origin main
+cu "$d"
+assert_eq "0" "$rc" "VERSION newer than upstream: succeeds ($out)"
+assert_contains "$out" "newest release on upstream is v1.2.0" "VERSION newer than upstream: names upstream's newest"

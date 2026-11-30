@@ -55,8 +55,9 @@ The CLI needs the environment's age key (`/opt/quarantine/keys/age-<env>.txt`),
 the running Zitadel container and the local Docker daemon. None of these exist
 on a laptop, and the age key must not be copied off the VM. To use the CLI,
 SSH to the VM. The one exception is [`core update`](core.md), which takes a
-platform release into your repository on your laptop. `install.sh` is for provisioning a new Debian/Ubuntu **host**;
-see [Stand up a new environment](../guides/environments/new-environment.md).
+platform release into your repository on your laptop.
+
+`install.sh` is for provisioning a new Debian/Ubuntu **host**; see [Stand up a new environment](../guides/environments/new-environment.md).
 :::
 
 ## Requirements

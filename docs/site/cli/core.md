@@ -25,11 +25,11 @@ bin/quarantine core update v1.7.0     # one release (1.7.0 works too)
 
 ## What it does
 
-1. Checks that you are on `main`, with nothing uncommitted, and that `main`
-   is the same as `origin`'s `main`.
-2. Checks that the repository has the `upstream` remote (the public
-   platform), and looks up its releases: tags like `v1.3.0`. Your own tags
-   and pre-releases are never taken.
+1. Checks that you are on `main`, with nothing uncommitted, and that the
+   repository has the `upstream` remote (the public platform).
+2. Checks that `main` is the same as `origin`'s `main`, then looks up the
+   releases on `upstream`: tags like `v1.3.0`. Your own tags and
+   pre-releases are never taken.
 3. Reads your current version from `VERSION` and refuses a release that is
    not newer.
 4. Makes the branch `upgrade/core-v1.7.0` and merges the release into it with
@@ -41,6 +41,7 @@ bin/quarantine core update v1.7.0     # one release (1.7.0 works too)
 
 When it refuses, or a merge or commit fails, it leaves your branches and
 files as they were (it may have fetched from GitHub) and says how to fix it.
+That holds for Ctrl-C during the merge too.
 
 ## Next steps
 
@@ -60,9 +61,11 @@ That deploys dev. Deploy prod by hand once dev looks right; see
 
 | Error | Fix |
 |---|---|
-| `you are on '...'; run this on main` | `git switch main` |
+| `you are on ...; run this on main` | `git checkout main` |
 | `main has changes that are not committed` | Commit or stash them (`git status`) |
-| `main is not the same as origin's main` | `git pull --ff-only` |
+| `main is behind origin's main` | `git pull --ff-only` |
+| `main has commits that are not on origin` | Put them through a pull request first |
+| `main and origin's main have both moved on` | Put your commits through a pull request, then `git pull --ff-only` |
 | `no 'upstream' remote` | `git remote add upstream https://github.com/QuarantineAl/platform.git` |
 | `upstream has no release v...` | Check the version on the [releases page](https://github.com/QuarantineAl/platform/releases) |
 | `... is not newer` | You already have it |

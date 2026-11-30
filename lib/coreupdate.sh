@@ -66,7 +66,7 @@ cu_by_hand_notes() {
 # back to main, so the person starts again from where they were.
 cu_undo() {
   git merge --abort 2>/dev/null || git reset -q --hard
-  git switch -q main
+  git checkout -q main
   git branch -q -D "$1"
 }
 
@@ -86,7 +86,8 @@ cmd_core() {
   case "${1:-}" in
     update) shift; cu_update "$@" ;;
     -h|--help|help) core_usage ;;
-    *) core_usage >&2; die "unknown 'core' subcommand: '${1:-}'" ;;
+    "") core_usage >&2; die "say what to do, like: quarantine core update" ;;
+    *) core_usage >&2; die "unknown 'core' subcommand: '$1'" ;;
   esac
 }
 
@@ -114,7 +115,9 @@ cu_update() {
 
   local branch
   branch="$(git symbolic-ref --short -q HEAD || true)"
-  [[ "$branch" == "main" ]] || die "you are on '${branch:-a detached HEAD}'; run this on main: git switch main"
+  local where="'${branch}'"
+  [[ -n "$branch" ]] || where="a detached HEAD"
+  [[ "$branch" == "main" ]] || die "you are on ${where}; run this on main: git checkout main"
   ! git rev-parse -q --verify MERGE_HEAD >/dev/null || die "a merge is in progress; finish it or run 'git merge --abort' first"
   # Staged or not: a merge could overwrite or swallow them.
   [[ -z "$(git status --porcelain --untracked-files=no)" ]] \
@@ -126,16 +129,26 @@ cu_update() {
 
   log "checking that main matches origin"
   git fetch -q origin main || die "could not fetch main from origin"
-  [[ "$(git rev-parse HEAD)" == "$(git rev-parse FETCH_HEAD)" ]] \
-    || die "main is not the same as origin's main. Run 'git pull --ff-only' first (commits of your own go through a pull request)."
+  local ours theirs
+  ours="$(git rev-parse HEAD)"
+  theirs="$(git rev-parse FETCH_HEAD)"
+  if [[ "$ours" != "$theirs" ]]; then
+    git merge-base --is-ancestor "$ours" "$theirs" \
+      && die "main is behind origin's main. Run 'git pull --ff-only' first."
+    git merge-base --is-ancestor "$theirs" "$ours" \
+      && die "main has commits that are not on origin. Put them through a pull request first, so the upgrade starts from what is on origin."
+    die "main and origin's main have both moved on. Put your own commits through a pull request, then run 'git pull --ff-only'."
+  fi
 
   # Releases are tags on upstream. Asking upstream (not the local tag list)
   # leaves out tags of your own.
   log "looking up releases on upstream"
   local remote_tags names tag
-  remote_tags="$(git ls-remote --tags --refs upstream)" \
+  # Without --refs, an annotated tag also has a "refs/tags/T^{}" line with
+  # the commit it points at.
+  remote_tags="$(git ls-remote --tags upstream)" \
     || die "could not list tags on upstream ($(git remote get-url upstream))"
-  names="$(sed 's#.*refs/tags/##' <<< "$remote_tags")"
+  names="$(grep -v '\^{}$' <<< "$remote_tags" | sed 's#.*refs/tags/##')"
   if [[ -n "$want" ]]; then
     tag="v${want#v}"
     [[ "$tag" =~ $CU_TAG_RE ]] || die "'${want}' is not a version like v1.3.0"
@@ -152,7 +165,11 @@ cu_update() {
     || die "VERSION does not hold a version like 1.2.0. Is this a platform repo?"
   if ! cu_version_gt "$target" "$current"; then
     if [[ -z "$want" ]]; then
-      log "you are on ${current}, the newest release. Nothing to do."
+      if [[ "$target" == "$current" ]]; then
+        log "you are on ${current}, the newest release. Nothing to do."
+      else
+        log "you are on ${current}; the newest release on upstream is ${tag}. Nothing to do."
+      fi
       return 0
     fi
     die "you are on ${current}; ${tag} is not newer"
@@ -163,15 +180,16 @@ cu_update() {
     || die "branch ${new} already exists. Switch to it, or delete it (git branch -D ${new}) and run this again."
 
   # A tag of the same name that you made yourself must not be merged by
-  # mistake: it has to be the same commit as upstream's.
-  local sha
-  sha="$(awk -v r="refs/tags/${tag}" '$2 == r { print $1 }' <<< "$remote_tags")"
-  if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null \
-    && [[ "$(git rev-parse "refs/tags/${tag}")" != "$sha" ]]; then
-    die "your local tag ${tag} is not upstream's ${tag}. Delete it (git tag -d ${tag}) and run this again."
+  # mistake: it has to point at the same commit as upstream's.
+  local commit
+  commit="$(awk -v r="refs/tags/${tag}" '$2 == r || $2 == r "^{}" { c = $1 } END { print c }' <<< "$remote_tags")"
+  if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+    [[ "$(git rev-parse "refs/tags/${tag}^{commit}")" == "$commit" ]] \
+      || die "your local tag ${tag} is not upstream's ${tag}. Delete it (git tag -d ${tag}) and run this again."
+  else
+    log "fetching ${tag} from upstream"
+    git fetch -q upstream "refs/tags/${tag}:refs/tags/${tag}" || die "could not fetch ${tag} from upstream"
   fi
-  log "fetching ${tag} from upstream"
-  git fetch -q upstream "refs/tags/${tag}:refs/tags/${tag}" || die "could not fetch ${tag} from upstream"
 
   # Already merged but VERSION is older: the release was reverted. Merging
   # again would do nothing.
@@ -179,11 +197,14 @@ cu_update() {
     die "${tag} is already in main's history, but VERSION says ${current}: it was reverted. To take it again, revert the revert (see 'Go back' in the upgrade guide)."
   fi
 
-  git switch -q -c "$new"
+  git checkout -q -b "$new"
+  # Ctrl-C from here until the deploy workflow is committed: undo it all.
+  trap 'trap - INT TERM HUP; cu_undo "$new"; die "interrupted. Nothing was changed: you are back on main."' INT TERM HUP
   log "merging ${tag} into ${new}"
   if ! git merge -q --no-ff --no-edit "$tag" >&2; then
     local files
     files="$(git diff --name-only --diff-filter=U)"
+    trap - INT TERM HUP
     cu_undo "$new"
     [[ -n "$files" ]] || die "the merge failed (see git's message above; a git hook can be the cause). Nothing was changed: you are back on main."
     die "${tag} changes the same lines as your repo in:
@@ -201,10 +222,12 @@ https://github.com/QuarantineAl/platform/blob/main/docs/site/guides/organization
     sed '1,/^$/d' "$example" > .github/workflows/deploy.yml
     git add .github/workflows/deploy.yml
     if ! git diff --cached --quiet && ! git commit -q -m "Copy the deploy workflow from ${tag}" >&2; then
+      trap - INT TERM HUP
       cu_undo "$new"
       die "committing the copied deploy workflow failed (see git's message above; a git hook can be the cause). Nothing was changed: you are back on main."
     fi
   fi
+  trap - INT TERM HUP
 
   local notes_file
   notes_file="$(mktemp)"
@@ -227,6 +250,6 @@ Next:
   5. Merge it with "Create a merge commit" (not squash or rebase). That
      deploys dev; deploy prod by hand once dev looks right.
 
-To drop this instead: git switch main && git branch -D ${new}
+To drop this instead: git checkout main && git branch -D ${new}
 NEXT
 }

@@ -5,6 +5,29 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.6.3
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+- `quarantine core update`, the laptop command that takes a release:
+  - When `main` has commits not yet on origin, it now says so, instead of
+    suggesting `git pull --ff-only`.
+  - A plain local tag on the same commit as upstream's release is used,
+    not refused.
+  - Ctrl-C during the merge undoes it and goes back to `main`, like a
+    failed merge.
+  - It uses `git checkout`, so it also works with git older than 2.23.
+  - Clearer messages for a detached HEAD, a missing subcommand and a
+    `VERSION` newer than upstream's newest release.
+
+### Do this by hand
+
+Nothing.
+
 ## 1.6.2
 
 ### Changed
