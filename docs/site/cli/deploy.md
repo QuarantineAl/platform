@@ -72,7 +72,8 @@ files the server wrote. Then:
   previous release; run `quarantine deploy` again.
 - If the deploy was stopped (a signal), services may be half-started. It
   exits with the signal's code (see below). Run `quarantine deploy` again,
-  or `quarantine start`.
+  or `quarantine start` (not on a first deploy: with no `core/current`
+  there is no release for it to run).
 
 If step 9 cannot switch `core/current` after a good start, the deploy fails
 with `could not point core/current at <version>`. The org stays at the new
@@ -105,7 +106,8 @@ A deploy that is stopped puts the org back and prints:
 [quarantine] WARN: deploy interrupted: org put back at <commit>; services may be half-started; core/current still points at 1.8.0 — run 'quarantine deploy' again or 'quarantine start'
 ```
 
-It does not start the previous release again.
+It does not start the previous release again. On a first deploy (no
+`core/current` yet) it says only `run 'quarantine deploy' again`.
 
 ## Errors
 

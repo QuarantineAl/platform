@@ -2082,14 +2082,16 @@ _deploy_fix_org() {
 # stop: put the org back, say what state is left, and exit with the
 # signal's code. It does not start the previous core again.
 _deploy_interrupted() {
-  local cur
+  local cur next="run 'quarantine deploy' again"
   cur="$(core_current || true)"
+  # 'quarantine start' needs a current core; a first deploy has none.
+  [[ -z "$cur" ]] || next+=" or 'quarantine start'"
   if ! _deploy_restore_org; then
     # In a subshell, so die prints but the exit code stays the signal's.
-    ( die "deploy interrupted; ${_DEPLOY_RESTORE_ERR}. Services may be half-started; core/current still points at ${cur:-nothing (first deploy)}. $(_deploy_fix_org), then run 'quarantine deploy' again or 'quarantine start'" ) || true
+    ( die "deploy interrupted; ${_DEPLOY_RESTORE_ERR}. Services may be half-started; core/current still points at ${cur:-nothing (first deploy)}. $(_deploy_fix_org), then ${next}" ) || true
     exit "$1"
   fi
-  warn "deploy interrupted: org put back at ${_DEPLOY_OLD_HEAD}; services may be half-started; core/current still points at ${cur:-nothing (first deploy)} — run 'quarantine deploy' again or 'quarantine start'"
+  warn "deploy interrupted: org put back at ${_DEPLOY_OLD_HEAD}; services may be half-started; core/current still points at ${cur:-nothing (first deploy)} — ${next}"
   exit "$1"
 }
 

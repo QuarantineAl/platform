@@ -342,6 +342,31 @@ case "$out" in *"org put back at"*) fail "signal: a failed restore must not say 
 assert_contains "$out" "Services may be half-started" "signal: a failed restore says services may be half-started"
 case "$out" in *"othing else was started"* | *"othing was started"*) fail "signal: a failed restore must not say nothing was started" ;; esac
 
+# signal_on_first_deploy: no core/current yet, so 'quarantine start' has no
+# core to run; the message offers only deploy.
+new_server
+echo TERM > "$STUB_FAIL_DIR/1.0.0-start-sig"
+"$cli" deploy > "$base/out.txt" 2>&1
+assert_eq 143 "$?" "first deploy: SIGTERM exits 143"
+out="$(cat "$base/out.txt")"
+assert_contains "$out" "core/current still points at nothing (first deploy) — run 'quarantine deploy' again" "first deploy: a signal points at deploy"
+case "$out" in *"quarantine start"*) fail "first deploy: a signal must not offer 'quarantine start'" ;; esac
+
+# signal_on_first_deploy_restore_fails: the same, when the org cannot be put back.
+new_server
+printf 'one\n' > "$laptop/note.txt"
+g -C "$laptop" add -A
+g -C "$laptop" commit -m "a note"
+g -C "$laptop" push origin main
+echo TERM > "$STUB_FAIL_DIR/1.0.0-start-sig"
+echo note.txt > "$STUB_FAIL_DIR/1.0.0-start-dirty"
+"$cli" deploy > "$base/out.txt" 2>&1
+assert_eq 143 "$?" "first deploy, failed restore: SIGTERM exits 143"
+out="$(cat "$base/out.txt")"
+assert_contains "$out" "could not put" "first deploy, failed restore: says the org is not back"
+assert_contains "$out" "then run 'quarantine deploy' again" "first deploy, failed restore: points at deploy"
+case "$out" in *"quarantine start"*) fail "first deploy, failed restore: must not offer 'quarantine start'" ;; esac
+
 # upgrade_refuses_pinned_layout
 new_server
 out="$("$cli" upgrade 2>&1)" && fail "upgrade must fail in the pinned layout"
