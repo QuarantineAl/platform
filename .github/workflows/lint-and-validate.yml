@@ -74,6 +74,7 @@ jobs:
             scripts/check-core-tree.sh
             scripts/install-deps.sh
             scripts/docs-relative-links.sh
+            scripts/release.sh
             lib/common.sh
             lib/catalog.sh
             lib/envfile.sh

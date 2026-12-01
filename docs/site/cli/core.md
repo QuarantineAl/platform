@@ -15,10 +15,10 @@ for you and stops before anything leaves your laptop. Pushing and opening
 the pull request stay with you, after you have read what the release asks
 you to do by hand.
 
-It is for the fork layout, where your repository is a copy of the
-platform. In the [pinned layout](../guides/organizations/pinned.md) there is
-nothing to merge: you change the pin instead
-([Upgrade](../guides/organizations/pinned.md#upgrade)).
+It works in both layouts. In the
+[pinned layout](../guides/organizations/pinned.md) it changes the pin (see
+[In a pinned repository](#in-a-pinned-repository)); in the fork layout,
+where your repository is a copy of the platform, it merges the release.
 
 The examples use the company QualiSoft and its repository
 `QualiSoft/platform`.
@@ -28,7 +28,40 @@ bin/quarantine core update            # the newest release
 bin/quarantine core update v1.8.0     # one release (1.8.0 works too)
 ```
 
-## What it does
+## In a pinned repository
+
+Your repository has no copy of the platform, so run the command from a
+clone of the release you pin, 1.10.0 or newer (the
+[check](../guides/organizations/pinned.md#check-your-repository) uses the
+same clone):
+
+```bash title="Laptop, in qualisoft-platform"
+../platform-core/bin/quarantine core update
+```
+
+1. Checks that you are on `main`, with nothing uncommitted, and that
+   `main` is the same as `origin`'s `main`.
+2. Looks up the releases at `core.source` in `quarantine.yaml` (the public
+   platform when it is not set) and refuses one that is not newer than
+   `core.version`.
+3. Makes the branch `upgrade/core-v1.11.0` with one commit. It sets
+   `core.version` and `core.commit` in `quarantine.yaml` to the release and
+   its commit, and moves every `uses:` line in `.github/workflows` that
+   calls the platform's workflows to the same release. A line that pins a
+   commit gets the new commit with `# v1.11.0` after it; a line that names
+   a tag gets the new tag. A `git clone --branch` of the platform there
+   (for the check in CI) gets the new tag too. It changes only files git
+   tracks, and keeps the comments in `quarantine.yaml`.
+4. Lists any workflow line that still names another release and that it
+   could not change (an owner written in other letter case, say), for you
+   to change by hand.
+5. Prints the "Do this by hand" part of every release from your version to
+   the new one, oldest first, and what to do next.
+
+Your own workflows that call the platform from another repository (an app
+repository's `deploy-app.yml`) are not in this one; change those by hand.
+
+## In a fork
 
 1. Checks that you are on `main`, with nothing uncommitted, and that the
    repository has the `upstream` remote (the public platform).
@@ -80,11 +113,12 @@ That deploys dev. Deploy prod by hand once dev looks right; see
 | `your local tag v... is not upstream's` | `git tag -d v...` and run again |
 | `... is already in main's history ... it was reverted` | Revert the revert instead; see [Go back](../guides/organizations/upgrade.md#go-back) |
 | `... changes the same lines as your repo in: ...` | The merge was undone. See [If git reports a conflict](../guides/organizations/upgrade.md#if-git-reports-a-conflict) |
-| `this repo pins the core in quarantine.yaml` | A later layout; change `core.version` and `core.commit` by hand |
+| `core.version in quarantine.yaml is ...` | Pinned layout: `core.version` must be a version like `1.9.0` |
+| `could not change core.version and core.commit` | Pinned layout: put both keys right under `core:`, as in [quarantine.yaml](../guides/organizations/pinned.md#quarantineyaml) |
 
 ## Before your repository has it
 
-Your repository runs the CLI from its own copy of the platform, so this
-command arrives with release 1.6.0. Take 1.6.0 itself with the steps in
+In a fork, your repository runs the CLI from its own copy of the platform,
+so this command arrives with release 1.6.0. Take 1.6.0 itself with the steps in
 [Take a platform update](../guides/organizations/upgrade.md#take-a-release);
 use the command from then on.

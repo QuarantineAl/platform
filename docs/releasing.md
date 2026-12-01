@@ -13,7 +13,52 @@ something themselves, and write that step under "Do this by hand". Raise
 
 ## Steps
 
-Below, the new version is `1.1.0`. Change it to yours.
+`scripts/release.sh` does the steps below and checks each one. It runs on
+the bash macOS ships with and needs `git`, plus `gh` to publish. Below, the
+new version is `1.1.0`. Change it to yours.
+
+**1. Prepare the release pull request.** In a checkout of the core, on an
+up-to-date `main`:
+
+```bash
+scripts/release.sh prepare 1.1.0
+```
+
+It makes the branch `release/v1.1.0`, writes `VERSION`, moves the release
+tags in `docs/site` to `v1.1.0`, adds an empty entry to the top of
+`CHANGELOG.md`, and lists the pull requests merged since the last release.
+Write the entry from that list (see [The changelog entry](#the-changelog-entry)),
+replacing every `TODO(release)` line. Then:
+
+```bash
+bash tests/run.sh
+git commit -am "Release 1.1.0"
+git push -u origin release/v1.1.0
+```
+
+Open the pull request and merge it once CI passes.
+
+**2. Publish.** Back on `main`:
+
+```bash
+git switch main && git pull --ff-only
+scripts/release.sh publish 1.1.0
+```
+
+It refuses unless `VERSION` is `1.1.0`, the changelog entry has every
+heading and no `TODO(release)` left, and `lint-and-validate` passed on that
+commit. Then it tags the commit `v1.1.0`, pushes the tag, publishes the
+GitHub release with the entry as its notes, and prints the commit that
+organizations pin. Open the release page and check the notes.
+
+It refuses before pushing anything when the account `gh` uses cannot push
+to the repository (`gh auth switch`). If creating the release fails after
+the tag is pushed, fix the cause and run the same command again: it sees
+the tag on `origin` at `main`'s commit and creates only the release.
+
+## What the script does
+
+These are the details behind each step, if you need to do one by hand.
 
 **1. Bump `VERSION` and write the changelog entry**, in one pull request to
 `main`. On your laptop, in a checkout of the core:
@@ -47,6 +92,8 @@ grep -rlE --include='*.md' '(--branch |platform/|\.yml@)v[0-9]+\.[0-9]+\.[0-9]+'
   | xargs sed -i.bak -E 's#(--branch |platform/|\.yml@)v[0-9]+\.[0-9]+\.[0-9]+#\1v1.1.0#g'
 find docs/site -name '*.md.bak' -delete
 ```
+
+### The changelog entry
 
 Add the entry at the top of [CHANGELOG.md](../CHANGELOG.md), under the
 introduction. The headings, in this order: Added, Changed, Removed, Fixed,
@@ -92,8 +139,8 @@ git push origin v1.1.0
 **3. Publish the release** with the changelog entry as its notes:
 
 ```bash
-awk -v v="## 1.1.0" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > release-notes.md
-gh release create v1.1.0 --title v1.1.0 --notes-file release-notes.md
+scripts/release.sh notes 1.1.0 > release-notes.md
+gh release create v1.1.0 --verify-tag --title v1.1.0 --notes-file release-notes.md
 rm release-notes.md
 ```
 

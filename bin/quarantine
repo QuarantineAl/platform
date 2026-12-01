@@ -2743,10 +2743,12 @@ Commands:
   destroy                 Stop and remove all containers (volumes kept).
 
 On a laptop, in your organization's repo (needs only git):
-  core update [vX.Y.Z]    Take a platform release: make the branch
-                          upgrade/core-vX.Y.Z, merge the release into it
-                          and print its "Do this by hand" notes. No
-                          version: the newest release. Pushes nothing.
+  core update [vX.Y.Z]    Take a platform release on the branch
+                          upgrade/core-vX.Y.Z: change the pin in
+                          quarantine.yaml and the workflows (pinned repo),
+                          or merge the release (fork). Prints its "Do this
+                          by hand" notes. No version: the newest release.
+                          Pushes nothing.
 
 In CI or on a laptop (needs docker and yq, no secrets):
   check [--org <path>] [--env <env>]...
