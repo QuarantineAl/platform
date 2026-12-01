@@ -5,6 +5,26 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.10.1
+
+### Changed
+
+- Nothing.
+
+### Fixed
+
+- An OIDC app created before the platform gave apps the refresh-token
+  grant could not refresh its sessions: Zitadel refused with "grant_type
+  refresh_token not allowed", and once the id_token expired (12 hours)
+  the app rejected the person until they signed in again. `quarantine
+  start` now adds the grant to every existing app that lacks it, and
+  leaves the app's other grant types as they are.
+
+### Do this by hand
+
+Nothing. The next deploy adds the grant where it is missing; its log says
+"allowed refresh tokens on Zitadel application" for each app it changed.
+
 ## 1.10.0
 
 ### Added
