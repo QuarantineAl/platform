@@ -106,10 +106,14 @@ core_usage() {
 Usage: quarantine core update [vX.Y.Z]
 
 Run on your laptop, in your organization's platform repo, on an up-to-date
-main. Takes a platform release: makes the branch upgrade/core-vX.Y.Z,
-merges the release into it, copies the deploy workflow, and prints the
-"Do this by hand" notes of every release it brings in. Pushes nothing.
-With no version it takes the newest release on the 'upstream' remote.
+main. Takes a platform release on the new branch upgrade/core-vX.Y.Z and
+prints the "Do this by hand" notes of every release it brings in. Pushes
+nothing. With no version it takes the newest release.
+
+A repo that pins the core (core: in quarantine.yaml) gets a commit that
+changes core.version and core.commit, and the same release in the uses:
+lines of its workflows. Any other repo gets the release merged in, from
+the 'upstream' remote, and the deploy workflow copied.
 USAGE
 }
 
@@ -137,13 +141,6 @@ cu_update() {
     || die "not in a git repo: run this in your organization's platform repo"
   cd "$top" || die "could not go to ${top}"
 
-  # Later, an organization's repo will pin the core in its own
-  # quarantine.yaml instead of merging it. Taking a release is then a change
-  # of that pin, which this version does not do yet.
-  if [[ -f quarantine.yaml ]] && grep -qE '^core:' quarantine.yaml; then
-    die "this repo pins the core in quarantine.yaml; this version of the CLI only merges releases. Change core.version and core.commit there by hand."
-  fi
-
   local branch
   branch="$(git symbolic-ref --short -q HEAD || true)"
   local where="'${branch}'"
@@ -153,10 +150,6 @@ cu_update() {
   # Staged or not: a merge could overwrite or swallow them.
   [[ -z "$(git status --porcelain --untracked-files=no)" ]] \
     || die "main has changes that are not committed; commit or stash them first (see git status)"
-
-  git remote get-url upstream >/dev/null 2>&1 \
-    || die "no 'upstream' remote. Add the public platform first:
-  git remote add upstream https://github.com/QuarantineAl/platform.git"
 
   log "checking that main matches origin"
   git fetch -q origin main || die "could not fetch main from origin"
@@ -171,6 +164,17 @@ cu_update() {
   git branch my-changes && git reset --hard origin/main"
     die "main and origin's main have both moved on. Put your own commits through a pull request, then run 'git pull --ff-only'."
   fi
+
+  # A pinned repo names the release in quarantine.yaml (core:) instead of
+  # merging it: taking a release is a change of that pin.
+  if cu_is_pinned; then
+    cu_update_pinned "$want"
+    return
+  fi
+
+  git remote get-url upstream >/dev/null 2>&1 \
+    || die "no 'upstream' remote. Add the public platform first:
+  git remote add upstream https://github.com/QuarantineAl/platform.git"
 
   # Releases are tags on upstream. Asking upstream (not the local tag list)
   # leaves out tags of your own.
@@ -282,6 +286,188 @@ Next:
   4. gh pr create --fill
   5. Merge it with "Create a merge commit" (not squash or rebase). That
      deploys dev; deploy prod by hand once dev looks right.
+
+To drop this instead: git checkout main && git branch -D ${new}
+NEXT
+}
+
+# ---------------------------------------------------------------------------
+# Pinned layout: the repo names its release in quarantine.yaml
+# ---------------------------------------------------------------------------
+
+# Where the core comes from when quarantine.yaml has no core.source (the
+# same default as lib/orgfile.sh, which needs yq; this file must not).
+CU_DEFAULT_SOURCE="https://github.com/QuarantineAl/platform.git"
+
+# cu_is_pinned — quarantine.yaml has a top-level core: block.
+cu_is_pinned() {
+  [[ -f quarantine.yaml ]] && grep -qE '^core:[[:space:]]*(#.*)?$' quarantine.yaml
+}
+
+# cu_pin_get <key> — core.<key> from quarantine.yaml, read without yq: the
+# indented "key: value" line in the core: block. Quotes and comments are
+# dropped. Prints nothing when the key is not there.
+cu_pin_get() {
+  awk -v k="$1" '
+    /^core:[[:space:]]*(#.*)?$/ { in_core = 1; next }
+    in_core && /^[^[:space:]#]/ { in_core = 0 }
+    in_core {
+      line = $0
+      sub(/[[:space:]]#.*/, "", line)
+      if (match(line, "^[[:space:]]+" k ":[[:space:]]*")) {
+        v = substr(line, RLENGTH + 1)
+        gsub(/["\047[:space:]]/, "", v)
+        print v
+        exit
+      }
+    }' quarantine.yaml
+}
+
+# cu_pin_set <key> <value> — set core.<key> in quarantine.yaml, keeping the
+# line's indentation and the rest of the file. Fails when the key is not
+# there.
+cu_pin_set() {
+  local tmp
+  tmp="$(mktemp)"
+  awk -v k="$1" -v val="$2" '
+    /^core:[[:space:]]*(#.*)?$/ { in_core = 1; print; next }
+    in_core && /^[^[:space:]#]/ { in_core = 0 }
+    in_core && !done && match($0, "^[[:space:]]+" k ":") {
+      print substr($0, 1, RLENGTH) " " val
+      done = 1
+      next
+    }
+    { print }' quarantine.yaml > "$tmp" || { rm -f "$tmp"; return 1; }
+  # cat, not mv: the file keeps its own mode.
+  cat "$tmp" > quarantine.yaml
+  rm -f "$tmp"
+  [[ "$(cu_pin_get "$1")" == "$2" ]]
+}
+
+# cu_github_slug <source> — owner/repo of a GitHub URL, or nothing.
+cu_github_slug() {
+  sed -nE 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)##p' <<< "$1" \
+    | sed -E 's#/+$##; s#\.git$##' | grep -E '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || true
+}
+
+# cu_pin_workflows <slug> <tag> <commit> — in .github/workflows, move every
+# `uses: <slug>/.github/workflows/<file>@<ref>` to the new release: a
+# commit stays a commit (with "# <tag>" after it), a tag stays a tag.
+# Prints the files it changed.
+cu_pin_workflows() {
+  local slug_re f tmp
+  slug_re="$(sed 's/[.]/\\./g' <<< "$1")"
+  for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+    [[ -f "$f" ]] || continue
+    tmp="$(mktemp)"
+    sed -E \
+      -e "s~(${slug_re}/\.github/workflows/[A-Za-z0-9_.-]+)@[0-9a-f]{40}([[:space:]]*#[[:space:]]*v[0-9]+\.[0-9]+\.[0-9]+)?~\1@${3} # ${2}~g" \
+      -e "s~(${slug_re}/\.github/workflows/[A-Za-z0-9_.-]+)@v[0-9]+\.[0-9]+\.[0-9]+~\1@${2}~g" \
+      "$f" > "$tmp"
+    if ! git diff --no-index --quiet -- "$f" "$tmp" >/dev/null 2>&1; then
+      cat "$tmp" > "$f"
+      printf '%s\n' "$f"
+    fi
+    rm -f "$tmp"
+  done
+}
+
+# cu_update_pinned [version] — take a release in a pinned repo: a branch
+# that changes core.version and core.commit, and the same release in the
+# workflows' uses: lines. Called by cu_update on a clean main that matches
+# origin.
+cu_update_pinned() {
+  local want="$1" current source slug
+  current="$(cu_pin_get version)"
+  [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || die "core.version in quarantine.yaml is '${current}', not a version like 1.2.0"
+  source="$(cu_pin_get source)"
+  source="${source:-$CU_DEFAULT_SOURCE}"
+
+  log "looking up releases on ${source}"
+  local remote_tags names tag
+  remote_tags="$(git ls-remote --tags "$source")" || die "could not list tags on ${source}"
+  names="$(awk '{ print $2 }' <<< "$remote_tags" | grep -v '\^{}$' | sed 's#^refs/tags/##')"
+  if [[ -n "$want" ]]; then
+    tag="v${want#v}"
+    [[ "$tag" =~ $CU_TAG_RE ]] || die "'${want}' is not a version like v1.3.0"
+    grep -qxF "$tag" <<< "$names" \
+      || die "${source} has no release ${tag}. Its newest: $(grep -E "$CU_TAG_RE" <<< "$names" | sed 's/^v//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 5 | sed 's/^/v/' | tr '\n' ' ')"
+  else
+    tag="$(cu_newest_tag <<< "$names")"
+    [[ -n "$tag" ]] || die "${source} has no releases (tags like v1.2.0)"
+  fi
+
+  local target="${tag#v}"
+  if ! cu_version_gt "$target" "$current"; then
+    if [[ -z "$want" ]]; then
+      log "you are on ${current}; the newest release is ${tag}. Nothing to do."
+      return 0
+    fi
+    die "you are on ${current}; ${tag} is not newer"
+  fi
+
+  local new="upgrade/core-${tag}" commit
+  ! git rev-parse -q --verify "refs/heads/${new}" >/dev/null \
+    || die "branch ${new} already exists. Switch to it, or delete it (git branch -D ${new}) and run this again."
+  commit="$(awk -v r="refs/tags/${tag}" '
+    $2 == r { plain = $1 }
+    $2 == r "^{}" { peeled = $1 }
+    END { print (peeled != "" ? peeled : plain) }' <<< "$remote_tags")"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "could not read the commit of ${tag} on ${source}"
+
+  # The release's changelog, for its "Do this by hand" notes. A throwaway
+  # repo, so this one gets no objects or shallow marks from the core.
+  local tmpgit notes_file
+  tmpgit="$(mktemp -d)"
+  notes_file="$(mktemp)"
+  if git init -q --bare "$tmpgit" \
+     && git -C "$tmpgit" fetch -q --depth 1 "$source" "refs/tags/${tag}" 2>/dev/null; then
+    git -C "$tmpgit" show "FETCH_HEAD:CHANGELOG.md" > "$notes_file" 2>/dev/null || : > "$notes_file"
+  fi
+  rm -rf "$tmpgit"
+
+  trap 'cu_interrupted "$new"' INT TERM HUP
+  git checkout -q -b "$new" || cu_fail "$new" "could not make the branch ${new}."
+  cu_pin_set version "$target" && cu_pin_set commit "$commit" \
+    || cu_fail "$new" "could not change core.version and core.commit in quarantine.yaml. Nothing was changed: you are back on main."
+  local slug changed=""
+  slug="$(cu_github_slug "$source")"
+  if [[ -n "$slug" ]]; then
+    changed="$(cu_pin_workflows "$slug" "$tag" "$commit")"
+  fi
+  local f added=1
+  git add quarantine.yaml || added=0
+  while IFS= read -r f; do
+    [[ -z "$f" ]] || git add -- "$f" || added=0
+  done <<< "$changed"
+  { (( added )) && git commit -q -m "Take platform ${tag}" >&2; } \
+    || cu_fail "$new" "committing the new pin failed (see git's message above; a git hook can be the cause). Nothing was changed: you are back on main."
+  trap - INT TERM HUP
+
+  printf '\nOn the new branch %s: core.version %s and core.commit %s\n' "$new" "$target" "$commit"
+  printf '(you were on %s) in quarantine.yaml' "$current"
+  if [[ -n "$changed" ]]; then
+    printf ', and %s in:\n%s\n' "$tag" "$(sed 's/^/  /' <<< "$changed")"
+  elif [[ -n "$slug" ]]; then
+    printf '. No workflow names %s/.github/workflows/...; check that yours call the same release.\n' "$slug"
+  else
+    printf '. %s is not on GitHub: change the release in your workflows yourself.\n' "$source"
+  fi
+  printf '\nDo this by hand, for every release from %s to %s, in order:\n\n' "$current" "$target"
+  if [[ -s "$notes_file" ]]; then
+    cu_by_hand_notes "$notes_file" "$current" "$target"
+  else
+    printf '(could not read CHANGELOG.md of %s: read the release notes)\n' "$tag"
+  fi
+  rm -f "$notes_file"
+  cat <<NEXT
+
+Next:
+  1. Do every step above that applies to you.
+  2. git push -u origin HEAD
+  3. gh pr create --fill
+  4. Merge it. That deploys dev; deploy prod by hand once dev looks right.
 
 To drop this instead: git checkout main && git branch -D ${new}
 NEXT

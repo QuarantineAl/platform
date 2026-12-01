@@ -182,7 +182,21 @@ An upgrade is a pull request that changes `core.version` and `core.commit`
 together. Read the release note of every release in between first,
 especially "Do this by hand"
 ([releases page](https://github.com/QuarantineAl/platform/releases)).
-Below, `X.Y.Z` is the new release.
+From release 1.9.1, [`core update`](../../cli/core.md#in-a-pinned-repository)
+makes that change for you, from the clone you use for the check:
+
+```bash title="Laptop, in qualisoft-platform"
+git switch main && git pull
+git -C ../platform-core fetch --depth 1 origin tag vX.Y.Z && git -C ../platform-core checkout -q vX.Y.Z
+../platform-core/bin/quarantine core update vX.Y.Z
+```
+
+It makes the branch `upgrade/core-vX.Y.Z`, changes `core.version`,
+`core.commit` and the `uses:` lines, and prints the "Do this by hand"
+notes. Then push and open the pull request. Merging it deploys dev; deploy
+prod by hand once dev looks right.
+
+To do it by hand instead (`X.Y.Z` is the new release):
 
 ```bash title="Laptop, in qualisoft-platform"
 git switch main && git pull
@@ -192,10 +206,6 @@ git ls-remote https://github.com/QuarantineAl/platform.git 'refs/tags/vX.Y.Z^{}'
 
 Put the new version and that commit in `quarantine.yaml`, and the same tag
 in `deploy.yml`'s `uses:` line. Then commit, push and open the pull request.
-Merging it deploys dev; deploy prod by hand once dev looks right.
-
-`quarantine core update` is for the fork layout. In the pinned layout the
-pin is the update.
 
 ### Let Renovate open the pull request
 
