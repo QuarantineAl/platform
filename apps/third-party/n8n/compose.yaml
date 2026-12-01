@@ -180,7 +180,7 @@ services:
   # only ever gates the admin router; it has no path-exception concept of
   # its own to configure.
   oauth2-proxy-n8n:
-    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.3
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
     container_name: quarantine-oauth2-proxy-n8n
     restart: unless-stopped
     # The process can never gain more rights than it started with.
