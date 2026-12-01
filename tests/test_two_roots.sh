@@ -70,6 +70,14 @@ assert_contains "$bare" ".sops.yaml not found at $base/bare-org/.sops.yaml" "ini
 [[ ! -e "$base/bare-org/environments" ]] || fail "init must not create an environment before the .sops.yaml check"
 [[ ! -e "$base/bare-org/.quarantine-locks" ]] || fail "init must not take a lock before the .sops.yaml check"
 [[ ! -e "$QUARANTINE_KEYS_DIR" ]] || fail "init must not create a key before the .sops.yaml check"
+# install.sh --org writes a config with only org: before init runs. init
+# then sets up that folder (and checks its .sops.yaml first), not the
+# CLI's own folder.
+printf 'org: %s\n' "$base/bare-org" > "$base/org-only.yaml"
+bare="$(QUARANTINE_CONFIG_FILE="$base/org-only.yaml" "$link" init --env dev --domain example.test --email ops@example.test 2>&1 || true)"
+assert_contains "$bare" ".sops.yaml not found at $base/bare-org/.sops.yaml" "init uses the config's org: folder"
+[[ ! -e "$core/environments" && ! -e "$core/.quarantine-locks" ]] || fail "init with org: in the config leaves the core folder alone"
+[[ ! -e "$QUARANTINE_KEYS_DIR" ]] || fail "init with org: in the config creates no key before the .sops.yaml check"
 unset QUARANTINE_KEYS_DIR
 # A repo: that points nowhere gets the clear error, not "unknown command".
 # The lookup falls back to the CLI's own folder, which has the stray command.

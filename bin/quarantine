@@ -181,7 +181,8 @@ age key is yet present on this host):
 preflight, age key restore-or-generate, environment creation from
 _template, initial secrets generate-or-restore, writes
 /opt/quarantine/quarantine.yaml, and a best-effort (non-blocking) DNS check.
---org-dir: the organization's repo to set up (default: this CLI's own folder).
+--org-dir: the organization's repo to set up (default: org: in an existing
+config, as install.sh --org writes it, else this CLI's own folder).
 EOF
 }
 
@@ -201,7 +202,14 @@ cmd_init() {
     esac
   done
 
-  # Absolute, since it is written to the config as `repo:`.
+  # install.sh --org writes org: before init runs: use that folder.
+  if [[ "$org_dir_given" == 0 && -f "$QUARANTINE_CONFIG_FILE" ]]; then
+    local cfg_org
+    cfg_org="$(yq_get "$QUARANTINE_CONFIG_FILE" '.org')"
+    [[ -z "$cfg_org" ]] || { org_dir="$cfg_org"; org_dir_given=1; }
+  fi
+
+  # Absolute, since it is written to the config as `repo:` or `org:`.
   local org_root
   org_root="$(cd -P "$org_dir" >/dev/null 2>&1 && pwd)" || die "--org-dir not found: ${org_dir}"
   # With --org-dir, fail before anything is created. (Without it, the
@@ -209,8 +217,10 @@ cmd_init() {
   if [[ "$org_dir_given" == 1 ]]; then
     [[ -f "${org_root}/.sops.yaml" ]] || die ".sops.yaml not found at ${org_root}/.sops.yaml"
   fi
-  _same_folder "$org_root" "$QUARANTINE_HOME" \
-    || warn "the organization folder is not the CLI's folder: 'quarantine start' will not work in this layout yet"
+  # One folder with core and org: repo: (fork layout). Separate folders:
+  # org: (pinned layout, the core is a release under core/).
+  local org_key=org
+  _same_folder "$org_root" "$QUARANTINE_HOME" && org_key=repo
   [[ -d "${QUARANTINE_CORE}/.git" ]] || warn "no ${QUARANTINE_CORE}/.git found — proceeding anyway, but 'quarantine upgrade' needs a git checkout"
   # init runs before any config exists, so load_config has not done this.
   catalog_init "$QUARANTINE_CORE" "$org_root"
@@ -320,7 +330,7 @@ cmd_init() {
 
   mkdir -p "$(dirname "$QUARANTINE_CONFIG_FILE")"
   cat > "$QUARANTINE_CONFIG_FILE" <<EOF
-repo: ${org_root}
+${org_key}: ${org_root}
 env: ${env_name}
 domain: ${domain}
 email: ${email}
