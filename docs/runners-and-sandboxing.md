@@ -30,11 +30,12 @@ that, and closes most of the security gap between the two approaches.
   environments' Docker sockets or age keys.
 
 - **Implementation home**: the runner pool's compose fragment lives at
-  `infra/ci/github-runner/` in the platform core. The `_template/` has its
-  include line commented out, since not every environment needs a runner;
-  `quarantine runner configure --org <your GitHub org>` uncomments it in
-  that environment's `compose.yaml` and writes the organization and runner
-  groups to `environments/<env>/settings.env`. The CLI sets each
+  `infra/ci/github-runner/` in the platform core. It is off in a new
+  environment, since not every environment needs a runner;
+  `quarantine runner configure --org <your GitHub org>` turns it on
+  (`runner: true` in that environment's `manifest.yaml`, and the include
+  line in its `compose.yaml` if it still has one) and writes the
+  organization and runner groups to `environments/<env>/settings.env`. The CLI sets each
   environment's `RUNNER_LABELS` (`quarantine-dev` / `quarantine-prod`).
   Registration secrets (the runner PAT) live in that environment's own
   `secrets.sops.yaml`, encrypted with that environment's own age key —
@@ -42,8 +43,10 @@ that, and closes most of the security gap between the two approaches.
   versa.
 
 - **Two runners per environment**: `runner` takes app deploys and PR
-  sandboxes; `runner-platform-deploy` takes only the platform's own
-  `deploy.yml`. It is registered in its own runner group,
+  sandboxes; `runner-platform-deploy` takes only your platform repo's
+  deploy workflow: `deploy.yml` in the fork layout, or, in the pinned
+  layout, the workflow (any file name) that calls the platform's
+  `deploy-platform.yml`. It is registered in its own runner group,
   `RUNNER_GROUP_DEPLOY` in `settings.env`, set by
   `quarantine runner configure --deploy-group <group>`. Both runners carry
   the same labels, so the label alone does not pick this runner; the group
@@ -57,7 +60,7 @@ that, and closes most of the security gap between the two approaches.
   |---|---|
   | Runner compute (the container running the agent) | this repo, `infra/ci/`, one instance per environment |
   | Runner registration/permissions | GitHub org runner groups: `RUNNER_GROUP` for app repos (restricted to first-party repos, public-repo access off, fork-PR approval required), and `RUNNER_GROUP_DEPLOY` listing only the platform repo |
-  | Reusable workflow definitions | the org's `.github` repo |
+  | Reusable workflow definitions | this repo's `.github/workflows/` (`deploy-platform.yml`, `deploy-app.yml`, `pr-sandbox-up.yml`, `pr-sandbox-down.yml`), from platform 1.8.0 |
   | Thin workflow callers | each app repo, calling the reusable workflows above |
 
   There is deliberately **no separate CI/CD repo**. Deployment logic is

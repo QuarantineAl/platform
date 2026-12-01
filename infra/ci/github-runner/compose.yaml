@@ -1,10 +1,12 @@
 # infra/ci/github-runner/compose.yaml — one shared, ephemeral GitHub Actions
 # runner pool per environment, for ALL that environment's first-party app
 # CI. Never fork PRs — those stay on GitHub-hosted runners (see
-# docs/runners-and-sandboxing.md). Switched on per environment: the line
-# that includes this file is commented out in
-# environments/_template/compose.yaml, and `quarantine runner configure`
-# uncomments it in that environment's own compose.yaml. Off by default
+# docs/runners-and-sandboxing.md). Switched on per environment by
+# `quarantine runner configure`: it sets `runner: true` in the environment's
+# manifest.yaml (a generated compose file then includes this file), and, in
+# an environment that still has its own compose.yaml, uncomments the line
+# that includes this file (it is commented out in
+# environments/_template/compose.yaml). Off by default
 # because not every environment (e.g. a client install) wants a runner,
 # and unlike an ordinary catalog app this service has docker.sock, i.e.
 # root-equivalent access to whatever host it runs on.
@@ -29,10 +31,11 @@
 # at an identical path, for a related but distinct reason: DooD only gives
 # this container the ABILITY to talk to the host's Docker daemon — it does
 # not share arbitrary host directories into this container's own filesystem.
-# The reusable workflows (QuarantineAl/.github) `cd` into
-# /opt/quarantine/repo to git pull and run `quarantine`/`docker compose`
-# against the real platform checkout, and `bin/quarantine` itself also reads
-# host-only siblings of repo/ that live outside git on purpose:
+# The reusable workflows run the server's own `quarantine` against the
+# organization's checkout (/opt/quarantine/org and the release in
+# /opt/quarantine/core/current in the pinned layout, /opt/quarantine/repo in
+# the fork layout), and `bin/quarantine` itself also reads host-only
+# siblings of that checkout that live outside git on purpose:
 # quarantine.yaml (QUARANTINE_CONFIG_FILE, see load_config) and
 # keys/age-<env>.txt (QUARANTINE_KEYS_DIR, see lib/common.sh's age_key_path —
 # deliberately never committed). Mounting repo/ or quarantine.yaml alone
@@ -103,34 +106,37 @@ services:
       - /opt/quarantine:/opt/quarantine
 
   # Second, isolated instance of the exact same image, for exactly one
-  # caller: this repo's own .github/workflows/deploy.yml. That
-  # workflow runs directly (not as a QuarantineAl/.github reusable
-  # workflow), so unlike every app's deploy — evaluated against the
-  # CALLING repo, which is private for every app here — its self-hosted
-  # eligibility is evaluated against THIS repo, which is public. GitHub
-  # refuses to dispatch a public repo's job to a runner group unless that
-  # group opts in via allows_public_repositories, and the shared
-  # `first-party` group above deliberately does not (it is visibility=all,
-  # so opting it in would hand every current AND FUTURE public repo in the
-  # org runner access, not just this one repo's own trusted push-to-main
-  # trigger) — confirmed live: deploy.yml's job sat `queued`
-  # forever against an online, idle, correctly-labeled `first-party`
-  # runner, because GitHub never offered it the job at all.
+  # caller: the organization's own platform deploy workflow. In the fork
+  # layout that is .github/workflows/deploy.yml (copied from
+  # deploy.yml.example), which runs directly in the organization's repo. In
+  # the pinned layout it is the organization's workflow that calls this
+  # repo's reusable deploy-platform.yml, under any file name. Either way
+  # GitHub decides which runner may take the job from the organization's
+  # repo, not from this one.
   #
-  # Fixed with a dedicated `platform-deploy` runner group instead of
-  # loosening `first-party`: visibility=selected, listing ONLY this repo,
-  # allows_public_repositories=true (see docs/adding-an-app.md's org setup
-  # notes, or `gh api orgs/QuarantineAl/actions/runner-groups`). A runner
-  # can only ever belong to ONE group, so this had to be a genuinely
-  # separate runner, not a re-group of the shared one above — moving the
-  # shared runner into `platform-deploy` would have taken it (and every
-  # app deploy that depends on it) out of `first-party` entirely.
+  # Why a separate runner: a platform deploy runs `quarantine deploy` or
+  # `quarantine upgrade`, which reconcile the whole server, so it must not
+  # share a pool with app deploys and PR sandboxes. Label-matching cannot
+  # keep them apart (see below), so this runner sits in its own runner
+  # group, RUNNER_GROUP_DEPLOY, whose repository list holds ONLY the
+  # organization's platform repo. A runner can only ever belong to ONE
+  # group, so this had to be a genuinely separate runner, not a re-group of
+  # the shared one above.
   #
-  # Same LABELS var as the shared runner on purpose: deploy.yml
+  # If that repo is public, the group also needs
+  # allows_public_repositories: GitHub never offers a public repo's job to
+  # a group without it. Confirmed live: such a deploy sat `queued` forever
+  # next to an online, idle, correctly-labelled app runner. Opting the
+  # shared app group in instead would hand runner access to every current
+  # AND FUTURE public repo it lists, so only this group opts in. A private
+  # platform repo (the usual case, and the one the pinned layout expects)
+  # needs no such setting.
+  #
+  # Same LABELS var as the shared runner on purpose: the deploy job
   # requests plain `quarantine-dev`/`quarantine-prod`, identical to every
   # app's own deploy, and label-matching alone can't distinguish this
   # runner from the shared one — only group membership does that, which is
-  # exactly why `platform-deploy`'s repo allowlist (this repo only) is the
+  # exactly why this group's repo allowlist (the platform repo only) is the
   # thing actually keeping the two pools from overlapping in practice.
   #
   # Own RUNNER_WORKDIR: never share a bind-mounted work directory between
