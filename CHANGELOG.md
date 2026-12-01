@@ -5,6 +5,37 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.10.0
+
+### Added
+
+- `quarantine core update` works in a repository that pins the core
+  (`core:` in `quarantine.yaml`). On a new branch it changes
+  `core.version` and `core.commit`, moves the platform's `uses:` and
+  `git clone --branch` lines in `.github/workflows` to the same release,
+  and prints the "Do this by hand" notes of the releases in between. Run
+  it from your clone of the platform; see
+  [core update](docs/site/cli/core.md#in-a-pinned-repository).
+- `scripts/release.sh prepare|publish` for maintainers of the core
+  ([docs/releasing.md](docs/releasing.md)).
+
+### Changed
+
+- Newer images, all patch or minor releases: Traefik 3.7.9 to 3.8.0,
+  Postgres 17.10 to 17.12, oauth2-proxy 7.15.3 to 7.15.6 (n8n and Uptime
+  Kuma), the SigNoz collector 0.144.17 to 0.144.19, Portainer 2.44.0 to
+  2.45.4. Each container is recreated by the next deploy.
+- Dependabot opens update pull requests for these images, one per image.
+  It skips major versions of Postgres and ClickHouse.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing.
+
 ## 1.9.0
 
 ### Added
