@@ -108,6 +108,8 @@ jobs:
             tests/test_check.sh
             tests/test_stop_removed_services.sh
             tests/test_qcompose.sh
+            tests/test_migrate_to_pinned.sh
+            tests/test_install_pinned.sh
           )
           # The organization's extensions are picked up by folder, so a new
           # one is linted without editing this list.
