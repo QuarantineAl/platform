@@ -11,6 +11,7 @@ source "$root/lib/envfile.sh"
 source "$root/lib/extensions.sh"
 source "$root/lib/catalog.sh"
 
+# shellcheck disable=SC2034 # read by the code eval'd from bin/quarantine
 QUARANTINE_HOME="$root"
 eval "$(sed -n '/^QUARANTINE_CORE=/,/^export QUARANTINE_CORE/p; /^req_secret() {/,/^}/p; /^traefik_tracing() {/,/^}/p; /^generate_env_file() {/,/^}/p' "$root/bin/quarantine")"
 declare -F generate_env_file >/dev/null || fail "generate_env_file not found in bin/quarantine"
@@ -29,6 +30,7 @@ core:
   oauth2_proxy: {cookie_secret: c}
 YAML
 
+# shellcheck disable=SC2034 # read by generate_env_file
 DOMAIN=example.test ACME_EMAIL=ops@example.test
 QUARANTINE_CATALOG_FILE="$org/catalog.yaml"
 ( generate_env_file "$org" dev "$HARNESS_TMP/secrets.yaml" "$org/environments/dev/manifest.yaml" ) >/dev/null 2>&1 \
