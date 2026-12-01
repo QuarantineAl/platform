@@ -36,12 +36,12 @@ environment's secrets. It holds **IAM_OWNER and ORG_OWNER**: it can do
 anything. Load it only on the VM, into a variable, inside a throwaway shell:
 
 ```bash title="VM, as root"
-cd /opt/quarantine/repo
+cd /opt/quarantine/org                 # fork layout: /opt/quarantine/repo
 bash                                   # helpers may call exit; keep your login shell safe
-source lib/common.sh
+source /opt/quarantine/core/current/lib/common.sh   # fork layout: source lib/common.sh
 ENV="$(yq '.env' /opt/quarantine/quarantine.yaml)"
 DOMAIN="$(yq '.domain' /opt/quarantine/quarantine.yaml)"
-PLAIN="$(secrets_decrypt_to_tmpfs /opt/quarantine/repo "$ENV")"
+PLAIN="$(secrets_decrypt_to_tmpfs "$PWD" "$ENV")"
 ZITADEL_PAT="$(secrets_get "$PLAIN" '.core.zitadel.provisioner_pat')"
 shred -u "$PLAIN"
 

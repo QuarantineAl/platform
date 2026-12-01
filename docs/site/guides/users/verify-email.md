@@ -51,17 +51,17 @@ shell when done.
 error, so source them in a subshell, not your login shell.
 
 ```bash title="On the VM, as root"
-cd /opt/quarantine/repo
+cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo
 bash
 ```
 
 **2. Load the provisioner token and a request helper.**
 
 ```bash
-source lib/common.sh
+source /opt/quarantine/core/current/lib/common.sh   # fork layout: source lib/common.sh
 ENV="$(yq '.env' /opt/quarantine/quarantine.yaml)"
 DOMAIN="$(yq '.domain' /opt/quarantine/quarantine.yaml)"
-PLAIN="$(secrets_decrypt_to_tmpfs /opt/quarantine/repo "$ENV")"
+PLAIN="$(secrets_decrypt_to_tmpfs "$PWD" "$ENV")"
 ZITADEL_PAT="$(secrets_get "$PLAIN" '.core.zitadel.provisioner_pat')"
 shred -u "$PLAIN"
 
