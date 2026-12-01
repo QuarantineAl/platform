@@ -201,7 +201,9 @@ setup_docker() {
 
   # 1. live-restore, which Docker reads on reload: nothing restarts.
   if ! _live_restore_on; then
-    daemon_json_live_restore_only "$file" | _write_file "$file" 644 || true
+    local live_only
+    live_only="$(daemon_json_live_restore_only "$file")"
+    _write_file "$file" 644 <<< "$live_only" || true
     systemctl reload docker
     if ! _wait_for 10 _live_restore_on; then
       if [[ -n "$saved" ]]; then mv "$saved" "$file"; else rm -f "$file"; fi
@@ -214,7 +216,7 @@ setup_docker() {
   # 2. Log limits, which Docker reads only on restart. With live-restore on,
   #    the containers keep running while Docker restarts.
   before="$(docker ps -q | wc -l | tr -d ' ')"
-  printf '%s\n' "$desired" | _write_file "$file" 644 || true
+  _write_file "$file" 644 <<< "$desired" || true
   if ! systemctl restart docker || ! _wait_for 60 _docker_up; then
     warn "Docker did not restart with the new settings; putting the old ones back"
     _restore_daemon_json "$file" "$saved"
@@ -237,8 +239,8 @@ report_unlimited() {
 
 setup_journal() {
   local file="${HOST_ROOT}/etc/systemd/journald.conf.d/quarantine.conf"
-  if printf '# Written by quarantine host setup.\n[Journal]\nSystemMaxUse=%s\n' "$JOURNAL_MAX" \
-    | _write_file "$file" 644; then
+  # Not through a pipe: _write_file must be able to stop the whole script.
+  if _write_file "$file" 644 < <(printf '# Written by quarantine host setup.\n[Journal]\nSystemMaxUse=%s\n' "$JOURNAL_MAX"); then
     systemctl restart systemd-journald
     log "system journal capped at ${JOURNAL_MAX}"
   else

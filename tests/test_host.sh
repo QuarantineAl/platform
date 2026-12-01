@@ -273,3 +273,10 @@ for line in \
   "/usr/libexec/docker/cli-plugins/docker-compose compose logs -f"; do
   if grep -qE "$busy_pattern" <<< "$line"; then fail "busy wrongly matches: $line"; fi
 done
+
+# A file that cannot be written stops setup; it never reports success.
+fresh_host
+mkdir -p "$HOSTR/etc/systemd"
+: > "$HOSTR/etc/systemd/journald.conf.d"   # a file where a folder must go
+if out="$(setup)"; then fail "setup succeeds although the journald setting could not be written: $out"; fi
+case "$out" in *"already in place"*) fail "a failed write is reported as already in place: $out" ;; esac
