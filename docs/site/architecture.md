@@ -275,7 +275,7 @@ See [Deploys](guides/apps/deploy.md) and
 flowchart TB
   catalog["catalog.yaml + catalog.org.yaml<br/>every app: compose_path, subdomain,<br/>needs_db, needs_oidc, generated_secrets"]
   manifest["environments/&lt;env&gt;/manifest.yaml<br/>apps + versions for this env"]
-  compose["environments/&lt;env&gt;/compose.yaml<br/>include: infra/* + apps/*"]
+  compose["environments/&lt;env&gt;/compose.generated.yaml<br/>platform services + manifest apps"]
   secrets["environments/&lt;env&gt;/secrets.sops.yaml<br/>(encrypted)"]
   start{{quarantine start}}
   env[".env (generated, git-ignored)"]
@@ -289,8 +289,12 @@ flowchart TB
 - `catalog.yaml` (shared apps) and `catalog.org.yaml` (the organization's own
   apps) declare every app once. Each app's compose fragment puts its
   services behind a Compose **profile** named after the app.
-- `environments/<env>/compose.yaml` includes the infra fragments and every app
-  fragment that environment might run.
+- `quarantine start` writes `environments/<env>/compose.generated.yaml`:
+  the platform's services and every app in the manifest, with your
+  overrides on top. An environment that still has its own
+  `environments/<env>/compose.yaml` (possible in the fork layout) uses that
+  file instead. See
+  [how the compose file is put together](guides/organizations/overrides.md#how-the-compose-file-is-put-together).
 - `manifest.yaml` is the desired state: which profiles to activate, and which
   `<APP>_VERSION` image tag to export.
 - `quarantine start` provisions databases and OIDC clients for manifest apps,
