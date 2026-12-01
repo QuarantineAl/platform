@@ -17,8 +17,8 @@ On each VM, as root. With the example organization QualiSoft:
 
 | | dev | prod |
 |---|---|---|
-| Binary | `/usr/local/bin/quarantine` (symlink into the repo) | same |
-| Repository | `/opt/quarantine/repo`, a checkout of your platform repo (for example `QualiSoft/platform`) on `main` | same |
+| Binary | `/usr/local/bin/quarantine` (symlink into the platform release, or into the repo in the fork layout) | same |
+| Repository | `/opt/quarantine/org`, a checkout of your platform repo (for example `QualiSoft/platform`) on `main`; `/opt/quarantine/repo` in the fork layout | same |
 | Config | `/opt/quarantine/quarantine.yaml` | same |
 | Acts on | environment `dev`, domain `dev.qualisoft.example` | environment `prod`, domain `qualisoft.example` |
 
@@ -40,17 +40,18 @@ quarantine version
 The config file decides which environment a command touches:
 
 ```yaml title="/opt/quarantine/quarantine.yaml (dev)"
-repo: /opt/quarantine/repo
+org: /opt/quarantine/org
 env: dev
 domain: dev.qualisoft.example
 email: admin@qualisoft.example
 ```
 
-In the [pinned layout](../guides/organizations/pinned.md) the config
-says `org: /opt/quarantine/org` instead of `repo:`, your repository is at
-`/opt/quarantine/org`, and the binary links to
+That is the [pinned layout](../guides/organizations/pinned.md): your
+repository is at `/opt/quarantine/org`, and the binary links to
 `/opt/quarantine/core/current/bin/quarantine`, the platform release your
-repository pins.
+repository pins. In the fork layout the config says
+`repo: /opt/quarantine/repo` instead of `org:`, and the binary links to
+`/opt/quarantine/repo/bin/quarantine`.
 
 Set `QUARANTINE_CONFIG_FILE` to point at a different config. CI does this
 explicitly (`QUARANTINE_CONFIG_FILE=/opt/quarantine/quarantine.yaml`) because

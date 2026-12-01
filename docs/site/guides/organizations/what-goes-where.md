@@ -6,47 +6,67 @@ sidebar:
 ---
 
 Your organization runs the platform from its own private repository, for
-example `QualiSoft/platform`. That repository started as a copy of a
-platform release, and the public platform repository,
-[QuarantineAl/platform](https://github.com/QuarantineAl/platform), is a
-second git remote in it, called `upstream`. This page uses two words for
-the two halves of your repository:
+example `QualiSoft/platform`. This page uses two words for the files
+involved:
 
-- **The platform**: the files that came from `upstream`. A platform update
-  replaces them.
+- **The platform**: the files of a platform release, from the public
+  repository [QuarantineAl/platform](https://github.com/QuarantineAl/platform).
+  A platform update replaces them.
 - **Yours**: the files you add. No platform update touches them.
+
+Where the platform's files live depends on the layout:
+
+- **Pinned layout** (what [Use the platform for your organization](start.md)
+  sets up): your repository holds only your own files. `quarantine.yaml`
+  names one platform release, and each server fetches that release into
+  `/opt/quarantine/core/<version>`. See [Pin a platform release](pinned.md).
+- **Fork layout** (older, works until platform 2.0.0): your repository is a
+  copy of a platform release plus your own files, with the public platform
+  as a second git remote called `upstream`. You take an update by merging
+  it ([Take a platform update](upgrade.md)).
 
 ## The one rule
 
-Never edit a platform file in your repository. The platform never edits
-yours.
+Never edit a platform file. The platform never edits yours.
 
-That rule is what keeps updates simple. A platform update is a git merge
-(see [Take a platform update](upgrade.md)). If you changed a platform file
-and the update changes the same lines, git stops with a conflict, and you
-have to sort it out by hand every time.
+In the pinned layout the platform's files are not in your repository, and
+the release on the server is a clean copy that a deploy refuses to use if
+it was changed. In the fork layout they are in your repository, and an
+update is a git merge: if you changed a platform file and the update
+changes the same lines, git stops with a conflict, and you have to sort it
+out by hand every time.
 
 Everything you normally need (your own apps, settings, secrets, commands)
 has a place of its own, listed below.
 
 ## Who owns which path
 
-| Path | Owner | What goes here |
-|---|---|---|
-| `bin/`, `lib/`, `provisioners/`, `scripts/`, `install.sh` | Platform | The `quarantine` command and its helpers |
-| `infra/` | Platform | Compose files for the shared services: Traefik, Zitadel, Postgres, the GitHub runners |
-| `defaults.env` | Platform | Values you may change per environment in `settings.env` ([below](#settings)) |
-| `catalog.yaml`, `apps/third-party/` | Platform | Shared apps anyone can switch on, such as Uptime Kuma, Vaultwarden and n8n |
-| `environments/_template/` | Platform | What `quarantine init` copies when it creates an environment |
-| `docs/`, `tests/`, `README.md`, `LICENSE`, `VERSION` | Platform | Documentation, tests, and the platform version |
-| `.github/workflows/lint-and-validate.yml`, `verify-secrets-encrypted.yml`, `deploy.yml.example`, `.github/dependabot.yml`, `.gitignore`, `renovate.json` | Platform | Checks that run on every pull request, and the example deploy workflow |
-| `environments/<env>/` | Yours | Everything about one environment (`dev`, `prod`): which apps run, settings, encrypted secrets |
-| `quarantine.yaml` | Yours | Settings for the whole repository: `schema: 1`, `disable:` to leave out a platform service ([Change a platform service](overrides.md)), and `core:` when you pin a platform release instead of keeping a copy ([Pin a platform release](pinned.md)) |
-| `catalog.org.yaml` | Yours | Catalog entries for your own apps, in the same format as `catalog.yaml` |
-| `apps/first-party/<app>/` | Yours | The compose file of each of your own apps |
-| `extensions/` | Yours | Your own `quarantine` commands and hooks ([below](#your-own-commands-and-hooks)) |
-| `.sops.yaml` | Yours | Which encryption key belongs to which environment. `quarantine init` adds a rule for each environment. |
-| `.github/workflows/deploy.yml` | Yours | Your copy of `deploy.yml.example`, without its header comment. A check fails if the two differ, so do not edit it; copy the example again after each platform update ([Take a platform update](upgrade.md#take-a-release)). |
+Your files, in both layouts:
+
+| Path | What goes here |
+|---|---|
+| `environments/<env>/` | Everything about one environment (`dev`, `prod`): which apps run, settings, encrypted secrets |
+| `quarantine.yaml` | Settings for the whole repository: `core:` with the platform release you pin (pinned layout, [Pin a platform release](pinned.md)), `schema: 1`, and `disable:` to leave out a platform service ([Change a platform service](overrides.md)) |
+| `catalog.org.yaml` | Catalog entries for your own apps, in the same format as the platform's `catalog.yaml` |
+| `apps/first-party/<app>/` | The compose file of each of your own apps |
+| `extensions/` | Your own `quarantine` commands and hooks ([below](#your-own-commands-and-hooks)) |
+| `.sops.yaml` | Which encryption key belongs to which environment. `quarantine init` adds a rule for each environment. |
+| `.github/workflows/deploy.yml` | Your deploy workflow. Pinned layout: you write it; it calls the platform's `deploy-platform.yml` ([Deploys](pinned.md#deploys)). Fork layout: your copy of `deploy.yml.example`, without its header comment. There a check fails if the two differ, so do not edit it; copy the example again after each platform update ([Take a platform update](upgrade.md#take-a-release)). |
+| `.gitignore` | Pinned layout: yours, started from the platform's. Fork layout: the platform's (below). |
+
+The platform's files. In the pinned layout they are in the release on each
+server, never in your repository. In the fork layout they are also in your
+repository:
+
+| Path | What it is |
+|---|---|
+| `bin/`, `lib/`, `provisioners/`, `scripts/`, `install.sh` | The `quarantine` command and its helpers |
+| `infra/` | Compose files for the shared services: Traefik, Zitadel, Postgres, the GitHub runners |
+| `defaults.env` | Values you may change per environment in `settings.env` ([below](#settings)) |
+| `catalog.yaml`, `apps/third-party/` | Shared apps anyone can switch on, such as Uptime Kuma, Vaultwarden and n8n |
+| `environments/_template/` | What `quarantine init` copies when it creates an environment |
+| `docs/`, `tests/`, `README.md`, `LICENSE`, `VERSION` | Documentation, tests, and the platform version |
+| `.github/workflows/lint-and-validate.yml`, `verify-secrets-encrypted.yml`, `deploy.yml.example`, the reusable `deploy-*.yml` and `pr-sandbox-*.yml`, `.github/dependabot.yml`, `.gitignore`, `renovate.json` | Checks that run on pull requests, the example deploy workflow, and the workflows your repositories call |
 
 An **environment** is one server with its own domain, such as `dev` on
 `dev.qualisoft.example` and `prod` on `qualisoft.example`. Its folder holds:
@@ -54,12 +74,13 @@ An **environment** is one server with its own domain, such as `dev` on
 | File | What it is |
 |---|---|
 | `manifest.yaml` | Which apps run, and at which version. `quarantine app add` edits it. `runner: true` turns on the GitHub runners. |
-| `compose.yaml` | Which compose files make up the environment, written by hand. `quarantine init` copies it from the template. Optional: delete it and `quarantine start` writes `compose.generated.yaml` from the manifest instead ([Switch an environment](overrides.md#switch-an-environment-to-a-generated-compose-file)). |
-| `overrides/<component>.yaml` | Optional. Your changes to one platform compose file ([Change a platform service](overrides.md)). Used only when the environment has no `compose.yaml`; the same goes for `disable:`. |
-| `compose.generated.yaml` | Written by `quarantine start`; git-ignored, never edit it |
+| `.gitignore` | Written by `quarantine init`; keeps `compose.generated.yaml` out of git |
+| `compose.generated.yaml` | The environment's compose file, written by `quarantine start` from the manifest; git-ignored, never edit it |
+| `overrides/<component>.yaml` | Optional. Your changes to one platform compose file ([Change a platform service](overrides.md)) |
 | `settings.env` | Your plain settings ([below](#settings)) |
 | `secrets.sops.yaml` | The platform's secrets, encrypted |
 | `apps/<app>.sops.env` | Secrets you set for one app, encrypted |
+| `compose.yaml` | Fork layout only: which compose files make up the environment, written by hand. `quarantine init` copies it from the template in the fork layout. While it exists, `quarantine start` uses it instead of writing `compose.generated.yaml`, and ignores `overrides/` and `disable:`. Delete it to switch ([Switch an environment](overrides.md#switch-an-environment-to-a-generated-compose-file)). In the pinned layout `quarantine start` refuses to run while it exists. |
 
 ## Settings
 
@@ -204,8 +225,8 @@ on without its folders and says so.
 
 ## When you need to change the platform itself
 
-If something can only be done by changing a platform file, do not patch your
-copy. Open an issue or a pull request on
+If something can only be done by changing a platform file, do not patch it.
+Open an issue or a pull request on
 [QuarantineAl/platform](https://github.com/QuarantineAl/platform). Once the
 change is in a release, you get it with your next update, and nothing in
 your repository conflicts with it.

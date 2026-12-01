@@ -73,6 +73,22 @@ curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/main/install.
       QUARANTINE_REPO_URL=git@github.com:QualiSoft/platform.git bash
 ```
 
+That is the fork layout: one checkout at `/opt/quarantine/repo`. If your
+repository pins a platform release in `quarantine.yaml` (the
+[pinned layout](../organizations/pinned.md)), pass its SSH address with
+`--org` instead of `QUARANTINE_REPO_URL`:
+
+```bash title="New host, as root, pinned layout"
+curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/main/install.sh \
+  | sudo QUARANTINE_DEPLOY_KEY=/opt/quarantine/keys/repo_deploy_key \
+      bash -s -- --org git@github.com:QualiSoft/platform.git
+```
+
+It clones your repository to `/opt/quarantine/org`, fetches the release it
+pins to `/opt/quarantine/core/<version>`, links `/opt/quarantine/core/current`
+and `/usr/local/bin/quarantine` to it, and writes `org:` to
+`/opt/quarantine/quarantine.yaml`.
+
 To switch an existing checkout to a deploy key later, use
 [`quarantine repo use-deploy-key`](../../cli/lifecycle.md#repo-use-deploy-key).
 

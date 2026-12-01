@@ -10,10 +10,16 @@ Two different things reach a VM, by two routes:
 | What | Workflow | Trigger | Runs on |
 |---|---|---|---|
 | An app (new images) | App repo's caller → the platform's [`deploy-app.yml`](../../cli/app-deploy.md#the-deploy-app-workflow), or the app's own workflow | Merge to the app's deploy branch | `[self-hosted, quarantine-<env>]` |
-| The platform (your platform repo) | `.github/workflows/deploy.yml`, which you copy from [`deploy.yml.example`](https://github.com/QuarantineAl/platform/blob/main/.github/workflows/deploy.yml.example) | Push to `main` (dev only); manual dispatch for dev or prod | `[self-hosted, quarantine-<env>]` on the second runner, `runner-platform-deploy` |
+| The platform (your platform repo) | Pinned layout: your `deploy.yml`, which calls the platform's [`deploy-platform.yml`](../organizations/pinned.md#deploys). Fork layout: `.github/workflows/deploy.yml`, which you copy from [`deploy.yml.example`](https://github.com/QuarantineAl/platform/blob/main/.github/workflows/deploy.yml.example) | Push to `main` (dev only); manual dispatch for dev or prod | `[self-hosted, quarantine-<env>]` on the second runner, `runner-platform-deploy` |
 
 The runner label picks the **host**. Both runners mount `/opt/quarantine`, so
-the workflows act on the host's own checkout at `/opt/quarantine/repo`.
+the workflows act on the host's own copy of your repository and run the
+host's own `quarantine`:
+
+- In the [pinned layout](../organizations/pinned.md): your repository at
+  `/opt/quarantine/org`, and the platform release at
+  `/opt/quarantine/core/current`.
+- In the fork layout: the one checkout at `/opt/quarantine/repo`.
 
 The platform deploy runs on a second runner, `runner-platform-deploy`,
 registered in its own GitHub runner group: `RUNNER_GROUP_DEPLOY` in
@@ -184,7 +190,15 @@ with it, merge, then restore the host copy from `origin/main`. See
 
 ## Deploying by hand
 
-On the VM, the equivalent of a platform deploy is:
+On the VM, the equivalent of a platform deploy in the
+[pinned layout](../organizations/pinned.md) is:
+
+```bash
+git -C /opt/quarantine/org status --short    # must be clean
+quarantine deploy
+```
+
+In the fork layout:
 
 ```bash
 cd /opt/quarantine/repo
@@ -192,8 +206,7 @@ git status --short           # must be clean
 quarantine upgrade
 ```
 
-In the [pinned layout](../organizations/pinned.md), run
-[`quarantine deploy`](../../cli/deploy.md) instead of `upgrade`.
+See [`quarantine deploy`](../../cli/deploy.md).
 
 For an app, either re-run its workflow from GitHub, or run its last step
 with an image that is already in the registry:

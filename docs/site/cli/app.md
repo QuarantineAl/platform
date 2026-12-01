@@ -35,9 +35,12 @@ quarantine app add <name> [--version V]
 
 Adds a catalog app to `environments/<env>/manifest.yaml`, or updates its
 `version` if it is already there. It does **not** start anything: run
-`quarantine start` afterwards, and commit the manifest. A new app must
-already be listed under `include:` in `environments/<env>/compose.yaml`
-(`- path: ../../<compose_path>`); otherwise it stops with an error.
+`quarantine start` afterwards, and commit the manifest. In an environment
+that still has its own `environments/<env>/compose.yaml`, a new app must
+already be listed under `include:` there (`- path: ../../<compose_path>`);
+otherwise it stops with an error. An environment without one needs nothing
+more: the compose file `start` generates includes every app in the
+manifest.
 
 | Argument | Meaning |
 |---|---|
@@ -45,7 +48,6 @@ already be listed under `include:` in `environments/<env>/compose.yaml`
 | `--version V` | Image tag exported as `<APP>_VERSION` (`[A-Za-z0-9._-]+`), e.g. `dev`, `prod`, a commit SHA. Omit to use the compose fragment's default. |
 
 ```bash title="Pin billing on prod to an exact build (rollback), on the prod server"
-cd /opt/quarantine/repo
 quarantine app add billing --version <commit-sha>
 quarantine start
 ```

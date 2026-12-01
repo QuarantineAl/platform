@@ -37,7 +37,7 @@ platform/
 │
 ├── environments/
 │   ├── _template/                    # copied by `quarantine init` for new environments
-│   │   ├── compose.yaml               # include: graph assembling infra/ + apps/
+│   │   ├── compose.yaml               # include: graph; copied only in the fork layout (see below)
 │   │   ├── manifest.yaml              # desired state: which apps/versions are active
 │   │   └── secrets.example.yaml       # PLAINTEXT key-list template — see Secrets below
 │   └── <env>/                         # one per environment, created by `quarantine init` (not in the core)
@@ -117,9 +117,10 @@ never more than two levels deep:
   and `quarantine destroy` both still cover the profile unconditionally, so a
   stack running against a false flag stays visible and removable.
 - `ci/` — the self-hosted GitHub Actions runner pool (`github-runner/`).
-  Every environment gets its own pool, switched on in that
-  environment's `compose.yaml` (the template has the include commented
-  out; `quarantine runner configure` uncomments it) — see
+  Every environment gets its own pool, switched on by
+  `quarantine runner configure`: `runner: true` in the environment's
+  `manifest.yaml`, plus the include line in its `compose.yaml` if it still
+  has one (the template has that line commented out) — see
   `docs/runners-and-sandboxing.md` for the label/ownership model.
 
 **`apps/`** — catalog-managed applications, split by provenance:
@@ -189,16 +190,20 @@ config` validation of `environments/_template/compose.yaml` and every
 
 ## Core root and org root
 
-The CLI works with two folders. On every install today they are the same
-folder, so nothing changes. They can be different folders when an
-organization keeps its own files in its own repository.
+The CLI works with two folders. In the fork layout they are the same
+folder, `/opt/quarantine/repo`. In the pinned layout (platform 1.8.0 and
+newer) they differ: the core root is the release in use,
+`/opt/quarantine/core/<version>` (reached through `core/current`), and
+the org root is the organization's repository, `/opt/quarantine/org`. See
+[Pin a platform release](site/guides/organizations/pinned.md).
 
 - **Core root** is the folder the `quarantine` command lives in (also
   exported to extensions as `QUARANTINE_CORE`). The platform's own files
   are read from here: `lib/`, `provisioners/`, `catalog.yaml`,
   `environments/_template/`, `VERSION`, `infra/` and `apps/third-party/`.
-- **Org root** is the repository named by `repo:` in
-  `/opt/quarantine/quarantine.yaml` (`QUARANTINE_REPO`). The organization's
+- **Org root** is the repository named by `org:` (pinned layout) or
+  `repo:` (fork layout) in `/opt/quarantine/quarantine.yaml`
+  (`QUARANTINE_REPO`). The organization's
   files are read from here: `environments/<env>/`, `.sops.yaml`,
   `catalog.org.yaml`, `extensions/` and `.quarantine-locks/`.
 
@@ -206,10 +211,15 @@ organization keeps its own files in its own repository.
 root. Extension commands are looked up in the org root, and hooks and
 commands both get `QUARANTINE_CORE`.
 
-Not finished: assembling the compose files is still relative to the org
-root, so in a separated layout `quarantine start` does not work yet. That
-is the next step. `quarantine upgrade` also refuses while the two folders
-differ.
+An environment in a separated layout has no `compose.yaml`: `quarantine
+init` does not write one there, and `quarantine start` refuses to run while
+one exists, because a hand-written file includes platform files by relative
+path. `start` writes `compose.generated.yaml` from the manifest instead
+(`lib/assemble.sh`). In the fork layout `init` still copies the template's
+`compose.yaml`, and `start` uses it while it exists.
+
+`quarantine upgrade` refuses while the two folders differ; in the pinned
+layout `quarantine deploy` fetches and switches releases instead.
 
 ## Secrets
 

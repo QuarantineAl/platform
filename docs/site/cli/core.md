@@ -15,12 +15,17 @@ for you and stops before anything leaves your laptop. Pushing and opening
 the pull request stay with you, after you have read what the release asks
 you to do by hand.
 
+It is for the fork layout, where your repository is a copy of the
+platform. In the [pinned layout](../guides/organizations/pinned.md) there is
+nothing to merge: you change the pin instead
+([Upgrade](../guides/organizations/pinned.md#upgrade)).
+
 The examples use the company QualiSoft and its repository
 `QualiSoft/platform`.
 
 ```bash title="Laptop, in qualisoft-platform"
 bin/quarantine core update            # the newest release
-bin/quarantine core update v1.7.0     # one release (1.7.0 works too)
+bin/quarantine core update v1.8.0     # one release (1.8.0 works too)
 ```
 
 ## What it does
@@ -32,7 +37,7 @@ bin/quarantine core update v1.7.0     # one release (1.7.0 works too)
    pre-releases are never taken.
 3. Reads your current version from `VERSION` and refuses a release that is
    not newer.
-4. Makes the branch `upgrade/core-v1.7.0` and merges the release into it with
+4. Makes the branch `upgrade/core-v1.8.0` and merges the release into it with
    a merge commit.
 5. Copies `.github/workflows/deploy.yml.example` to `deploy.yml` again, in
    its own commit, if the release changed it.

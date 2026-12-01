@@ -83,7 +83,7 @@ On the VM, as root, from the repo. Prefer extracting a single key to dumping
 the file:
 
 ```bash title="VM"
-cd /opt/quarantine/repo
+cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo
 ENV="$(yq '.env' /opt/quarantine/quarantine.yaml)"
 SOPS_AGE_KEY_FILE=/opt/quarantine/keys/age-$ENV.txt \
   sops -d --extract '["apps"]["uptime-kuma"]["oidc_client_id"]' environments/$ENV/secrets.sops.yaml
@@ -99,9 +99,9 @@ To use a value in a script without it reaching your screen or shell history,
 use the CLI's helpers inside a throwaway subshell:
 
 ```bash title="VM"
-cd /opt/quarantine/repo && bash
-source lib/common.sh
-PLAIN="$(secrets_decrypt_to_tmpfs /opt/quarantine/repo "$(yq '.env' /opt/quarantine/quarantine.yaml)")"
+cd /opt/quarantine/org && bash     # fork layout: cd /opt/quarantine/repo && bash
+source /opt/quarantine/core/current/lib/common.sh   # fork layout: source lib/common.sh
+PLAIN="$(secrets_decrypt_to_tmpfs "$PWD" "$(yq '.env' /opt/quarantine/quarantine.yaml)")"
 VALUE="$(secrets_get "$PLAIN" '.apps["billing"].session_secret')"
 shred -u "$PLAIN"
 # ... use "$VALUE" ...
@@ -115,7 +115,7 @@ Hyphenated names need bracket syntax: `.apps["uptime-kuma"].oidc_client_id`.
 Set one key without opening an editor:
 
 ```bash title="VM: set the GHCR pull token"
-cd /opt/quarantine/repo
+cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo
 read -rs NEWVAL
 SOPS_AGE_KEY_FILE=/opt/quarantine/keys/age-dev.txt sops --config .sops.yaml \
   --set "[\"core\"][\"ghcr\"][\"pull_token\"] \"$NEWVAL\"" environments/dev/secrets.sops.yaml
@@ -144,7 +144,7 @@ payment provider key live in `environments/<env>/apps/billing.sops.env`. The
 CLI never reads the keys inside; only that app's containers see them.
 
 ```bash title="VM: create or edit an app's secrets file"
-cd /opt/quarantine/repo
+cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo
 mkdir -p environments/dev/apps   # sops cannot create the folder
 SOPS_AGE_KEY_FILE=/opt/quarantine/keys/age-dev.txt sops --config .sops.yaml \
   --input-type dotenv --output-type dotenv environments/dev/apps/billing.sops.env
@@ -176,7 +176,7 @@ something is generated; the CLI prints
 that change is on `main`:
 
 - the value exists **only on that VM**, and
-- `deploy.yml` refuses to deploy, and its `git merge` breaks once `main`
+- your deploy workflow refuses to deploy, and its `git merge` breaks once `main`
   touches the same file.
 
 Get it into git through a pull request. Copy every file the server
@@ -188,13 +188,14 @@ a password):
 ```bash title="Laptop, in your platform repo: copy every changed file and open a PR"
 git switch main && git pull
 git switch -c chore/dev-generated-files
-files=$(ssh <user>@<dev-server> sudo git -C /opt/quarantine/repo status --porcelain --untracked-files=all | cut -c4-)
+srv=/opt/quarantine/org   # fork layout: srv=/opt/quarantine/repo
+files=$(ssh <user>@<dev-server> sudo git -C $srv status --porcelain --untracked-files=all | cut -c4-)
 echo "$files"
 bad=$(printf '%s\n' "$files" | grep -v '^[A-Za-z0-9._/-]*$')
 if [ -n "$bad" ]; then
   echo "STOPPED. Not a plain file name, copy it by hand: $bad"
 else
-  ssh <user>@<dev-server> sudo tar -C /opt/quarantine/repo -cf - $files | tar -xf -
+  ssh <user>@<dev-server> sudo tar -C $srv -cf - $files | tar -xf -
   git add $files
   git commit -m "Commit files generated on dev"
   git push -u origin HEAD && gh pr create --fill
@@ -210,7 +211,7 @@ The secrets files you copy are still encrypted. After the PR merges, on the
 VM, as root:
 
 ```bash title="VM: check every changed file is on main, then catch up"
-cd /opt/quarantine/repo
+cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo
 git fetch origin
 changed=$(git status --porcelain --untracked-files=all | cut -c4-)
 ok=yes
