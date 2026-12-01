@@ -2023,6 +2023,238 @@ _deploy_fail() {
 }
 
 # ---------------------------------------------------------------------------
+# migrate-to-pinned
+# ---------------------------------------------------------------------------
+
+migrate_usage() {
+  cat <<'EOF'
+Usage: quarantine migrate-to-pinned [--ref <sha>]
+
+Run once per server to move it from the fork layout (repo: in the server
+config, core and org in one checkout at <root>/repo) to the pinned layout
+(org: <root>/org, core releases under <root>/core/). <root> is
+/opt/quarantine. It:
+  1. reads the core pin from the checkout's quarantine.yaml (or from
+     commit <sha> with --ref) and refuses without one;
+  2. stops nothing;
+  3. fetches that core release into <root>/core/<version>, then runs the
+     rest with it;
+  4. renames <root>/repo to <root>/org and leaves the link
+     <root>/repo -> org for older workflows;
+  5. points /usr/local/bin/quarantine at <root>/core/current/bin/quarantine;
+  6. changes repo: to org: in the server config;
+  7. runs 'quarantine deploy' (with --ref <sha> when given).
+keys/, tenants/ and everything else in <root> stay as they are. If it
+stops part way, run it again: done steps are skipped. Once done, running
+it again only deploys.
+EOF
+}
+
+# _in_container — true inside a container (like the CI runner), where
+# /usr/local/bin is the container's, not the server's.
+# QUARANTINE_IN_CONTAINER=1 or 0 overrides the check.
+_in_container() {
+  case "${QUARANTINE_IN_CONTAINER:-}" in
+    1) return 0 ;;
+    0) return 1 ;;
+  esac
+  [[ -e /.dockerenv ]]
+}
+
+# _migrate_checkout <root> — the fork checkout: <root>/repo before the
+# move, <root>/org after it. Dies on any other state.
+_migrate_checkout() {
+  local repo="$1/repo" org="$1/org" target
+  if [[ -L "$repo" ]]; then
+    target="$(readlink "$repo")"
+    [[ ( "$target" == org || "$target" == "$org" ) && -d "$org" && ! -L "$org" ]] \
+      || die "${repo} is a link to ${target}, not to ${org}; check it by hand"
+    printf '%s\n' "$org"
+  elif [[ -d "$repo" ]]; then
+    [[ ! -e "$org" && ! -L "$org" ]] \
+      || die "both ${repo} and ${org} exist; find out which one is the checkout in use and move the other away"
+    printf '%s\n' "$repo"
+  elif [[ -d "$org" && ! -L "$org" ]]; then
+    # Moved, but the run stopped before it made the repo link.
+    printf '%s\n' "$org"
+  else
+    die "no checkout at ${repo} or ${org}"
+  fi
+}
+
+# _migrate_bin_link <root> — points the quarantine command at
+# core/current. In a container (the CI runner) /usr/local/bin is not the
+# server's: it tries to fix the server's link through Docker, else says
+# what to run on the server.
+_migrate_bin_link() {
+  local want="$1/core/current/bin/quarantine"
+  local link="${QUARANTINE_BIN_LINK:-/usr/local/bin/quarantine}"
+  [[ -L "$link" && "$(readlink "$link")" == "$want" ]] && return 0
+  if _in_container; then
+    if _migrate_relink_via_docker "$want" "$link"; then
+      log "${link} on the server -> ${want}"
+    else
+      warn "running in a container: ${link} here is not the server's. On the server, run once: ln -sfn ${want} ${link}"
+    fi
+    return 0
+  fi
+  ln -sfn "$want" "$link" || die "could not point ${link} at ${want}"
+  log "${link} -> ${want}"
+}
+
+# _migrate_relink_via_docker <want> <link> — the runner container has the
+# server's Docker socket. Start a throwaway container from the runner's own
+# image (already on the server, so nothing is pulled) with the server's
+# folder of <link> mounted, and make the link there. Fails quietly when
+# this is not such a container.
+_migrate_relink_via_docker() {
+  local want="$1" link="$2" image
+  image="$(docker inspect --format '{{.Config.Image}}' "$(hostname)" 2>/dev/null)" || return 1
+  [[ -n "$image" ]] || return 1
+  docker run --rm --network none --entrypoint ln \
+    -v "$(dirname "$link"):/host-bin" "$image" \
+    -sfn "$want" "/host-bin/$(basename "$link")" >/dev/null 2>&1
+}
+
+# _migrate_write_config <org> — repo: becomes org: <org> in the server
+# config, in place. Writes a copy and renames it over the file, so the
+# config is never half-written.
+_migrate_write_config() {
+  local cfg="$QUARANTINE_CONFIG_FILE" tmp
+  tmp="$(mktemp "${cfg}.XXXXXX")" || return 1
+  if cp -p "$cfg" "$tmp" \
+    && ORG="$1" yq '(.repo | key) = "org" | .org = strenv(ORG)' "$cfg" > "$tmp" \
+    && mv "$tmp" "$cfg"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+cmd_migrate_to_pinned() {
+  local cont=0 ref=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --continue) cont=1; shift ;;
+      --ref)
+        [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] \
+          || die "--ref must be a full commit (40 hex characters), got '${2:-}'"
+        ref="$2"; shift 2 ;;
+      -h|--help) migrate_usage; return 0 ;;
+      *) migrate_usage >&2; die "unknown option for migrate-to-pinned: $1" ;;
+    esac
+  done
+  local -a deploy_args=()
+  [[ -z "$ref" ]] || deploy_args=(--ref "$ref")
+
+  [[ -f "$QUARANTINE_CONFIG_FILE" ]] || die "no config at ${QUARANTINE_CONFIG_FILE}"
+  QUARANTINE_ROOT="${QUARANTINE_ROOT:-/opt/quarantine}"
+  export QUARANTINE_ROOT QUARANTINE_CONFIG_FILE
+  local qroot="$QUARANTINE_ROOT"
+
+  # Already done: only deploy. Also fix the command link, in case an
+  # earlier run could not (it ran in a container).
+  if [[ "$(config_layout)" == pinned ]]; then
+    log "this server is already migrated (org: in ${QUARANTINE_CONFIG_FILE}); only running deploy"
+    _migrate_bin_link "$qroot"
+    exec "$0" deploy "${deploy_args[@]}"
+  fi
+
+  local repo env src
+  repo="$(yq_get "$QUARANTINE_CONFIG_FILE" '.repo')"
+  env="$(yq_get "$QUARANTINE_CONFIG_FILE" '.env')"
+  [[ -n "$repo" ]] || die "no repo: or org: in ${QUARANTINE_CONFIG_FILE}"
+  [[ -n "$env" ]] || die "no env: in ${QUARANTINE_CONFIG_FILE}"
+  [[ "${repo%/}" == "${qroot}/repo" ]] || _same_folder "$repo" "${qroot}/repo" \
+    || die "repo: in ${QUARANTINE_CONFIG_FILE} is ${repo}, but migrate-to-pinned only moves ${qroot}/repo"
+  src="$(_migrate_checkout "$qroot")"
+
+  if [[ "$cont" == 0 ]]; then
+    _migrate_fetch "$src" "$ref"
+    # _migrate_fetch exec's the fetched core; it never gets here.
+  fi
+
+  # --continue: from here on this is the fetched core/<version>, not the
+  # checkout that is about to move.
+  local version
+  version="$(basename "$QUARANTINE_HOME")"
+  [[ "$version" =~ $CORE_VERSION_RE ]] && _same_folder "$(dirname "$QUARANTINE_HOME")" "$(core_base)" \
+    || die "--continue must run from a core release folder ($(core_base)/<version>), not from ${QUARANTINE_HOME}"
+  log "migrating with core ${version}; if this stops, run again: ${QUARANTINE_HOME}/bin/quarantine migrate-to-pinned"
+
+  # Steps that change the server, under the environment lock (no start or
+  # app change meanwhile) and the deploy lock. A subshell, so both locks
+  # are let go before deploy takes them again. set -e does not apply
+  # inside it (it is on the left of ||), so every step checks itself.
+  (
+    acquire_lock "$src" "$env"
+    core_lock
+    if [[ "$src" == "${qroot}/repo" ]]; then
+      mv "${qroot}/repo" "${qroot}/org" || die "could not rename ${qroot}/repo to ${qroot}/org"
+      log "moved ${qroot}/repo to ${qroot}/org"
+    fi
+    if [[ ! -e "${qroot}/repo" && ! -L "${qroot}/repo" ]]; then
+      # Relative, so it works the same inside the runner's mount.
+      ln -s org "${qroot}/repo" || die "could not link ${qroot}/repo to org"
+      log "${qroot}/repo -> org (for older workflows)"
+    fi
+    # Set core/current before the command points at it. Deploy keeps it
+    # or moves it on.
+    if [[ -z "$(core_current)" ]]; then
+      core_switch "$version" || die "could not point core/current at ${version}"
+    fi
+    _migrate_bin_link "$qroot"
+    _migrate_write_config "${qroot}/org" || die "could not change repo: to org: in ${QUARANTINE_CONFIG_FILE}"
+    log "${QUARANTINE_CONFIG_FILE}: org: ${qroot}/org"
+  ) || die "migration stopped; fix the error above, then run 'quarantine migrate-to-pinned' again"
+
+  log "running deploy"
+  "$0" deploy "${deploy_args[@]}" \
+    || die "the server is migrated, but deploy failed; fix the error above, then run 'quarantine migrate-to-pinned' again (it only deploys now)"
+  log "migrated: org at ${qroot}/org, core $(core_current)"
+}
+
+# _migrate_fetch <checkout> <ref> — reads the core pin (from the checkout,
+# or from commit <ref>), fetches that release, and exec's its CLI with
+# --continue. The checkout's own CLI must not run the move: it lives in the
+# folder being moved.
+_migrate_fetch() {
+  local src="$1" ref="$2" pin_root="$1" tmp="" branch
+  branch="$(git -C "$src" symbolic-ref --short -q HEAD || true)"
+  [[ "$branch" == "main" ]] \
+    || die "expected ${src} to be on branch 'main' (found '${branch:-a detached HEAD}'); check out main first"
+
+  if [[ -n "$ref" ]]; then
+    git -C "$src" fetch --quiet origin || die "git fetch failed in ${src}"
+    git -C "$src" cat-file -e "${ref}^{commit}" 2>/dev/null || die "commit ${ref} not found in ${src} after fetching"
+    git -C "$src" merge-base --is-ancestor HEAD "$ref" \
+      || die "${src} cannot fast-forward to ${ref}; nothing was changed"
+    tmp="$(mktemp -d)"
+    pin_root="$tmp"
+    git -C "$src" show "${ref}:quarantine.yaml" > "${tmp}/quarantine.yaml" 2>/dev/null \
+      || { rm -rf "$tmp"; die "no quarantine.yaml at ${ref}: the org must pin a core release (core.version, core.commit) before migrate-to-pinned"; }
+  fi
+  [[ -f "${pin_root}/quarantine.yaml" ]] \
+    || die "no ${src}/quarantine.yaml: the org must pin a core release (core.version, core.commit) before migrate-to-pinned"
+
+  local version commit source dir
+  version="$(org_core_version "$pin_root")" && commit="$(org_core_commit "$pin_root")" \
+    && source="$(org_core_source "$pin_root")" \
+    || { [[ -z "$tmp" ]] || rm -rf "$tmp"; die "the core pin in quarantine.yaml is not usable"; }
+  [[ -z "$tmp" ]] || rm -rf "$tmp"
+
+  dir="$(core_base)/${version}"
+  if [[ -e "$dir" ]]; then
+    core_folder_ok "$dir" "$commit" || die "cannot use ${dir} for core ${version}"
+  else
+    log "fetching core ${version} from ${source}"
+    core_fetch "$source" "$version" "$commit" "$dir" || die "could not fetch core ${version}; nothing was changed"
+  fi
+  log "continuing with core ${version}"
+  exec "${dir}/bin/quarantine" migrate-to-pinned --continue ${ref:+--ref "$ref"}
+}
+
+# ---------------------------------------------------------------------------
 # destroy
 # ---------------------------------------------------------------------------
 
@@ -2374,6 +2606,10 @@ Commands:
                           start, then switch core/current. Rolls back to
                           the previous core if start fails. Fork layout:
                           the same as upgrade.
+  migrate-to-pinned [--ref <sha>]
+                          Once per server: move it from repo: (fork) to
+                          org: (pinned core release), then deploy. Safe to
+                          run again. See 'migrate-to-pinned --help'.
   destroy                 Stop and remove all containers (volumes kept).
 
 On a laptop, in your organization's repo (needs only git):
@@ -2407,7 +2643,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup status version upgrade deploy destroy runner repo core check help)
+_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup status version upgrade deploy migrate-to-pinned destroy runner repo core check help)
 
 _is_core_command() {
   local c
@@ -2452,6 +2688,7 @@ main() {
     version) cmd_version "$@" ;;
     upgrade) cmd_upgrade "$@" ;;
     deploy) cmd_deploy "$@" ;;
+    migrate-to-pinned) cmd_migrate_to_pinned "$@" ;;
     destroy) cmd_destroy "$@" ;;
     runner) cmd_runner "$@" ;;
     repo) cmd_repo "$@" ;;
