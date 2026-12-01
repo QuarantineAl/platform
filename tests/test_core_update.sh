@@ -408,7 +408,7 @@ jobs:
   deploy:
     uses: QuarantineAl/platform/.github/workflows/deploy-platform.yml@${c100} # v1.0.0
 WF
-  cat > "$s/.github/workflows/apps.yaml" <<'WF'
+  cat > "$s/.github/workflows/apps.yaml" <<WF
 jobs:
   a:
     uses: QuarantineAl/platform/.github/workflows/deploy-app.yml@v1.0.0
@@ -416,6 +416,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Other/platform/.github/workflows/x.yml@v1.0.0
+      - uses: XQuarantineAl/platform/.github/workflows/x.yml@v1.0.0
+      - uses: QuarantineAl/platform/.github/workflows/x.yml@v1.0.0-rc1
+      - uses: QuarantineAl/platform/.github/workflows/y.yml@${c100} # 1.0.0
+      - run: git clone --depth 1 --branch v1.0.0 https://github.com/QuarantineAl/platform.git ../platform-core
+      - run: git clone --branch v1.0.0 https://github.com/Other/platform.git other
 WF
   printf 'jobs: {}\n' > "$s/.github/workflows/ci.yml"
   git -C "$s" add -A && git -C "$s" commit -qm init && git -C "$s" push -q "$o" main
@@ -439,14 +444,19 @@ assert_eq "$old" "$(git -C "$d" rev-parse HEAD~1)" "pinned: one commit on top of
 assert_eq "Take platform v1.2.0" "$(git -C "$d" log -1 --format=%s)" "pinned: commit message"
 assert_eq "# Our release.
 core:
-  version: 1.2.0
+  version: 1.2.0   # keep in step with deploy.yml
   commit: ${c120}
-schema: 1" "$(cat "$d/quarantine.yaml")" "pinned: version and commit changed, the rest kept"
+schema: 1" "$(cat "$d/quarantine.yaml")" "pinned: version and commit changed, the rest and comments kept"
 assert_contains "$(cat "$d/.github/workflows/deploy.yml")" "deploy-platform.yml@${c120} # v1.2.0" "pinned: a commit pin gets the new commit and tag"
 apps="$(cat "$d/.github/workflows/apps.yaml")"
 assert_contains "$apps" "deploy-app.yml@v1.2.0" "pinned: a tag pin gets the new tag"
 assert_contains "$apps" "actions/checkout@v4" "pinned: other actions untouched"
 assert_contains "$apps" "Other/platform/.github/workflows/x.yml@v1.0.0" "pinned: other repos untouched"
+assert_contains "$apps" "XQuarantineAl/platform/.github/workflows/x.yml@v1.0.0" "pinned: a longer owner name is another repo"
+assert_contains "$apps" "x.yml@v1.0.0-rc1" "pinned: a pre-release tag untouched"
+assert_contains "$apps" "y.yml@${c120} # v1.2.0"$'\n' "pinned: a comment without v replaced, not kept"
+assert_contains "$apps" "--branch v1.2.0 https://github.com/QuarantineAl/platform.git" "pinned: a clone of the core gets the new tag"
+assert_contains "$apps" "--branch v1.0.0 https://github.com/Other/platform.git" "pinned: a clone of another repo untouched"
 assert_eq "" "$(git -C "$d" status --porcelain)" "pinned: everything committed"
 assert_eq "" "$(git -C "$d" ls-files VERSION bin)" "pinned: no platform files merged in"
 assert_contains "$out" "Hand step for 1.1.0." "pinned: notes of the skipped release"
@@ -492,3 +502,51 @@ assert_eq "0" "$rc" "pinned, own source: succeeds ($out)"
 assert_contains "$(cat "$d/quarantine.yaml")" "commit: ${c120}" "pinned, own source: commit from that source"
 assert_contains "$(cat "$d/.github/workflows/apps.yaml")" "deploy-app.yml@v1.0.0" "pinned, source not on GitHub: workflows untouched"
 assert_contains "$out" "not on GitHub" "pinned, source not on GitHub: says so"
+
+# An owner in other letter case is not changed, but named in a warning.
+d="$(pinned_origin "$pin_yaml")"
+sed -i.bak 's#QuarantineAl/platform/.github/workflows/deploy-app#quarantineal/platform/.github/workflows/deploy-app#' "$d/.github/workflows/apps.yaml"
+rm "$d/.github/workflows/apps.yaml.bak"
+git -C "$d" commit -qam lower && git -C "$d" push -q origin main
+cu "$d"
+assert_eq "0" "$rc" "pinned, lower-case owner: succeeds ($out)"
+assert_contains "$out" "still name another release" "pinned, lower-case owner: warns"
+assert_contains "$out" "quarantineal/platform/.github/workflows/deploy-app.yml@v1.0.0" "pinned, lower-case owner: names the line"
+[[ "$out" != *"XQuarantineAl"* && "$out" != *"Other/platform"* && "$out" != *"rc1"* ]] \
+  || fail "pinned, lower-case owner: no warning about other repos or pre-releases"
+
+# An untracked workflow is never touched, even when the commit fails.
+d="$(pinned_origin "$pin_yaml")"; h="$(git -C "$d" rev-parse HEAD)"
+printf 'uses: QuarantineAl/platform/.github/workflows/wip.yml@v1.0.0\n' > "$d/.github/workflows/wip.yml"
+cu "$d"
+assert_eq "0" "$rc" "pinned, untracked workflow: succeeds ($out)"
+assert_eq "uses: QuarantineAl/platform/.github/workflows/wip.yml@v1.0.0" "$(cat "$d/.github/workflows/wip.yml")" "pinned, untracked workflow: untouched"
+assert_eq "" "$(git -C "$d" ls-files .github/workflows/wip.yml)" "pinned, untracked workflow: not committed"
+git -C "$d" checkout -q main
+git -C "$d" branch -q -D upgrade/core-v1.2.0
+printf '#!/bin/sh\nexit 1\n' > "$d/.git/hooks/pre-commit"
+chmod +x "$d/.git/hooks/pre-commit"
+cu "$d"; refused "pinned, failing hook" "$d" "$h"
+assert_contains "$out" "hook" "pinned, failing hook: says a hook may be why"
+assert_eq "?? .github/workflows/wip.yml" "$(git -C "$d" status --porcelain)" "pinned, failing hook: only the untracked file, as it was"
+assert_eq "uses: QuarantineAl/platform/.github/workflows/wip.yml@v1.0.0" "$(cat "$d/.github/workflows/wip.yml")" "pinned, failing hook: untracked file kept"
+
+# Interrupted (Ctrl-C) while committing: undone.
+d="$(pinned_origin "$pin_yaml")"; h="$(git -C "$d" rev-parse HEAD)"
+printf '#!/bin/sh\nkill -INT "$(/bin/ps -o ppid= -p "$PPID" | tr -d " ")"\nexit 1\n' > "$d/.git/hooks/pre-commit"
+chmod +x "$d/.git/hooks/pre-commit"
+cu "$d"; refused "pinned, interrupted" "$d" "$h"
+assert_eq "main" "$(git -C "$d" branch --show-current)" "pinned, interrupted: back on main"
+assert_eq "" "$(git -C "$d" status --porcelain)" "pinned, interrupted: nothing left over"
+
+# A source with no release tags says so.
+notags="$w/notags.git"
+git init -q --bare -b main "$notags"
+git -C "$up" push -q "$notags" main
+d="$(pinned_origin "core:
+  version: 1.0.0
+  source: $notags
+  commit: ${c100}
+")"
+cu "$d"; [[ "$rc" != 0 ]] || fail "pinned, no releases: should fail"
+assert_contains "$out" "has no releases" "pinned, no releases: says so"

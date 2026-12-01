@@ -182,7 +182,7 @@ An upgrade is a pull request that changes `core.version` and `core.commit`
 together. Read the release note of every release in between first,
 especially "Do this by hand"
 ([releases page](https://github.com/QuarantineAl/platform/releases)).
-From release 1.9.1, [`core update`](../../cli/core.md#in-a-pinned-repository)
+From release 1.10.0, [`core update`](../../cli/core.md#in-a-pinned-repository)
 makes that change for you, from the clone you use for the check:
 
 ```bash title="Laptop, in qualisoft-platform"

@@ -137,17 +137,33 @@ cmd_prepare() {
 }
 
 cmd_publish() {
-  local v="$1" head runs notes
+  local v="$1" head runs notes remote_tag resume=0
   command -v gh >/dev/null || die "gh is needed to publish the release"
   on_fresh_main
-  check_version "$v"
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "'$v' is not a version like 1.2.3 (no v)"
   [[ "$(tr -d '[:space:]' < VERSION)" == "$v" ]] \
     || die "VERSION on main is $(tr -d '[:space:]' < VERSION), not $v. Is the release pull request merged?"
   [[ "$(grep -m1 '^## ' CHANGELOG.md | sed 's/^## //;s/[[:space:]]*$//')" == "$v" ]] \
     || die "the newest CHANGELOG.md entry is not $v"
   check_entry "$v"
-
   head="$(git rev-parse HEAD)"
+
+  # A run that pushed the tag but could not create the release: finish it.
+  remote_tag="$(git ls-remote --tags origin "refs/tags/v$v" "refs/tags/v$v^{}" | awk 'NR == 1 || /\^\{\}$/ { c = $1 } END { print c }')"
+  if [[ -n "$remote_tag" ]]; then
+    [[ "$remote_tag" == "$head" ]] || die "tag v$v already exists on origin, at another commit (${remote_tag:0:7})"
+    ! gh release view "v$v" -R "$REPO" >/dev/null 2>&1 || die "release v$v is already published"
+    resume=1
+    say "tag v$v is already on origin at main's commit; creating the release only"
+  else
+    ! git rev-parse -q --verify "refs/tags/v$v" >/dev/null \
+      || die "a local tag v$v exists but origin has none; delete it (git tag -d v$v) and run this again"
+  fi
+
+  # Before anything is pushed: gh's account must be able to publish.
+  [[ "$(gh api "repos/$REPO" --jq .permissions.push 2>/dev/null)" == "true" ]] \
+    || die "the account gh uses cannot publish releases on $REPO (gh auth status; gh auth switch)"
+
   runs="$(gh run list -R "$REPO" --commit "$head" --workflow "$CI_WORKFLOW" \
     --json status,conclusion -q '.[] | .status + "/" + (.conclusion // "")')" \
     || die "could not read CI runs for $head from $REPO"
@@ -157,11 +173,13 @@ cmd_publish() {
   notes="$(mktemp)"
   changelog_entry "$v" | sed -e '/./,$!d' > "$notes"
 
-  git tag -a "v$v" -m "v$v" "$head"
-  git push -q origin "refs/tags/v$v" || { git tag -d "v$v" >/dev/null; rm -f "$notes"; die "could not push tag v$v"; }
+  if (( ! resume )); then
+    git tag -a "v$v" -m "v$v" "$head"
+    git push -q origin "refs/tags/v$v" || { git tag -d "v$v" >/dev/null; rm -f "$notes"; die "could not push tag v$v"; }
+  fi
   if ! gh release create "v$v" -R "$REPO" --verify-tag --title "v$v" --notes-file "$notes"; then
     rm -f "$notes"
-    die "tag v$v is pushed, but the release was not created. Create it by hand: gh release create v$v -R $REPO --verify-tag --title v$v --notes-file <(scripts/release.sh notes $v)"
+    die "tag v$v is pushed, but the release was not created. Fix the cause and run this again; it creates the release only."
   fi
   rm -f "$notes"
 

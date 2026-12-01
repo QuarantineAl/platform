@@ -31,7 +31,7 @@ bin/quarantine core update v1.8.0     # one release (1.8.0 works too)
 ## In a pinned repository
 
 Your repository has no copy of the platform, so run the command from a
-clone of the release you pin, 1.9.1 or newer (the
+clone of the release you pin, 1.10.0 or newer (the
 [check](../guides/organizations/pinned.md#check-your-repository) uses the
 same clone):
 
@@ -44,13 +44,18 @@ same clone):
 2. Looks up the releases at `core.source` in `quarantine.yaml` (the public
    platform when it is not set) and refuses one that is not newer than
    `core.version`.
-3. Makes the branch `upgrade/core-v1.9.2` with one commit. It sets
+3. Makes the branch `upgrade/core-v1.11.0` with one commit. It sets
    `core.version` and `core.commit` in `quarantine.yaml` to the release and
    its commit, and moves every `uses:` line in `.github/workflows` that
    calls the platform's workflows to the same release. A line that pins a
-   commit gets the new commit with `# v1.9.2` after it; a line that names
-   a tag gets the new tag.
-4. Prints the "Do this by hand" part of every release from your version to
+   commit gets the new commit with `# v1.11.0` after it; a line that names
+   a tag gets the new tag. A `git clone --branch` of the platform there
+   (for the check in CI) gets the new tag too. It changes only files git
+   tracks, and keeps the comments in `quarantine.yaml`.
+4. Lists any workflow line that still names another release and that it
+   could not change (an owner written in other letter case, say), for you
+   to change by hand.
+5. Prints the "Do this by hand" part of every release from your version to
    the new one, oldest first, and what to do next.
 
 Your own workflows that call the platform from another repository (an app

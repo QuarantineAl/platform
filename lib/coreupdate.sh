@@ -191,7 +191,7 @@ cu_update() {
     grep -qxF "$tag" <<< "$names" \
       || die "upstream has no release ${tag}. Its newest: $(grep -E "$CU_TAG_RE" <<< "$names" | sed 's/^v//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 5 | sed 's/^/v/' | tr '\n' ' ')"
   else
-    tag="$(cu_newest_tag <<< "$names")"
+    tag="$(cu_newest_tag <<< "$names" || true)"
     [[ -n "$tag" ]] || die "upstream has no releases (tags like v1.2.0)"
   fi
 
@@ -324,7 +324,7 @@ cu_pin_get() {
 }
 
 # cu_pin_set <key> <value> — set core.<key> in quarantine.yaml, keeping the
-# line's indentation and the rest of the file. Fails when the key is not
+# line's indentation, its comment and the rest of the file. Fails when the key is not
 # there.
 cu_pin_set() {
   local tmp
@@ -333,7 +333,11 @@ cu_pin_set() {
     /^core:[[:space:]]*(#.*)?$/ { in_core = 1; print; next }
     in_core && /^[^[:space:]#]/ { in_core = 0 }
     in_core && !done && match($0, "^[[:space:]]+" k ":") {
-      print substr($0, 1, RLENGTH) " " val
+      head = substr($0, 1, RLENGTH)
+      rest = substr($0, RLENGTH + 1)
+      comment = ""
+      if (match(rest, /[ \t]+#.*/)) comment = substr(rest, RSTART)
+      print head " " val comment
       done = 1
       next
     }
@@ -350,26 +354,46 @@ cu_github_slug() {
     | sed -E 's#/+$##; s#\.git$##' | grep -E '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || true
 }
 
-# cu_pin_workflows <slug> <tag> <commit> — in .github/workflows, move every
-# `uses: <slug>/.github/workflows/<file>@<ref>` to the new release: a
-# commit stays a commit (with "# <tag>" after it), a tag stays a tag.
-# Prints the files it changed.
+# cu_pin_workflows <slug> <tag> <commit> — in the tracked files under
+# .github/workflows, move every call of <slug>'s workflows
+# (`<slug>/.github/workflows/<file>@<ref>`) to the new release: a commit
+# stays a commit (with "# <tag>" after it), a tag stays a tag. A
+# `--branch vX.Y.Z` on a line that names <slug> (a clone of the core, for
+# the check) gets the new tag too. Prints the files it changed.
 cu_pin_workflows() {
   local slug_re f tmp
+  local pre='(^|[^A-Za-z0-9_.-])' post='([^0-9A-Za-z.-]|$)' ver='[0-9]+\.[0-9]+\.[0-9]+'
   slug_re="$(sed 's/[.]/\\./g' <<< "$1")"
-  for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+  while IFS= read -r f; do
     [[ -f "$f" ]] || continue
     tmp="$(mktemp)"
     sed -E \
-      -e "s~(${slug_re}/\.github/workflows/[A-Za-z0-9_.-]+)@[0-9a-f]{40}([[:space:]]*#[[:space:]]*v[0-9]+\.[0-9]+\.[0-9]+)?~\1@${3} # ${2}~g" \
-      -e "s~(${slug_re}/\.github/workflows/[A-Za-z0-9_.-]+)@v[0-9]+\.[0-9]+\.[0-9]+~\1@${2}~g" \
+      -e "s~${pre}(${slug_re}/\.github/workflows/[A-Za-z0-9_.-]+)@[0-9a-f]{40}([[:space:]]*#[[:space:]]*v?${ver})?${post}~\1\2@${3} # ${2}\4~g" \
+      -e "s~${pre}(${slug_re}/\.github/workflows/[A-Za-z0-9_.-]+)@v${ver}${post}~\1\2@${2}\3~g" \
+      -e "\\~${pre}${slug_re}([.]git)?${post}~s~--branch v${ver}${post}~--branch ${2}\1~g" \
       "$f" > "$tmp"
     if ! git diff --no-index --quiet -- "$f" "$tmp" >/dev/null 2>&1; then
       cat "$tmp" > "$f"
       printf '%s\n' "$f"
     fi
     rm -f "$tmp"
-  done
+  done < <(git ls-files -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
+}
+
+# cu_pin_leftovers <slug> <tag> <commit> — lines in the tracked workflows
+# that still call <slug>'s workflows or clone it at another release (for
+# example an owner written in other letter case, which the edit above
+# does not match). Prints them as file:line: text.
+cu_pin_leftovers() {
+  local f slug_re
+  local pre='(^|[^A-Za-z0-9_.-])' post='([^0-9A-Za-z.-]|$)' ver='[0-9]+\.[0-9]+\.[0-9]+'
+  slug_re="$(sed 's/[.]/\\./g' <<< "$1")"
+  while IFS= read -r f; do
+    [[ -f "$f" ]] || continue
+    { grep -inE "${pre}${slug_re}/\.github/workflows/[A-Za-z0-9_.-]+@([0-9a-f]{40}|v${ver}${post})" "$f" || true
+      grep -inE "${pre}${slug_re}([.]git)?${post}" "$f" | grep -E -- "--branch v${ver}${post}" || true
+    } | grep -vF -e "@${3}" -e "@${2}" -e "--branch ${2}" | sed "s~^~${f}:~" || true
+  done < <(git ls-files -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
 }
 
 # cu_update_pinned [version] — take a release in a pinned repo: a branch
@@ -394,7 +418,7 @@ cu_update_pinned() {
     grep -qxF "$tag" <<< "$names" \
       || die "${source} has no release ${tag}. Its newest: $(grep -E "$CU_TAG_RE" <<< "$names" | sed 's/^v//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 5 | sed 's/^/v/' | tr '\n' ' ')"
   else
-    tag="$(cu_newest_tag <<< "$names")"
+    tag="$(cu_newest_tag <<< "$names" || true)"
     [[ -n "$tag" ]] || die "${source} has no releases (tags like v1.2.0)"
   fi
 
@@ -433,8 +457,10 @@ cu_update_pinned() {
     || cu_fail "$new" "could not change core.version and core.commit in quarantine.yaml. Nothing was changed: you are back on main."
   local slug changed=""
   slug="$(cu_github_slug "$source")"
+  local leftovers=""
   if [[ -n "$slug" ]]; then
     changed="$(cu_pin_workflows "$slug" "$tag" "$commit")"
+    leftovers="$(cu_pin_leftovers "$slug" "$tag" "$commit")"
   fi
   local f added=1
   git add quarantine.yaml || added=0
@@ -453,6 +479,10 @@ cu_update_pinned() {
     printf '. No workflow names %s/.github/workflows/...; check that yours call the same release.\n' "$slug"
   else
     printf '. %s is not on GitHub: change the release in your workflows yourself.\n' "$source"
+  fi
+  if [[ -n "$leftovers" ]]; then
+    printf '\nThese lines still name another release of %s; change them to %s by hand:\n%s\n' \
+      "$slug" "$tag" "$(sed 's/^/  /' <<< "$leftovers")"
   fi
   printf '\nDo this by hand, for every release from %s to %s, in order:\n\n' "$current" "$target"
   if [[ -s "$notes_file" ]]; then

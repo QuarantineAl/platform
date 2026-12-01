@@ -14,13 +14,15 @@ cat > "$bin/gh" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2" in
   "run list") printf '%s\n' "${FAKE_RUNS:-}" ;;
+  "api repos/"*) printf '%s\n' "${FAKE_PUSH:-true}" ;;
+  "release view") [[ -e "$GH_LOG/args" ]] ;;
   "release create")
+    [[ -z "${FAKE_RELEASE_FAILS:-}" ]] || exit 1
     printf '%s\n' "$*" > "$GH_LOG/args"
     while [[ $# -gt 0 ]]; do
       [[ "$1" == "--notes-file" ]] && cp "$2" "$GH_LOG/notes"
       shift
-    done
-    [[ -z "${FAKE_RELEASE_FAILS:-}" ]] ;;
+    done ;;
   *) echo "fake gh: unexpected $*" >&2; exit 2 ;;
 esac
 EOF
@@ -152,11 +154,15 @@ FAKE_RUNS="" assert_fails "publish refuses without a CI run" rel publish 1.3.0
 FAKE_RUNS="completed/failure" assert_fails "publish refuses failed CI" rel publish 1.3.0
 assert_eq "" "$(git -C "$origin" tag -l v1.3.0)" "nothing was tagged yet"
 
-FAKE_RELEASE_FAILS=1 assert_fails "publish says so when the release fails" rel publish 1.3.0
-git -C "$origin" tag -d v1.3.0 >/dev/null 2>&1
-git -C "$work" tag -d v1.3.0 >/dev/null 2>&1
+FAKE_PUSH=false assert_fails "publish refuses an account that cannot publish" rel publish 1.3.0
+assert_eq "" "$(git -C "$origin" tag -l v1.3.0)" "nothing was tagged without permission"
 
+FAKE_RELEASE_FAILS=1 assert_fails "publish says so when the release fails" rel publish 1.3.0
+assert_eq "$(git -C "$work" rev-parse HEAD)" "$(git -C "$origin" rev-parse 'v1.3.0^{commit}')" "the tag stays pushed"
+
+# Run again: the tag is there, so only the release is created.
 out="$(rel publish 1.3.0 2>&1)" || fail "publish 1.3.0 failed: $out"
+assert_contains "$out" "creating the release only" "the second run finishes the release"
 head="$(git -C "$work" rev-parse HEAD)"
 assert_eq "$head" "$(git -C "$origin" rev-parse 'v1.3.0^{commit}')" "the pushed tag is main's commit"
 assert_eq "tag" "$(git -C "$origin" cat-file -t v1.3.0)" "the tag is annotated"
