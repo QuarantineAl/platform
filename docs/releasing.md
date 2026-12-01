@@ -29,13 +29,18 @@ it as `platform 1.1.0`, and `tests/test_version.sh` fails on any other
 shape. Servers read this file, not git tags: they run shallow clones of an
 organization's repository, which has no tags of its own.
 
-Put the new tag in the start guide, so that a new organization starts from
-this release. It is in two places, the `git clone --branch` line and the
-`install.sh` address, and `tests/test_version.sh` fails if either is behind:
+Put the new tag in the docs, so that a new organization starts from this
+release. Pages name a release in three ways: a clone (`git clone --branch`),
+a raw file address (`.../platform/v1.1.0/install.sh`) and a reusable
+workflow (`...yml@v1.1.0`). `tests/test_version.sh` fails if any of them
+under `docs/site/` is behind `VERSION`, and if the start guide's clone and
+install lines are not exactly the new tag. The sed changes them all, and
+nothing else (not `CHANGELOG.md`):
 
 ```bash
-sed -i.bak -E 's#(--branch |platform/)v[0-9]+\.[0-9]+\.[0-9]+#\1v1.1.0#' docs/site/guides/organizations/start.md
-rm docs/site/guides/organizations/start.md.bak
+grep -rlE --include='*.md' '(--branch |platform/|\.yml@)v[0-9]+\.[0-9]+\.[0-9]+' docs/site \
+  | xargs sed -i.bak -E 's#(--branch |platform/|\.yml@)v[0-9]+\.[0-9]+\.[0-9]+#\1v1.1.0#g'
+find docs/site -name '*.md.bak' -delete
 ```
 
 Add the entry at the top of [CHANGELOG.md](../CHANGELOG.md), under the

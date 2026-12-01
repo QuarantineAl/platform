@@ -17,6 +17,38 @@ start="$root/docs/site/guides/organizations/start.md"
 assert_eq "1" "$(grep -c -- "git clone --branch $v " "$start")" "start guide clones $v"
 assert_eq "1" "$(grep -c "QuarantineAl/platform/$v/install.sh" "$start")" "start guide installs from $v"
 
+# Other pages name a release the same way: a raw file address
+# (platform/vX.Y.Z/...), a clone (--branch vX.Y.Z) or a reusable workflow
+# (...yml@vX.Y.Z). The release sed in docs/releasing.md moves them all to
+# the new tag, so none may be older than VERSION. (Newer is fine: pages
+# written for the next release, before its release commit.)
+# ver_lt <a> <b>: true when version a is older than b (X.Y.Z, no v).
+ver_lt() {
+  local i
+  local -a a b
+  IFS=. read -r -a a <<< "$1"
+  IFS=. read -r -a b <<< "$2"
+  for i in 0 1 2; do
+    (( 10#${a[i]} < 10#${b[i]} )) && return 0
+    (( 10#${a[i]} > 10#${b[i]} )) && return 1
+  done
+  return 1
+}
+ver_lt 1.7.9 1.8.0 || fail "ver_lt: 1.7.9 is older than 1.8.0"
+ver_lt 1.10.0 1.9.0 && fail "ver_lt: 1.10.0 is not older than 1.9.0"
+ver_lt 1.8.0 1.8.0 && fail "ver_lt: a version is not older than itself"
+cur="${v#v}"
+tagged=0
+while IFS= read -r hit; do
+  [[ -n "$hit" ]] || continue
+  tagged=$((tagged + 1))
+  file="${hit%%:*}"; tag="${hit##*v}"
+  if ver_lt "$tag" "$cur"; then
+    fail "${file#"$root"/}: names release v${tag}, older than VERSION ${cur}; run the sed in docs/releasing.md"
+  fi
+done < <(grep -roE --include='*.md' '(--branch |platform/|\.yml@)v[0-9]+\.[0-9]+\.[0-9]+' "$root/docs/site")
+(( tagged > 2 )) || fail "expected release tags in more pages than the start guide (found ${tagged})"
+
 repo="$(mk_repo)"
 mkdir -p "$repo/bin" "$repo/lib"
 cp "$root/bin/quarantine" "$repo/bin/"
