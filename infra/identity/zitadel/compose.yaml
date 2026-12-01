@@ -33,7 +33,7 @@
 
 services:
   zitadel-api:
-    image: ghcr.io/zitadel/zitadel:v4.16.1
+    image: ghcr.io/zitadel/zitadel:v4.21.0
     container_name: quarantine-zitadel-api
     restart: unless-stopped
     # Memory cap, well above normal use, so a runaway cannot starve the other containers.
@@ -140,7 +140,7 @@ services:
       - traefik.http.routers.zitadel-canonical.priority=100
 
   zitadel-login:
-    image: ghcr.io/zitadel/zitadel-login:v4.16.1
+    image: ghcr.io/zitadel/zitadel-login:v4.21.0
     container_name: quarantine-zitadel-login
     restart: unless-stopped
     # Memory cap, well above normal use, so a runaway cannot starve the other containers.
