@@ -139,6 +139,7 @@ commit it. See [Secrets](../guides/secrets.md).
 | Service accounts | `machine onboard`, `machine add`, `machine list`, `machine show`, `machine grant`, `machine revoke`, `machine remove` | [machine](machine.md) |
 | Self sign-up | `signup status`, `signup on`, `signup off` | [signup](signup.md) |
 | Backups | `backup init`, `backup run`, `backup list`, `backup status`, `backup restore`, `backup restore-volume` | [backup](backup.md) |
+| Disk cleanup | `host setup`, `host prune` | [host](host.md) |
 | GitHub runners | `runner configure` | below |
 | Platform releases (on a laptop) | `core update` | [core update](core.md) |
 | Checks (CI or a laptop) | `check` | [check](check.md) |
