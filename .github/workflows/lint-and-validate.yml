@@ -83,6 +83,8 @@ jobs:
             lib/repoaccess.sh
             lib/coreupdate.sh
             lib/assemble.sh
+            lib/orgfile.sh
+            lib/coreinstall.sh
             infra/ci/github-runner/watchdog.sh
             tests/run.sh
             tests/helpers.sh
@@ -108,6 +110,19 @@ jobs:
             tests/test_check.sh
             tests/test_stop_removed_services.sh
             tests/test_qcompose.sh
+            tests/test_migrate_to_pinned.sh
+            tests/test_install_pinned.sh
+            tests/test_app_deploy.sh
+            tests/test_deploy.sh
+            tests/test_hook_env.sh
+            tests/test_orgfile.sh
+            tests/test_restart_stale_configs.sh
+            tests/test_reusable_workflows.sh
+            tests/test_roots_guard.sh
+            tests/test_start_observability.sh
+            tests/test_traefik_tracing.sh
+            tests/test_two_roots.sh
+            tests/test_watchdog.sh
           )
           # The organization's extensions are picked up by folder, so a new
           # one is linted without editing this list.

@@ -1,0 +1,226 @@
+name: Deploy app (reusable)
+
+# Builds an app's images, pushes them, then starts the new build on one
+# server with `quarantine app deploy`. Call it from the app's own repo:
+#
+#   jobs:
+#     deploy:
+#       uses: <core repo>/.github/workflows/deploy-app.yml@v<version>
+#       with:
+#         app: shop
+#         environment: dev
+#         ref: ${{ github.sha }}
+#
+# Use the version the org pins in its quarantine.yaml. The job runs on the
+# server's own runner (labels self-hosted + quarantine-<environment>), so
+# only trusted code may call it, never a pull request from a fork.
+#
+# Images are <image_prefix>/<app>-<name>, or <image_prefix>/<app> when the
+# name is empty, tagged <environment> and <ref>. The app's compose file
+# must read its tag from <APP>_VERSION (shop-api -> SHOP_API_VERSION).
+#
+# The org checkout on the server is used as it is and never updated here:
+# only the deploy-platform workflow moves it.
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: The app's name in catalog.yaml or catalog.org.yaml
+        required: true
+        type: string
+      environment:
+        description: Which server to deploy to (its runner label is quarantine-<environment>)
+        required: true
+        type: string
+      ref:
+        description: Commit to build and deploy (40 hex characters)
+        required: true
+        type: string
+      images:
+        description: >-
+          JSON list of images to build, each {name, context, file, build_args}.
+          context is relative to the repo root (default "."), file to context
+          (default "Dockerfile"). BUILD_SHA=<ref> is always a build arg.
+        required: false
+        default: '[{"name": "", "context": "."}]'
+        type: string
+      image_prefix:
+        description: Where images go. Default ghcr.io/<repo owner, lower case>.
+        required: false
+        default: ""
+        type: string
+      health_url:
+        description: URL that must answer 2xx after the deploy (optional)
+        required: false
+        default: ""
+        type: string
+      wait:
+        description: Wait for the app's containers to be healthy (up to 180 s)
+        required: false
+        default: false
+        type: boolean
+      upgrade_tenants:
+        description: Then run the org's `quarantine tenant upgrade-all <ref>`, if it has that extension
+        required: false
+        default: false
+        type: boolean
+      create_release:
+        description: After the deploy, tag <ref> and publish a GitHub release on the calling repo (the caller must grant contents write)
+        required: false
+        default: false
+        type: boolean
+      timeout_minutes:
+        description: Job timeout (raise it for slow image builds)
+        required: false
+        default: 30
+        type: number
+
+jobs:
+  deploy:
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    # One deploy per app and server at a time.
+    concurrency:
+      group: deploy-${{ inputs.app }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    runs-on: [self-hosted, "quarantine-${{ inputs.environment }}"]
+    env:
+      QUARANTINE_CONFIG_FILE: /opt/quarantine/quarantine.yaml
+    steps:
+      - name: Check out the app
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ inputs.ref }}
+          path: app
+
+      - name: Log in to the registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # All images build at once (buildx bake) on the server's own Docker,
+      # so its layer cache is reused between jobs.
+      - name: Build and push images
+        env:
+          APP: ${{ inputs.app }}
+          IMAGES: ${{ inputs.images }}
+          PREFIX: ${{ inputs.image_prefix }}
+          OWNER: ${{ github.repository_owner }}
+          TAGS: |
+            ${{ inputs.environment }}
+            ${{ inputs.ref }}
+          BUILD_SHA: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          prefix="${PREFIX:-ghcr.io/${OWNER,,}}"
+          bake="${RUNNER_TEMP}/bake.json"
+          jq -n --argjson images "$IMAGES" --arg app "$APP" --arg prefix "$prefix" \
+                --arg sha "$BUILD_SHA" --arg tags "$TAGS" '
+            def target: (.name // "") | if . == "" then "app" else . end;
+            def repo: $prefix + "/" + $app + ((.name // "") | if . == "" then "" else "-" + . end);
+            ($tags | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $t
+            | {
+                group: { default: { targets: [ $images[] | target ] } },
+                target: ( [ $images[] | {
+                  key: target,
+                  value: {
+                    context: ("app/" + (.context // ".")),
+                    dockerfile: (.file // "Dockerfile"),
+                    args: ({ BUILD_SHA: $sha } + (.build_args // {})),
+                    tags: [ repo as $r | $t[] | $r + ":" + . ]
+                  }
+                } ] | from_entries )
+              }' > "$bake"
+          echo "::group::bake file"; cat "$bake"; echo "::endgroup::"
+          docker buildx bake --file "$bake" --push
+
+      # The core in use on the server (core/current), or the one checkout
+      # of a server still using repo:. Its install-deps.sh puts sops, yq and
+      # age into this container, which does not have them.
+      - name: Set up the quarantine CLI
+        run: |
+          set -euo pipefail
+          core=/opt/quarantine/core/current
+          [[ -x "$core/bin/quarantine" ]] || core=/opt/quarantine/repo
+          bash "$core/scripts/install-deps.sh"
+          echo "Q=$core/bin/quarantine" >> "$GITHUB_ENV"
+
+      # Sets the manifest version, starts only this app's containers from
+      # the <ref> image, then the health check and tenants when asked.
+      # See `quarantine app deploy --help`.
+      - name: Deploy
+        env:
+          APP: ${{ inputs.app }}
+          REF: ${{ inputs.ref }}
+          HEALTH_URL: ${{ inputs.health_url }}
+          WAIT: ${{ inputs.wait }}
+          TENANTS: ${{ inputs.upgrade_tenants }}
+        run: |
+          set -euo pipefail
+          extra=()
+          [[ "$WAIT" != true ]] || extra+=(--wait)
+          [[ -z "$HEALTH_URL" ]] || extra+=(--health-url "$HEALTH_URL")
+          [[ "$TENANTS" != true ]] || extra+=(--tenants)
+          "$Q" app deploy "$APP" --ref "$REF" "${extra[@]}"
+
+  # Only after a good deploy, so a release means "this is what the server
+  # runs". Tags are CalVer: v<YYYY.MM.DD>-<n>. Needs contents: write from
+  # the caller; a called workflow cannot ask for more than it was given.
+  release:
+    timeout-minutes: 5
+    needs: deploy
+    if: ${{ inputs.create_release }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tag the deployed commit and publish a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ inputs.ref }}
+          APP: ${{ inputs.app }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          IMAGES: ${{ inputs.images }}
+          PREFIX: ${{ inputs.image_prefix }}
+          OWNER: ${{ github.repository_owner }}
+          TENANTS: ${{ inputs.upgrade_tenants }}
+        run: |
+          set -euo pipefail
+          prefix="${PREFIX:-ghcr.io/${OWNER,,}}"
+          day="$(date -u +%Y.%m.%d)"
+          # The next number after today's highest tag ([] when there is none).
+          n="$(gh api "repos/${GH_REPO}/git/matching-refs/tags/v${day}-" \
+                 --jq '[.[].ref | split("-") | last | tonumber] | max // 0')"
+          tag="v${day}-$(( n + 1 ))"
+          echo "Releasing ${tag} at ${SHA}"
+
+          images_md="$(jq -r --arg app "$APP" --arg sha "$SHA" --arg prefix "$prefix" \
+            '.[] | "    " + $prefix + "/" + $app + ((.name // "") | if . == "" then "" else "-" + . end) + ":" + $sha' <<<"$IMAGES")"
+          rollback="quarantine app deploy ${APP} --ref ${SHA}"
+          [[ "$TENANTS" != true ]] || rollback+=" --tenants"
+          notes="$(gh api "repos/${GH_REPO}/releases/generate-notes" \
+                     -f tag_name="$tag" -f target_commitish="$SHA" --jq .body)"
+
+          # Unquoted heredoc to fill in the values; backticks are escaped.
+          cat > "${RUNNER_TEMP}/notes.md" <<EOF
+          Deployed to **${ENVIRONMENT}** from \`${SHA}\`.
+
+          ### Images
+
+          ${images_md}
+
+          ### Roll back to this build
+
+          On the ${ENVIRONMENT} server:
+
+              ${rollback}
+
+          ---
+
+          ${notes}
+          EOF
+
+          gh release create "$tag" --target "$SHA" --title "$tag" \
+            --notes-file "${RUNNER_TEMP}/notes.md"

@@ -292,11 +292,13 @@ inst install_check_deploy_key "$d/key640" >/dev/null && fail "install.sh refuses
 inst install_check_deploy_key "$d/nope" >/dev/null && fail "install.sh refuses a missing key"
 inst install_check_deploy_key rel/key >/dev/null && fail "install.sh refuses a relative key path"
 
-# With QUARANTINE_DEPLOY_KEY unset, install.sh clones exactly as before.
-assert_contains "$(cat "$root/install.sh")" '  git clone --depth 1 "$QUARANTINE_REPO_URL" "$QUARANTINE_INSTALL_DIR"' "plain clone is unchanged"
-# The deploy key checks run before anything is installed.
-first_apt="$(grep -n 'apt-get update' "$root/install.sh" | head -n1 | cut -d: -f1)"
-first_check="$(grep -n '^  install_check_deploy_key ' "$root/install.sh" | head -n1 | cut -d: -f1)"
+# With QUARANTINE_DEPLOY_KEY unset, install.sh clones exactly as before:
+# a shallow clone of QUARANTINE_REPO_URL into QUARANTINE_INSTALL_DIR.
+assert_contains "$(cat "$root/install.sh")" '  install_clone "$QUARANTINE_REPO_URL" "$QUARANTINE_INSTALL_DIR" --depth 1' "the fork install is a shallow clone"
+assert_contains "$(cat "$root/install.sh")" '    git clone "$@" "$url" "$dir"' "plain clone is unchanged"
+# The deploy key checks run before anything is installed (main's order).
+first_apt="$(grep -n '^  install_deps$' "$root/install.sh" | head -n1 | cut -d: -f1)"
+first_check="$(grep -n '^    install_check_deploy_key ' "$root/install.sh" | head -n1 | cut -d: -f1)"
 [[ -n "$first_check" && -n "$first_apt" && "$first_check" -lt "$first_apt" ]] \
   || fail "install.sh checks the deploy key before installing anything"
 
@@ -322,6 +324,11 @@ out="$(run_install QUARANTINE_DEPLOY_KEY="$d/key600" QUARANTINE_REPO_URL="$https
   && fail "install.sh stops on an https URL with a deploy key"
 assert_contains "$out" "QUARANTINE_REPO_URL must look like git@github.com:<org>/<repo>.git" "install.sh says the URL must be SSH"
 assert_eq "" "$(cat "$INSTALL_LOG")" "nothing is installed or cloned with an https URL"
+# The same check for the org address of the pinned layout.
+out="$(run_install QUARANTINE_DEPLOY_KEY="$d/key600" QUARANTINE_ORG_URL="$https_url")" \
+  && fail "install.sh stops on an https org URL with a deploy key"
+assert_contains "$out" "the org address (--org or QUARANTINE_ORG_URL) must look like git@github.com:<org>/<repo>.git" "install.sh says the org URL must be SSH"
+assert_eq "" "$(cat "$INSTALL_LOG")" "nothing is installed or cloned with an https org URL"
 # The keys dir ends up in core.sshCommand unquoted, so it is checked too.
 out="$(run_install QUARANTINE_DEPLOY_KEY="$d/key600" QUARANTINE_REPO_URL="$ssh_url" QUARANTINE_KEYS_DIR="$d/my keys")" \
   && fail "install.sh stops on a keys dir with a space"

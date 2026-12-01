@@ -70,6 +70,14 @@ assert_contains "$bare" ".sops.yaml not found at $base/bare-org/.sops.yaml" "ini
 [[ ! -e "$base/bare-org/environments" ]] || fail "init must not create an environment before the .sops.yaml check"
 [[ ! -e "$base/bare-org/.quarantine-locks" ]] || fail "init must not take a lock before the .sops.yaml check"
 [[ ! -e "$QUARANTINE_KEYS_DIR" ]] || fail "init must not create a key before the .sops.yaml check"
+# install.sh --org writes a config with only org: before init runs. init
+# then sets up that folder (and checks its .sops.yaml first), not the
+# CLI's own folder.
+printf 'org: %s\n' "$base/bare-org" > "$base/org-only.yaml"
+bare="$(QUARANTINE_CONFIG_FILE="$base/org-only.yaml" "$link" init --env dev --domain example.test --email ops@example.test 2>&1 || true)"
+assert_contains "$bare" ".sops.yaml not found at $base/bare-org/.sops.yaml" "init uses the config's org: folder"
+[[ ! -e "$core/environments" && ! -e "$core/.quarantine-locks" ]] || fail "init with org: in the config leaves the core folder alone"
+[[ ! -e "$QUARANTINE_KEYS_DIR" ]] || fail "init with org: in the config creates no key before the .sops.yaml check"
 unset QUARANTINE_KEYS_DIR
 # A repo: that points nowhere gets the clear error, not "unknown command".
 # The lookup falls back to the CLI's own folder, which has the stray command.
@@ -93,3 +101,33 @@ out="$("$org/bin/quarantine" hello)"
 assert_contains "$out" "core=$org" "single folder: QUARANTINE_CORE is the repo"
 assert_contains "$out" "org=$org" "single folder: QUARANTINE_REPO is the repo"
 assert_contains "$out" "apps=wiki shop" "single folder: the catalog merges both files"
+
+# _init_config_key: init writes repo: when the org is the CLI's own folder
+# (one checkout, fork layout) and org: when it is another folder (pinned).
+# The two functions are pulled out of bin/quarantine and run on their own.
+fn_src() { sed -n "/^$1() {/,/^}/p" "$root/bin/quarantine"; }
+[[ -n "$(fn_src _init_config_key)" ]] || fail "bin/quarantine defines _init_config_key"
+key_of() { QUARANTINE_HOME="$1" bash -c "$(fn_src _same_folder; fn_src _init_config_key)"$'\n_init_config_key "$0"' "$2"; }
+assert_eq repo "$(key_of "$core" "$core")" "the CLI's own folder is written as repo:"
+assert_eq repo "$(key_of "$core" "$base/bin/../core")" "the same folder by another path is still repo:"
+assert_eq org "$(key_of "$core" "$org")" "another folder is written as org:"
+
+# _init_env_files: a new environment gets the template's compose.yaml only
+# in the fork layout (repo:). In the pinned layout (org:) start refuses a
+# compose.yaml, so init leaves it out and start generates one.
+[[ -n "$(fn_src _init_env_files)" ]] || fail "bin/quarantine defines _init_env_files"
+tpl="$base/tpl"
+mkdir -p "$tpl"
+printf 'include: []\n' > "$tpl/compose.yaml"
+printf 'apps: []\n' > "$tpl/manifest.yaml"
+printf 'compose.generated.yaml\n' > "$tpl/.gitignore"
+env_files() { bash -c "$(fn_src _init_env_files)"$'\n_init_env_files "$0" "$1" "$2"' "$tpl" "$1" "$2"; }
+env_files "$base/env-fork" repo
+for f in compose.yaml manifest.yaml .gitignore; do
+  [[ -f "$base/env-fork/$f" ]] || fail "fork layout: init copies $f"
+done
+env_files "$base/env-pinned" org
+for f in manifest.yaml .gitignore; do
+  [[ -f "$base/env-pinned/$f" ]] || fail "pinned layout: init copies $f"
+done
+[[ ! -e "$base/env-pinned/compose.yaml" ]] || fail "pinned layout: init must not copy compose.yaml"

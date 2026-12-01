@@ -46,6 +46,12 @@ domain: dev.qualisoft.example
 email: admin@qualisoft.example
 ```
 
+In the [pinned layout](../guides/organizations/pinned.md) the config
+says `org: /opt/quarantine/org` instead of `repo:`, your repository is at
+`/opt/quarantine/org`, and the binary links to
+`/opt/quarantine/core/current/bin/quarantine`, the platform release your
+repository pins.
+
 Set `QUARANTINE_CONFIG_FILE` to point at a different config. CI does this
 explicitly (`QUARANTINE_CONFIG_FILE=/opt/quarantine/quarantine.yaml`) because
 the runner container mounts `/opt/quarantine` at the same path.
@@ -100,8 +106,12 @@ commit it. See [Secrets](../guides/secrets.md).
   existing role does nothing, `start` twice changes nothing.
 - **Locks.** Commands that rewrite `manifest.yaml` or `secrets.sops.yaml`
   (`init`, `start`, `app add`, `app remove`, `destroy`, `machine add`/`remove`/`onboard`,
-  `runner configure`, `repo use-deploy-key`) take a non-blocking `flock` on
-  `/opt/quarantine/repo/.quarantine-locks/<env>.lock`. If another one is
+  `runner configure`, `repo use-deploy-key`, the manifest edit of
+  `app deploy`) take a non-blocking `flock` on
+  `.quarantine-locks/<env>.lock` in your repository's checkout
+  (`/opt/quarantine/repo`, or `/opt/quarantine/org` in the pinned layout).
+  `deploy` and `migrate-to-pinned` also take
+  `/opt/quarantine/core/.deploy.lock`. If another one is
   running you get
   `another quarantine operation is already running for environment 'dev'`;
   wait and retry. Read-only commands and the `user` commands take no lock.
@@ -119,6 +129,10 @@ commit it. See [Secrets](../guides/secrets.md).
 | Group | Commands | Page |
 |---|---|---|
 | Lifecycle | `init`, `start`, `status`, `version`, `upgrade`, `repo use-deploy-key`, `destroy` | [Lifecycle](lifecycle.md) |
+| Deploys | `deploy` | [deploy](deploy.md) |
+| App builds | `app deploy` | [app deploy](app-deploy.md) |
+| Pull request previews | `sandbox up`, `sandbox down` | [sandbox](sandbox.md) |
+| Moving to the pinned layout | `migrate-to-pinned` | [migrate-to-pinned](migrate-to-pinned.md) |
 | Apps | `app add`, `app remove`, `app add-redirect`, `app remove-redirect`, `app list-redirects`, `app add-role`, `app list-roles` | [app](app.md) |
 | People | `user add`, `user list`, `user show`, `user invite`, `user grant`, `user revoke`, `user remove` | [user](user.md) |
 | Service accounts | `machine onboard`, `machine add`, `machine list`, `machine show`, `machine grant`, `machine revoke`, `machine remove` | [machine](machine.md) |

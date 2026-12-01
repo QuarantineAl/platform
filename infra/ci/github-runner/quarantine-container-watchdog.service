@@ -10,4 +10,6 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=/opt/quarantine/repo/infra/ci/github-runner/watchdog.sh
+# The watchdog of the core in use: core/current in the pinned layout,
+# else the one checkout at repo/. ($$ is a plain $ for the shell.)
+ExecStart=/bin/sh -c 'for c in /opt/quarantine/core/current /opt/quarantine/repo; do w="$$c/infra/ci/github-runner/watchdog.sh"; [ -x "$$w" ] && exec "$$w"; done; echo "no watchdog.sh under /opt/quarantine/core/current or /opt/quarantine/repo" >&2; exit 1'

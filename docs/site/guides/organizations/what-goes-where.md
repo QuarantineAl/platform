@@ -41,7 +41,7 @@ has a place of its own, listed below.
 | `docs/`, `tests/`, `README.md`, `LICENSE`, `VERSION` | Platform | Documentation, tests, and the platform version |
 | `.github/workflows/lint-and-validate.yml`, `verify-secrets-encrypted.yml`, `deploy.yml.example`, `.github/dependabot.yml`, `.gitignore`, `renovate.json` | Platform | Checks that run on every pull request, and the example deploy workflow |
 | `environments/<env>/` | Yours | Everything about one environment (`dev`, `prod`): which apps run, settings, encrypted secrets |
-| `quarantine.yaml` | Yours | Settings for the whole repository: `schema: 1`, and `disable:` to leave out a platform service ([Change a platform service](overrides.md)) |
+| `quarantine.yaml` | Yours | Settings for the whole repository: `schema: 1`, `disable:` to leave out a platform service ([Change a platform service](overrides.md)), and `core:` when you pin a platform release instead of keeping a copy ([Pin a platform release](pinned.md)) |
 | `catalog.org.yaml` | Yours | Catalog entries for your own apps, in the same format as `catalog.yaml` |
 | `apps/first-party/<app>/` | Yours | The compose file of each of your own apps |
 | `extensions/` | Yours | Your own `quarantine` commands and hooks ([below](#your-own-commands-and-hooks)) |
@@ -148,8 +148,8 @@ returns its exit status. Before that it sets these variables:
 
 | Variable | Value |
 |---|---|
-| `QUARANTINE_REPO` | Your organization's repository checkout, `/opt/quarantine/repo` |
-| `QUARANTINE_CORE` | The folder the `quarantine` command itself lives in, where the platform's `lib/`, `provisioners/` and `catalog.yaml` are. Today this is the same folder as `QUARANTINE_REPO`. |
+| `QUARANTINE_REPO` | Your organization's repository checkout, `/opt/quarantine/repo` (`/opt/quarantine/org` in the [pinned layout](pinned.md)) |
+| `QUARANTINE_CORE` | The folder the `quarantine` command itself lives in, where the platform's `lib/`, `provisioners/` and `catalog.yaml` are. The same folder as `QUARANTINE_REPO`, except in the pinned layout, where it is the release in use, such as `/opt/quarantine/core/1.8.0`. |
 | `QUARANTINE_ENV` | The environment name, such as `dev` |
 | `DOMAIN` | The environment's domain |
 | `ACME_EMAIL` | The admin email given to `quarantine init` |

@@ -18,3 +18,4 @@ servers deploy from it.
 | [Take a platform update](upgrade.md) | A new platform release is out and you want it |
 | [What is yours and what is the platform's](what-goes-where.md) | You want to know which files you may change, where settings and secrets go, or how to add your own commands |
 | [Change a platform service](overrides.md) | A platform service needs another port, more memory, or should not run at all |
+| [Pin a platform release](pinned.md) | You want your repository to hold only your own files, pinning one platform release instead of a copy of it |

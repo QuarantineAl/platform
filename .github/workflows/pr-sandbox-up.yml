@@ -1,0 +1,152 @@
+name: PR sandbox up (reusable)
+
+# Builds a pull request's images and starts a preview of it with
+# `quarantine sandbox up`, at https://pr-<n>-<app>.<domain>, then comments
+# the link on the pull request. Call it from the app's repo on
+# pull_request opened, synchronize and reopened (never for a fork's pull
+# request: this runs on the server's own runner):
+#
+#   jobs:
+#     sandbox:
+#       uses: <core repo>/.github/workflows/pr-sandbox-up.yml@v<version>
+#       with:
+#         app: shop
+#         environment: dev
+#         pr_number: ${{ github.event.pull_request.number }}
+#         ref: ${{ github.event.pull_request.head.sha }}
+#
+# The caller must grant pull-requests: write for the comment. The preview
+# is its own compose project (pr-<n>-<app>) and is not in the manifest.
+# Images are tagged pr-<n> and <ref>; the preview runs <ref>.
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: The app's name in catalog.yaml or catalog.org.yaml
+        required: true
+        type: string
+      environment:
+        description: Which server runs the preview (its runner label is quarantine-<environment>)
+        required: true
+        type: string
+      pr_number:
+        description: The pull request's number
+        required: true
+        type: string
+      ref:
+        description: Commit to build (40 hex characters)
+        required: true
+        type: string
+      images:
+        description: JSON list of images to build; the same format as deploy-app.yml's input
+        required: false
+        default: '[{"name": "", "context": "."}]'
+        type: string
+      image_prefix:
+        description: Where images go. Default ghcr.io/<repo owner, lower case>.
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  up:
+    timeout-minutes: 30
+    # Up and down for the same pull request never run at the same time.
+    concurrency:
+      group: sandbox-${{ inputs.app }}-${{ inputs.pr_number }}
+      cancel-in-progress: false
+    runs-on: [self-hosted, "quarantine-${{ inputs.environment }}"]
+    env:
+      QUARANTINE_CONFIG_FILE: /opt/quarantine/quarantine.yaml
+    steps:
+      - name: Check out the app
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ inputs.ref }}
+          path: app
+
+      - name: Log in to the registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push images
+        env:
+          APP: ${{ inputs.app }}
+          IMAGES: ${{ inputs.images }}
+          PREFIX: ${{ inputs.image_prefix }}
+          OWNER: ${{ github.repository_owner }}
+          TAGS: |
+            pr-${{ inputs.pr_number }}
+            ${{ inputs.ref }}
+          BUILD_SHA: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          prefix="${PREFIX:-ghcr.io/${OWNER,,}}"
+          bake="${RUNNER_TEMP}/bake.json"
+          jq -n --argjson images "$IMAGES" --arg app "$APP" --arg prefix "$prefix" \
+                --arg sha "$BUILD_SHA" --arg tags "$TAGS" '
+            def target: (.name // "") | if . == "" then "app" else . end;
+            def repo: $prefix + "/" + $app + ((.name // "") | if . == "" then "" else "-" + . end);
+            ($tags | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $t
+            | {
+                group: { default: { targets: [ $images[] | target ] } },
+                target: ( [ $images[] | {
+                  key: target,
+                  value: {
+                    context: ("app/" + (.context // ".")),
+                    dockerfile: (.file // "Dockerfile"),
+                    args: ({ BUILD_SHA: $sha } + (.build_args // {})),
+                    tags: [ repo as $r | $t[] | $r + ":" + . ]
+                  }
+                } ] | from_entries )
+              }' > "$bake"
+          echo "::group::bake file"; cat "$bake"; echo "::endgroup::"
+          docker buildx bake --file "$bake" --push
+
+      # The core in use on the server (core/current), or the one checkout
+      # of a server still using repo:. Its install-deps.sh puts sops, yq and
+      # age into this container, which does not have them.
+      - name: Set up the quarantine CLI
+        run: |
+          set -euo pipefail
+          core=/opt/quarantine/core/current
+          [[ -x "$core/bin/quarantine" ]] || core=/opt/quarantine/repo
+          bash "$core/scripts/install-deps.sh"
+          echo "Q=$core/bin/quarantine" >> "$GITHUB_ENV"
+
+      # Starts the preview and, for an app with needs_oidc: true, adds its
+      # login redirect URI. Prints the preview URL.
+      - name: Start the preview
+        id: up
+        env:
+          APP: ${{ inputs.app }}
+          PR: ${{ inputs.pr_number }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          url="$("$Q" sandbox up "$APP" "$PR" --ref "$REF")"
+          echo "url=${url}" >> "$GITHUB_OUTPUT"
+
+      - name: Comment the preview URL on the pull request
+        uses: actions/github-script@v9
+        env:
+          URL: ${{ steps.up.outputs.url }}
+          PR: ${{ inputs.pr_number }}
+        with:
+          script: |
+            // Update our earlier comment instead of adding one on every push.
+            const marker = '<!-- pr-preview -->';
+            const target = { ...context.repo, issue_number: Number(process.env.PR) };
+            const body = `${marker}\nPreview: ${process.env.URL}`;
+            const comments = await github.paginate(github.rest.issues.listComments, target);
+            const mine = comments.find(c => c.body?.startsWith(marker));
+            if (mine) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...target, body });
+            }

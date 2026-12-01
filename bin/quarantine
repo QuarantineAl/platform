@@ -53,6 +53,10 @@ source "${QUARANTINE_HOME}/lib/repoaccess.sh"
 source "${QUARANTINE_HOME}/lib/coreupdate.sh"
 # shellcheck source=../lib/assemble.sh
 source "${QUARANTINE_HOME}/lib/assemble.sh"
+# shellcheck source=../lib/orgfile.sh
+source "${QUARANTINE_HOME}/lib/orgfile.sh"
+# shellcheck source=../lib/coreinstall.sh
+source "${QUARANTINE_HOME}/lib/coreinstall.sh"
 
 require_bash4
 
@@ -114,7 +118,9 @@ QUARANTINE_CONFIG_FILE="${QUARANTINE_CONFIG_FILE:-/opt/quarantine/quarantine.yam
 # QUARANTINE_ENV, DOMAIN, ACME_EMAIL for every command except `init`.
 load_config() {
   [[ -f "$QUARANTINE_CONFIG_FILE" ]] || die "no config at ${QUARANTINE_CONFIG_FILE} — run 'quarantine init' first"
-  QUARANTINE_REPO="$(yq_get "$QUARANTINE_CONFIG_FILE" '.repo')"
+  # org: names the org folder; repo: is the older key and still works.
+  QUARANTINE_REPO="$(yq_get "$QUARANTINE_CONFIG_FILE" '.org')"
+  [[ -n "$QUARANTINE_REPO" ]] || QUARANTINE_REPO="$(yq_get "$QUARANTINE_CONFIG_FILE" '.repo')"
   QUARANTINE_ENV="$(yq_get "$QUARANTINE_CONFIG_FILE" '.env')"
   DOMAIN="$(yq_get "$QUARANTINE_CONFIG_FILE" '.domain')"
   ACME_EMAIL="$(yq_get "$QUARANTINE_CONFIG_FILE" '.email')"
@@ -131,7 +137,10 @@ load_config() {
 # is one, else the CLI's own folder.
 _org_root_for_lookup() {
   local repo=""
-  [[ -f "$QUARANTINE_CONFIG_FILE" ]] && repo="$(yq_get "$QUARANTINE_CONFIG_FILE" '.repo' 2>/dev/null || true)"
+  [[ -f "$QUARANTINE_CONFIG_FILE" ]] && {
+    repo="$(yq_get "$QUARANTINE_CONFIG_FILE" '.org' 2>/dev/null || true)"
+    [[ -n "$repo" ]] || repo="$(yq_get "$QUARANTINE_CONFIG_FILE" '.repo' 2>/dev/null || true)"
+  }
   # A repo: that points nowhere falls back, so load_config can say so.
   [[ -n "$repo" && -d "$repo" ]] || repo="$QUARANTINE_HOME"
   printf '%s\n' "$repo"
@@ -161,6 +170,28 @@ catalog_field() {
 # init
 # ---------------------------------------------------------------------------
 
+# _init_config_key <org_root> — the server config key init writes for the
+# org folder: repo: when it is this CLI's own folder (one checkout with core
+# and org, the fork layout), org: when it is another folder (the pinned
+# layout, the core is a release under core/).
+_init_config_key() {
+  if _same_folder "$1" "$QUARANTINE_HOME"; then
+    echo repo
+  else
+    echo org
+  fi
+}
+
+# _init_env_files <template_dir> <env_dir> <repo|org> — a new environment's
+# files from the template. compose.yaml only with repo: (one checkout):
+# with org: start refuses one and generates the file instead.
+_init_env_files() {
+  mkdir -p "$2"
+  [[ "$3" != repo ]] || cp "$1/compose.yaml" "$2/compose.yaml"
+  cp "$1/manifest.yaml" "$2/manifest.yaml"
+  cp "$1/.gitignore" "$2/.gitignore"
+}
+
 init_usage() {
   cat <<'EOF'
 Usage: quarantine init [--domain DOMAIN] [--env NAME] [--email EMAIL] [--cf-token TOKEN] [--age-key-file PATH] [--org-dir DIR]
@@ -172,7 +203,8 @@ age key is yet present on this host):
 preflight, age key restore-or-generate, environment creation from
 _template, initial secrets generate-or-restore, writes
 /opt/quarantine/quarantine.yaml, and a best-effort (non-blocking) DNS check.
---org-dir: the organization's repo to set up (default: this CLI's own folder).
+--org-dir: the organization's repo to set up (default: org: in an existing
+config, as install.sh --org writes it, else this CLI's own folder).
 EOF
 }
 
@@ -192,7 +224,14 @@ cmd_init() {
     esac
   done
 
-  # Absolute, since it is written to the config as `repo:`.
+  # install.sh --org writes org: before init runs: use that folder.
+  if [[ "$org_dir_given" == 0 && -f "$QUARANTINE_CONFIG_FILE" ]]; then
+    local cfg_org
+    cfg_org="$(yq_get "$QUARANTINE_CONFIG_FILE" '.org')"
+    [[ -z "$cfg_org" ]] || { org_dir="$cfg_org"; org_dir_given=1; }
+  fi
+
+  # Absolute, since it is written to the config as `repo:` or `org:`.
   local org_root
   org_root="$(cd -P "$org_dir" >/dev/null 2>&1 && pwd)" || die "--org-dir not found: ${org_dir}"
   # With --org-dir, fail before anything is created. (Without it, the
@@ -200,8 +239,8 @@ cmd_init() {
   if [[ "$org_dir_given" == 1 ]]; then
     [[ -f "${org_root}/.sops.yaml" ]] || die ".sops.yaml not found at ${org_root}/.sops.yaml"
   fi
-  _same_folder "$org_root" "$QUARANTINE_HOME" \
-    || warn "the organization folder is not the CLI's folder: 'quarantine start' will not work in this layout yet"
+  local org_key
+  org_key="$(_init_config_key "$org_root")"
   [[ -d "${QUARANTINE_CORE}/.git" ]] || warn "no ${QUARANTINE_CORE}/.git found — proceeding anyway, but 'quarantine upgrade' needs a git checkout"
   # init runs before any config exists, so load_config has not done this.
   catalog_init "$QUARANTINE_CORE" "$org_root"
@@ -279,10 +318,7 @@ cmd_init() {
 
   if [[ ! -d "$env_dir" ]]; then
     log "creating environment '${env_name}' from _template"
-    mkdir -p "$env_dir"
-    cp "${template_dir}/compose.yaml" "${env_dir}/compose.yaml"
-    cp "${template_dir}/manifest.yaml" "${env_dir}/manifest.yaml"
-    cp "${template_dir}/.gitignore" "${env_dir}/.gitignore"
+    _init_env_files "$template_dir" "$env_dir" "$org_key"
   else
     log "environment '${env_name}' already exists at ${env_dir}"
   fi
@@ -311,7 +347,7 @@ cmd_init() {
 
   mkdir -p "$(dirname "$QUARANTINE_CONFIG_FILE")"
   cat > "$QUARANTINE_CONFIG_FILE" <<EOF
-repo: ${org_root}
+${org_key}: ${org_root}
 env: ${env_name}
 domain: ${domain}
 email: ${email}
@@ -1234,7 +1270,14 @@ cmd_app_add() {
   # or SQL context.
   [[ "$app_name" =~ ^[a-z][a-z0-9-]*$ ]] || die "invalid app name '${app_name}': lowercase letters, digits, hyphens only, must start with a letter"
   [[ -z "$version" || "$version" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid --version '${version}': only letters, digits, dots, underscores, hyphens allowed"
+  _app_add_to_manifest "$app_name" "$version"
+}
 
+# _app_add_to_manifest <app> [version] — what `app add` does once its
+# arguments are checked and the lock is held: add the app to this
+# environment's manifest, or set its version when it is already there.
+_app_add_to_manifest() {
+  local app_name="$1" version="${2:-}"
   local manifest="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml"
   local exists
   exists="$(yq eval "[.apps[] | select(.name == \"${app_name}\")] | length" "$(catalog_file "$QUARANTINE_CORE" "$QUARANTINE_REPO")")"
@@ -1294,6 +1337,211 @@ cmd_app_remove() {
   log "remember to git add/commit/push environments/${QUARANTINE_ENV}/manifest.yaml"
 }
 
+# ---------------------------------------------------------------------------
+# app deploy / sandbox — what the reusable workflows run on a server
+# ---------------------------------------------------------------------------
+# The image is built and pushed by the workflow (.github/workflows/
+# deploy-app.yml, pr-sandbox-up.yml). These commands do the server side.
+# They never pull, merge, commit or reset the org repo: only
+# `quarantine deploy` moves it.
+
+# _require_catalog_app <name> — dies unless <name> is a valid app name
+# listed in catalog.yaml or catalog.org.yaml.
+_require_catalog_app() {
+  local app_name="$1" n
+  [[ "$app_name" =~ ^[a-z][a-z0-9-]*$ ]] || die "invalid app name '${app_name}': lowercase letters, digits, hyphens only, must start with a letter"
+  n="$(yq eval "[.apps[] | select(.name == \"${app_name}\")] | length" "$(catalog_file "$QUARANTINE_CORE" "$QUARANTINE_REPO")")"
+  [[ "$n" != "0" ]] || die "'${app_name}' is not in catalog.yaml or catalog.org.yaml — see docs/adding-an-app.md"
+}
+
+# _app_compose_file <name> — the app's own compose file (core or org).
+_app_compose_file() {
+  local f
+  f="$(_assemble_app_file "$QUARANTINE_CORE" "$QUARANTINE_REPO" "$(catalog_file "$QUARANTINE_CORE" "$QUARANTINE_REPO")" "$1")" \
+    || die "'${1}' has no compose_path in the catalog"
+  [[ -f "$f" ]] || die "compose file for '${1}' not found: ${f}"
+  printf '%s\n' "$f"
+}
+
+# _app_version_var <name> — the variable its compose file reads the image
+# tag from: shop-api -> SHOP_API_VERSION.
+_app_version_var() {
+  printf '%s_VERSION\n' "$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"
+}
+
+# _wait_for_url <url> — wait until <url> answers 2xx, or die. 30 tries,
+# 4 seconds apart (QUARANTINE_HEALTH_TRIES / _INTERVAL change that).
+_wait_for_url() {
+  local url="$1" tries="${QUARANTINE_HEALTH_TRIES:-30}" interval="${QUARANTINE_HEALTH_INTERVAL:-4}" i
+  for (( i = 0; i < tries; i++ )); do
+    if curl -fsS -o /dev/null "$url" 2>/dev/null; then
+      log "${url} is up"
+      return 0
+    fi
+    sleep "$interval"
+  done
+  die "${url} did not answer in time"
+}
+
+app_deploy_usage() {
+  cat <<'EOF'
+Usage: quarantine app deploy <app> --ref <sha> [--wait] [--health-url URL] [--tenants]
+
+Start a new build of one app on this server, without touching anything else.
+The image must already be pushed with the tag <sha> (the deploy-app
+workflow does that).
+
+  1. Sets the app's version in environments/<env>/manifest.yaml to the
+     environment's name (the tag every build for it also gets), so the file
+     stays the same from one deploy to the next. Nothing is committed.
+  2. Starts only this app's containers, from the image tagged <sha>.
+  --wait        wait for the containers to be healthy (up to 180 s)
+  --health-url  then wait for this URL to answer
+  --tenants     then run the org's 'tenant upgrade-all <sha>'
+                (extensions/commands/tenant.sh), when it has one
+EOF
+}
+
+cmd_app_deploy() {
+  local a
+  for a in "$@"; do
+    [[ "$a" == -h || "$a" == --help ]] && { app_deploy_usage; return 0; }
+  done
+  load_config
+  [[ $# -ge 1 && "$1" != -* ]] || { app_deploy_usage >&2; die "app deploy needs an app name"; }
+  local app_name="$1"; shift
+  local ref="" tenants=false wait=false health_url=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --ref) [[ $# -ge 2 ]] || die "--ref needs a commit"; ref="$2"; shift 2 ;;
+      --health-url) [[ -n "${2:-}" ]] || die "--health-url needs a URL"; health_url="$2"; shift 2 ;;
+      --wait) wait=true; shift ;;
+      --tenants) tenants=true; shift ;;
+      *) app_deploy_usage >&2; die "unknown option for app deploy: $1" ;;
+    esac
+  done
+  _require_catalog_app "$app_name"
+  [[ "$ref" =~ ^[0-9a-f]{40}$ ]] \
+    || die "--ref must be a full commit (40 hex characters), got '${ref}'"
+
+  local env="$QUARANTINE_ENV" org="$QUARANTINE_REPO"
+  local -a files=(-f "$(_app_compose_file "$app_name")")
+  # Same override `start` layers on top (only with a generated compose file).
+  local override="${org}/environments/${env}/overrides/${app_name}.yaml"
+  if [[ ! -f "${org}/environments/${env}/compose.yaml" && -f "$override" ]]; then
+    files+=(-f "$override")
+  fi
+  local -a up=(up -d)
+  [[ "$wait" == true ]] && up+=(--wait --wait-timeout 180)
+
+  # The lock covers only the manifest edit. It is taken in a subshell, so
+  # it is let go when the subshell ends: a long image pull or --wait must
+  # not make another deploy on this server fail (the lock does not wait).
+  (
+    acquire_lock "$org" "$env"
+    _app_add_to_manifest "$app_name" "$env"
+    # Only reads git. The server never commits; say when the file differs.
+    if git -C "$org" rev-parse --git-dir >/dev/null 2>&1 \
+      && ! git -C "$org" diff --quiet -- "environments/${env}/manifest.yaml"; then
+      warn "environments/${env}/manifest.yaml changed on this server and differs from git. Commit that change to the org repo through a pull request."
+      git -C "$org" diff -- "environments/${env}/manifest.yaml" >&2 || true
+    fi
+  )
+
+  (
+    # The exact build, not the moving <env> tag: that one may already
+    # point at a newer build by now.
+    export "$(_app_version_var "$app_name")=${ref}"
+    log "starting ${app_name} at ${ref}"
+    # Only this app's file, in the environment's own project: nothing else
+    # (Traefik, Postgres, the runner running this job) is recreated.
+    qcompose_scoped "quarantine-${env}" "$env" "${files[@]}" --profile "$app_name" "${up[@]}"
+  )
+
+  [[ -z "$health_url" ]] || _wait_for_url "$health_url"
+
+  if [[ "$tenants" == true ]]; then
+    local ext
+    if ext="$(ext_command_path "$org" tenant)"; then
+      log "upgrading tenants to ${ref}"
+      QUARANTINE_APP="$app_name" "$BASH" "$ext" upgrade-all "$ref"
+    else
+      warn "--tenants: this org has no extensions/commands/tenant.sh, so there are no tenants to upgrade"
+    fi
+  fi
+}
+
+sandbox_usage() {
+  cat <<'EOF'
+Usage: quarantine sandbox up <app> <pr> --ref <sha>
+       quarantine sandbox down <app> <pr>
+
+A preview of one pull request, at https://pr-<pr>-<app>.<domain>. It is
+its own compose project (pr-<pr>-<app>) and is not in the manifest.
+  up    start it from the image tagged <sha>; for an app with
+        needs_oidc: true, also add its login redirect URI. Prints the URL.
+  down  remove its containers and volumes, then the redirect URI.
+EOF
+}
+
+cmd_sandbox() {
+  local action="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  case "$action" in
+    up|down) ;;
+    -h|--help|help) sandbox_usage; return 0 ;;
+    *) sandbox_usage >&2; die "unknown 'sandbox' subcommand: ${action}" ;;
+  esac
+  load_config
+  [[ $# -ge 2 ]] || { sandbox_usage >&2; die "sandbox ${action} needs an app and a pull request number"; }
+  local app_name="$1" pr="$2"; shift 2
+  local ref=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --ref)
+        [[ "$action" == up ]] || die "sandbox down takes no --ref"
+        [[ $# -ge 2 ]] || die "--ref needs a commit"; ref="$2"; shift 2 ;;
+      *) sandbox_usage >&2; die "unknown option for sandbox ${action}: $1" ;;
+    esac
+  done
+  _require_catalog_app "$app_name"
+  [[ "$pr" =~ ^[1-9][0-9]*$ ]] || die "pull request number must be a number, got '${pr}'"
+  if [[ "$action" == up ]]; then
+    [[ "$ref" =~ ^[0-9a-f]{40}$ ]] \
+      || die "--ref must be a full commit (40 hex characters), got '${ref}'"
+  fi
+
+  local project="pr-${pr}-${app_name}" needs_oidc url
+  url="https://${project}.${DOMAIN}"
+  needs_oidc="$(catalog_field "$app_name" needs_oidc)"
+  local -a files=(-f "$(_app_compose_file "$app_name")")
+  # Older apps get the shared `edge` network from this file.
+  local edge="${QUARANTINE_CORE}/infra/edge/oauth2-proxy/compose.yaml"
+  if [[ "$needs_oidc" == true && -f "$edge" ]]; then
+    files+=(-f "$edge")
+  fi
+  # The app's compose file builds its hostnames from SUBDOMAIN.
+  export SUBDOMAIN="$project"
+
+  if [[ "$action" == up ]]; then
+    export "$(_app_version_var "$app_name")=${ref}"
+    log "starting sandbox ${project} at ${ref}"
+    qcompose_scoped "$project" "$QUARANTINE_ENV" "${files[@]}" --profile "$app_name" up -d
+    if [[ "$needs_oidc" == true ]]; then
+      _oidc_redirect add-redirect "$app_name" "${url}/oauth2/callback"
+    fi
+    printf '%s\n' "$url"
+  else
+    log "removing sandbox ${project}"
+    qcompose_scoped "$project" "$QUARANTINE_ENV" "${files[@]}" --profile "$app_name" down -v
+    # After the containers are gone. A failure here still fails the command:
+    # a stale redirect URI should be noticed.
+    if [[ "$needs_oidc" == true ]]; then
+      _oidc_redirect remove-redirect "$app_name" "${url}/oauth2/callback"
+    fi
+  fi
+}
+
 # _require_oidc_app <name> — dies unless <name> is a catalog app with
 # needs_oidc: true. Shared gate for add-redirect/remove-redirect: both only
 # ever make sense against an app whose Zitadel Application already exists
@@ -1338,12 +1586,16 @@ cmd_app_add_redirect() {
   [[ $# -eq 2 ]] || die "usage: quarantine app add-redirect <name> <redirect_uri>"
   local app_name="$1" redirect_uri="$2"
   _require_oidc_app "$app_name"
+  _oidc_redirect add-redirect "$app_name" "$redirect_uri"
+}
 
-  local plaintext
+# _oidc_redirect add-redirect|remove-redirect <app> <uri> — decrypt the
+# secrets and ask provisioners/zitadel.sh to add or remove one redirect URI.
+_oidc_redirect() {
+  local mode="$1" app_name="$2" redirect_uri="$3" plaintext
   plaintext="$(secrets_decrypt_to_tmpfs "$QUARANTINE_REPO" "$QUARANTINE_ENV")"
   trap_add "shred_file '${plaintext}'"
-
-  "${QUARANTINE_CORE}/provisioners/zitadel.sh" add-redirect \
+  "${QUARANTINE_CORE}/provisioners/zitadel.sh" "$mode" \
     "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$plaintext" "$app_name" "$redirect_uri"
 }
 
@@ -1352,13 +1604,7 @@ cmd_app_remove_redirect() {
   [[ $# -eq 2 ]] || die "usage: quarantine app remove-redirect <name> <redirect_uri>"
   local app_name="$1" redirect_uri="$2"
   _require_oidc_app "$app_name"
-
-  local plaintext
-  plaintext="$(secrets_decrypt_to_tmpfs "$QUARANTINE_REPO" "$QUARANTINE_ENV")"
-  trap_add "shred_file '${plaintext}'"
-
-  "${QUARANTINE_CORE}/provisioners/zitadel.sh" remove-redirect \
-    "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$plaintext" "$app_name" "$redirect_uri"
+  _oidc_redirect remove-redirect "$app_name" "$redirect_uri"
 }
 
 # ---------------------------------------------------------------------------
@@ -1606,6 +1852,15 @@ cmd_version() {
 # ---------------------------------------------------------------------------
 
 cmd_upgrade() {
+  [[ -f "$QUARANTINE_CONFIG_FILE" ]] || die "no config at ${QUARANTINE_CONFIG_FILE} — run 'quarantine init' first"
+  # With org: the core is a release, not a checkout to pull; deploy
+  # fetches releases. The one exception: an org that still holds the
+  # platform's files, run through its own copy (the old deploy.yml on a
+  # migrated server, until it is switched).
+  if [[ "$(config_layout)" == pinned ]] \
+    && ! _same_folder "$(yq_get "$QUARANTINE_CONFIG_FILE" '.org')" "$QUARANTINE_HOME"; then
+    die "this server uses the pinned layout; use 'quarantine deploy'"
+  fi
   load_config
 
   # QUARANTINE_REPO (from quarantine.yaml, hand-editable) and
@@ -1637,6 +1892,474 @@ cmd_upgrade() {
   # The pulled code may have a different catalog; let the new run merge it.
   catalog_release "$QUARANTINE_CORE"
   exec "$0" start
+}
+
+# ---------------------------------------------------------------------------
+# deploy
+# ---------------------------------------------------------------------------
+
+# config_layout — "pinned" when the server config names the org with org:
+# (core releases live under core/<version>/), "fork" when it uses repo:
+# (core and org in one checkout).
+config_layout() {
+  if [[ -n "$(yq_get "$QUARANTINE_CONFIG_FILE" '.org')" ]]; then
+    echo pinned
+  else
+    echo fork
+  fi
+}
+
+deploy_usage() {
+  cat <<'EOF'
+Usage: quarantine deploy [--ref <sha>]
+
+Pinned layout (org: in the server config): fast-forward the org repo to
+<sha> (default origin/main), fetch the core release it pins, install
+the tools it pins (scripts/install-deps.sh), run its check and start,
+then point core/current at it. If start fails, the org goes back and the
+previous core (or the same one, if the pin did not change) starts again;
+core/current stays as it was.
+Fork layout (repo:): the same as 'quarantine upgrade', and takes no options.
+EOF
+}
+
+cmd_deploy() {
+  # Help works in both layouts and without a config.
+  local a
+  for a in "$@"; do
+    [[ "$a" == -h || "$a" == --help ]] && { deploy_usage; return 0; }
+  done
+  [[ -f "$QUARANTINE_CONFIG_FILE" ]] || die "no config at ${QUARANTINE_CONFIG_FILE} — run 'quarantine init' first"
+  if [[ "$(config_layout)" == fork ]]; then
+    [[ $# -eq 0 ]] \
+      || die "deploy takes no options with repo: in the server config (fork layout); --ref is only supported in the pinned layout (org:)"
+    cmd_upgrade
+    return
+  fi
+
+  local ref="origin/main" want=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --ref)
+        [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] \
+          || die "--ref must be a full commit (40 hex characters), got '${2:-}'"
+        ref="$2"; want="$2"; shift 2 ;;
+      *) deploy_usage >&2; die "unknown option for deploy: $1" ;;
+    esac
+  done
+
+  # Not load_config: that would read the org with this (old) core. The new
+  # core's own check and start read it instead.
+  local org env
+  org="$(yq_get "$QUARANTINE_CONFIG_FILE" '.org')"
+  env="$(yq_get "$QUARANTINE_CONFIG_FILE" '.env')"
+  [[ -d "$org" ]] || die "configured org not found: ${org}"
+  [[ -n "$env" ]] || die "no env: in ${QUARANTINE_CONFIG_FILE}"
+  export QUARANTINE_CONFIG_FILE
+
+  # One deploy at a time, from here to the end.
+  core_lock
+
+  # Same rule as upgrade: a checkout hand-switched off main fails clearly.
+  local branch
+  branch="$(git -C "$org" symbolic-ref --short -q HEAD || true)"
+  [[ "$branch" == "main" ]] \
+    || die "expected ${org} to be on branch 'main' for 'quarantine deploy' (found '${branch:-a detached HEAD}') — check out main manually first"
+
+  # 1. Bring the org up to date. A non-fast-forward stops here, before
+  #    anything else changes. From here on, a failure puts the org back at
+  #    old_head (_deploy_fail).
+  local old_head head
+  old_head="$(git -C "$org" rev-parse HEAD)"
+  # Ctrl-C, SIGTERM or a dropped SSH session (HUP) from here until the
+  # switch also puts the org back (the EXIT hooks, like the lock's, still
+  # run after these exits).
+  _DEPLOY_ORG="$org" _DEPLOY_OLD_HEAD="$old_head"
+  trap '_deploy_interrupted 130' INT
+  trap '_deploy_interrupted 143' TERM
+  trap '_deploy_interrupted 129' HUP
+  log "updating ${org} to ${ref}"
+  git -C "$org" fetch --quiet origin || die "git fetch failed in ${org}"
+  git -C "$org" merge --quiet --ff-only "$ref" \
+    || die "cannot fast-forward ${org} to ${ref}; nothing was changed"
+  head="$(git -C "$org" rev-parse HEAD)"
+  if [[ -n "$want" && "$head" != "$want" ]]; then
+    _deploy_fail "${org} is at ${head} after merging --ref ${want} (is --ref older than what is deployed?)"
+  fi
+  log "deploying org commit ${head}"
+
+  # 2. Read the pin.
+  local version commit source dir
+  version="$(org_core_version "$org")" || _deploy_fail "the core pin in ${org}/quarantine.yaml is not usable"
+  commit="$(org_core_commit "$org")" || _deploy_fail "the core pin in ${org}/quarantine.yaml is not usable"
+  source="$(org_core_source "$org")" || _deploy_fail "the core pin in ${org}/quarantine.yaml is not usable"
+  dir="$(core_base)/${version}"
+
+  # 3. Fetch the release if it is not here yet. One already here is used
+  #    only if it is a clean clone at the pinned commit.
+  if [[ -e "$dir" ]]; then
+    core_folder_ok "$dir" "$commit" || _deploy_fail "cannot use ${dir} for core ${version}"
+  else
+    log "fetching core ${version} from ${source}"
+    core_fetch "$source" "$version" "$commit" "$dir" || _deploy_fail "could not fetch core ${version}"
+  fi
+
+  # 4. Install the tools (sops, yq, age) at the versions this core pins.
+  #    The job that runs deploy set them up from the core in use, which may
+  #    be older. Tools already at the right version are left alone.
+  if [[ -f "${dir}/scripts/install-deps.sh" ]]; then
+    log "installing the tools core ${version} needs"
+    core_run_unlocked bash "${dir}/scripts/install-deps.sh" \
+      || _deploy_fail "core ${version} could not install its tools (scripts/install-deps.sh); nothing was started and core/current is unchanged"
+  else
+    warn "core ${version} has no scripts/install-deps.sh; using the tools already installed"
+  fi
+
+  # 5-6. Check and start with the new core.
+  local prev
+  prev="$(core_current)"
+  log "checking with core ${version}"
+  core_run_unlocked "${dir}/bin/quarantine" check --org "$org" --env "$env" \
+    || _deploy_fail "core ${version} check failed; nothing was started and core/current is unchanged"
+  log "starting with core ${version}"
+  if ! core_run_unlocked "${dir}/bin/quarantine" start; then
+    if ! _deploy_restore_org; then
+      if [[ -n "$prev" ]]; then
+        die "start with core ${version} failed; ${_DEPLOY_RESTORE_ERR}. That start already ran, so services may be half-started; nothing else was started. $(_deploy_fix_org), then run 'quarantine start': it uses core ${prev}, which core/current still points at"
+      fi
+      die "start with core ${version} failed; ${_DEPLOY_RESTORE_ERR}. That start already ran, so services may be half-started, and there is no previous core to go back to. $(_deploy_fix_org), then run 'quarantine deploy' again"
+    fi
+    [[ -n "$prev" ]] \
+      || die "start with core ${version} failed, and there is no previous core to go back to"
+    if [[ "$prev" == "$version" ]]; then
+      # Same core: start it again on the org as it was, so services go
+      # back to the old org's config.
+      warn "start with core ${version} failed; starting it again on org ${old_head}"
+      core_run_unlocked "${dir}/bin/quarantine" start \
+        || die "deploy failed, and start with core ${version} failed again on the old org (${old_head}); services may be half-started — fix the cause, then run 'quarantine start'"
+      die "deploy failed; started again with core ${version} on org ${old_head}; core/current still points at ${prev}"
+    fi
+    warn "start with core ${version} failed; starting again with core ${prev}"
+    core_run_unlocked "$(core_base)/${prev}/bin/quarantine" start \
+      || warn "start with core ${prev} failed too"
+    die "deploy failed; core/current still points at ${prev}"
+  fi
+
+  # 7. Success: switch current and drop old releases (keeping the previous
+  #    one for a rollback). A failed cleanup does not fail the deploy.
+  core_switch "$version" || die "could not point core/current at ${version}"
+  trap - INT TERM HUP
+  log "core/current -> ${version}"
+  core_prune 2 ${prev:+"$prev"} || warn "could not remove every old core release; the deploy itself worked"
+}
+
+# _deploy_restore_org / _deploy_fail <msg> — used by cmd_deploy and its
+# signal traps. Put the org back where it was before this deploy (globals
+# set by cmd_deploy). --keep, not --hard: servers hold uncommitted
+# generated files. Returns 1 if that fails, with the reason in
+# _DEPLOY_RESTORE_ERR; the caller then stops without starting anything,
+# since any core started now would run on an org nobody chose.
+_DEPLOY_ORG=""
+_DEPLOY_OLD_HEAD=""
+_DEPLOY_RESTORE_ERR=""
+_deploy_restore_org() {
+  [[ -n "$_DEPLOY_ORG" && -n "$_DEPLOY_OLD_HEAD" ]] || return 0
+  local err cur
+  log "putting ${_DEPLOY_ORG} back at ${_DEPLOY_OLD_HEAD}"
+  if ! err="$(git -C "$_DEPLOY_ORG" reset --quiet --keep "$_DEPLOY_OLD_HEAD" 2>&1)"; then
+    cur="$(git -C "$_DEPLOY_ORG" rev-parse HEAD 2>/dev/null || echo unknown)"
+    _DEPLOY_RESTORE_ERR="could not put ${_DEPLOY_ORG} back at ${_DEPLOY_OLD_HEAD}: it is at ${cur} (git said: ${err})"
+    return 1
+  fi
+}
+
+# _deploy_fix_org — the first half of every "fix it by hand" message.
+_deploy_fix_org() {
+  printf 'Fix the org checkout by hand (put it at %s without losing local files)' "$_DEPLOY_OLD_HEAD"
+}
+
+# _deploy_interrupted <exit code> — the INT/TERM/HUP trap. A cancel means
+# stop: put the org back, say what state is left, and exit with the
+# signal's code. It does not start the previous core again.
+_deploy_interrupted() {
+  local cur next="run 'quarantine deploy' again"
+  cur="$(core_current || true)"
+  # 'quarantine start' needs a current core; a first deploy has none.
+  [[ -z "$cur" ]] || next+=" or 'quarantine start'"
+  if ! _deploy_restore_org; then
+    # In a subshell, so die prints but the exit code stays the signal's.
+    ( die "deploy interrupted; ${_DEPLOY_RESTORE_ERR}. Services may be half-started; core/current still points at ${cur:-nothing (first deploy)}. $(_deploy_fix_org), then ${next}" ) || true
+    exit "$1"
+  fi
+  warn "deploy interrupted: org put back at ${_DEPLOY_OLD_HEAD}; services may be half-started; core/current still points at ${cur:-nothing (first deploy)} — ${next}"
+  exit "$1"
+}
+
+# _deploy_fail <msg> — a failure before any start ran.
+_deploy_fail() {
+  _deploy_restore_org \
+    || die "$1; ${_DEPLOY_RESTORE_ERR}. Nothing was started. $(_deploy_fix_org), then run 'quarantine deploy' again"
+  die "$1"
+}
+
+# ---------------------------------------------------------------------------
+# migrate-to-pinned
+# ---------------------------------------------------------------------------
+
+migrate_usage() {
+  cat <<'EOF'
+Usage: quarantine migrate-to-pinned [--ref <sha>]
+
+Run once per server to move it from the fork layout (repo: in the server
+config, core and org in one checkout at <root>/repo) to the pinned layout
+(org: <root>/org, core releases under <root>/core/). <root> is
+/opt/quarantine. It:
+  1. reads the core pin from the checkout's quarantine.yaml (or from
+     commit <sha> with --ref) and refuses without one, or while
+     environments/<env>/compose.yaml exists (on disk or in that commit);
+  2. stops nothing;
+  3. fetches that core release into <root>/core/<version>, then runs the
+     rest with it;
+  4. renames <root>/repo to <root>/org and leaves the link
+     <root>/repo -> org for older workflows;
+  5. points /usr/local/bin/quarantine at <root>/core/current/bin/quarantine;
+  6. changes repo: to org: in the server config;
+  7. runs 'quarantine deploy' (with --ref <sha> when given).
+keys/, tenants/ and everything else in <root> stay as they are. If it
+stops part way, run it again: done steps are skipped. Once done, running
+it again only deploys.
+EOF
+}
+
+# _in_container — true inside a container (like the CI runner), where
+# /usr/local/bin is the container's, not the server's.
+# QUARANTINE_IN_CONTAINER=1 or 0 overrides the check.
+_in_container() {
+  case "${QUARANTINE_IN_CONTAINER:-}" in
+    1) return 0 ;;
+    0) return 1 ;;
+  esac
+  [[ -e /.dockerenv ]]
+}
+
+# _migrate_checkout <root> — the fork checkout: <root>/repo before the
+# move, <root>/org after it. Dies on any other state.
+_migrate_checkout() {
+  local repo="$1/repo" org="$1/org" target
+  if [[ -L "$repo" ]]; then
+    target="$(readlink "$repo")"
+    [[ ( "$target" == org || "$target" == "$org" ) && -d "$org" && ! -L "$org" ]] \
+      || die "${repo} is a link to ${target}, not to ${org}; check it by hand"
+    printf '%s\n' "$org"
+  elif [[ -d "$repo" ]]; then
+    [[ ! -e "$org" && ! -L "$org" ]] \
+      || die "both ${repo} and ${org} exist; find out which one is the checkout in use and move the other away"
+    printf '%s\n' "$repo"
+  elif [[ -d "$org" && ! -L "$org" ]]; then
+    # Moved, but the run stopped before it made the repo link.
+    printf '%s\n' "$org"
+  else
+    die "no checkout at ${repo} or ${org}"
+  fi
+}
+
+# _migrate_bin_link <root> — points the quarantine command at
+# core/current. In a container (the CI runner) /usr/local/bin is not the
+# server's: it tries to fix the server's link through Docker, else says
+# what to run on the server.
+_migrate_bin_link() {
+  local want="$1/core/current/bin/quarantine"
+  local link="${QUARANTINE_BIN_LINK:-/usr/local/bin/quarantine}"
+  [[ -L "$link" && "$(readlink "$link")" == "$want" ]] && return 0
+  if _in_container; then
+    if _migrate_relink_via_docker "$want" "$link"; then
+      log "${link} on the server -> ${want}"
+    else
+      warn "running in a container: ${link} here is not the server's, and fixing it through Docker failed (${_MIGRATE_DOCKER_ERR}). On the server, run once: ln -sfn ${want} ${link}"
+    fi
+    return 0
+  fi
+  ln -sfn "$want" "$link" || die "could not point ${link} at ${want}"
+  log "${link} -> ${want}"
+}
+
+# _migrate_relink_via_docker <want> <link> — the runner container has the
+# server's Docker socket. Start a throwaway container from this container's
+# own image (by ID, so it is on the server already; --pull never makes sure
+# nothing is downloaded) with the server's folder of <link> mounted, and
+# make the link there. On failure, docker's error is in _MIGRATE_DOCKER_ERR.
+_MIGRATE_DOCKER_ERR=""
+_migrate_relink_via_docker() {
+  local want="$1" link="$2" image out
+  if ! image="$(docker inspect --format '{{.Image}}' "$(hostname)" 2>&1)" || [[ -z "$image" ]]; then
+    _MIGRATE_DOCKER_ERR="docker inspect: ${image:-no image ID}"
+    return 1
+  fi
+  if ! out="$(docker run --rm --pull never --network none --user 0 --entrypoint ln \
+      -v "$(dirname "$link"):/host-bin" "$image" \
+      -sfn "$want" "/host-bin/$(basename "$link")" 2>&1)"; then
+    _MIGRATE_DOCKER_ERR="docker run: ${out}"
+    return 1
+  fi
+}
+
+# _migrate_write_config <org> — repo: becomes org: <org> in the server
+# config, in place. Writes a copy and renames it over the file, so the
+# config is never half-written.
+_migrate_write_config() {
+  local cfg="$QUARANTINE_CONFIG_FILE" tmp
+  tmp="$(mktemp "${cfg}.XXXXXX")" || return 1
+  if cp -p "$cfg" "$tmp" \
+    && ORG="$1" yq '(.repo | key) = "org" | .org = strenv(ORG)' "$cfg" > "$tmp" \
+    && mv "$tmp" "$cfg"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+cmd_migrate_to_pinned() {
+  local cont=0 ref=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --continue) cont=1; shift ;;
+      --ref)
+        [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] \
+          || die "--ref must be a full commit (40 hex characters), got '${2:-}'"
+        ref="$2"; shift 2 ;;
+      -h|--help) migrate_usage; return 0 ;;
+      *) migrate_usage >&2; die "unknown option for migrate-to-pinned: $1" ;;
+    esac
+  done
+  local -a deploy_args=()
+  [[ -z "$ref" ]] || deploy_args=(--ref "$ref")
+
+  [[ -f "$QUARANTINE_CONFIG_FILE" ]] || die "no config at ${QUARANTINE_CONFIG_FILE}"
+  QUARANTINE_ROOT="${QUARANTINE_ROOT:-/opt/quarantine}"
+  export QUARANTINE_ROOT QUARANTINE_CONFIG_FILE
+  local qroot="$QUARANTINE_ROOT"
+
+  # Already done: only deploy. Also fix the command link, in case an
+  # earlier run could not (it ran in a container).
+  if [[ "$(config_layout)" == pinned ]]; then
+    log "this server is already migrated (org: in ${QUARANTINE_CONFIG_FILE}); only running deploy"
+    _migrate_bin_link "$qroot"
+    exec "$0" deploy "${deploy_args[@]}"
+  fi
+
+  local repo env src
+  repo="$(yq_get "$QUARANTINE_CONFIG_FILE" '.repo')"
+  env="$(yq_get "$QUARANTINE_CONFIG_FILE" '.env')"
+  [[ -n "$repo" ]] || die "no repo: or org: in ${QUARANTINE_CONFIG_FILE}"
+  [[ -n "$env" ]] || die "no env: in ${QUARANTINE_CONFIG_FILE}"
+  [[ "${repo%/}" == "${qroot}/repo" ]] || _same_folder "$repo" "${qroot}/repo" \
+    || die "repo: in ${QUARANTINE_CONFIG_FILE} is ${repo}, but migrate-to-pinned only moves ${qroot}/repo"
+  src="$(_migrate_checkout "$qroot")"
+
+  if [[ "$cont" == 0 ]]; then
+    _migrate_fetch "$src" "$ref" "$env"
+    # _migrate_fetch exec's the fetched core; it never gets here.
+  fi
+
+  # --continue: from here on this is the fetched core/<version>, not the
+  # checkout that is about to move.
+  local version
+  version="$(basename "$QUARANTINE_HOME")"
+  [[ "$version" =~ $CORE_VERSION_RE ]] && _same_folder "$(dirname "$QUARANTINE_HOME")" "$(core_base)" \
+    || die "--continue must run from a core release folder ($(core_base)/<version>), not from ${QUARANTINE_HOME}"
+  log "migrating with core ${version}; if this stops, run again: ${QUARANTINE_HOME}/bin/quarantine migrate-to-pinned"
+
+  # Steps that change the server, under the environment lock (no start or
+  # app change meanwhile) and the deploy lock. A subshell, so both locks
+  # are let go before deploy takes them again. set -e does not apply
+  # inside it (it is on the left of ||), so every step checks itself.
+  (
+    acquire_lock "$src" "$env"
+    core_lock
+    if [[ "$src" == "${qroot}/repo" ]]; then
+      mv "${qroot}/repo" "${qroot}/org" || die "could not rename ${qroot}/repo to ${qroot}/org"
+      log "moved ${qroot}/repo to ${qroot}/org"
+    fi
+    if [[ ! -e "${qroot}/repo" && ! -L "${qroot}/repo" ]]; then
+      # Relative, so it works the same inside the runner's mount.
+      ln -s org "${qroot}/repo" || die "could not link ${qroot}/repo to org"
+      log "${qroot}/repo -> org (for older workflows)"
+    fi
+    # Set core/current before the command points at it. Deploy keeps it
+    # or moves it on.
+    if [[ -z "$(core_current)" ]]; then
+      core_switch "$version" || die "could not point core/current at ${version}"
+    fi
+    _migrate_bin_link "$qroot"
+    _migrate_write_config "${qroot}/org" || die "could not change repo: to org: in ${QUARANTINE_CONFIG_FILE}"
+    log "${QUARANTINE_CONFIG_FILE}: org: ${qroot}/org"
+  ) || die "migration stopped; fix the error above, then run 'quarantine migrate-to-pinned' again"
+
+  log "running deploy"
+  "$0" deploy "${deploy_args[@]}" \
+    || die "the server is migrated, but deploy failed; fix the error above, then run 'quarantine migrate-to-pinned' again (it only deploys now)"
+  log "migrated: org at ${qroot}/org, core $(core_current)"
+  # Its systemd units are linked by hand from the old checkout; the org
+  # loses infra/ once the core files leave it.
+  # systemctl enable does not replace an enable link that points elsewhere.
+  log "if this server runs the container watchdog timer, link its units from ${qroot}/core/current again; if /etc/systemd/system/timers.target.wants/quarantine-container-watchdog.timer points into ${qroot}/repo, remove /etc/systemd/system/timers.target.wants/quarantine-container-watchdog.timer, then run 'systemctl enable quarantine-container-watchdog.timer' (see infra/ci/github-runner/quarantine-container-watchdog.timer)"
+}
+
+# _migrate_fetch <checkout> <ref> <env> — reads the core pin (from the checkout,
+# or from commit <ref>), fetches that release, and exec's its CLI with
+# --continue. The checkout's own CLI must not run the move: it lives in the
+# folder being moved.
+_migrate_fetch() {
+  local src="$1" ref="$2" env="$3" pin_root="$1" tmp="" branch
+  branch="$(git -C "$src" symbolic-ref --short -q HEAD || true)"
+  [[ "$branch" == "main" ]] \
+    || die "expected ${src} to be on branch 'main' (found '${branch:-a detached HEAD}'); check out main first"
+
+  git -C "$src" fetch --quiet origin || die "git fetch failed in ${src}"
+  if [[ -n "$ref" ]]; then
+    git -C "$src" cat-file -e "${ref}^{commit}" 2>/dev/null || die "commit ${ref} not found in ${src} after fetching"
+  fi
+
+  # start refuses a separate core and org while the environment has its own
+  # compose.yaml. Find that out now, before anything moves. A tracked copy
+  # on disk is fine when the commit deploy will merge no longer has it: the
+  # fast-forward removes it (unless it was changed here).
+  local compose="environments/${env}/compose.yaml" target="${ref:-origin/main}"
+  ! git -C "$src" cat-file -e "${target}:${compose}" 2>/dev/null \
+    || die "${compose} exists at ${target}; the pinned layout generates the compose file instead. Remove it in the org repo first; nothing was changed"
+  if [[ -e "${src}/${compose}" ]]; then
+    git -C "$src" ls-files --error-unmatch -- "$compose" >/dev/null 2>&1 \
+      || die "${src}/${compose} is on disk but not in git; the pinned layout generates the compose file instead. Remove it (after copying anything you need) first; nothing was changed"
+    git -C "$src" diff --quiet HEAD -- "$compose" \
+      || die "${src}/${compose} has local changes, so deploy cannot remove it; the pinned layout generates the compose file instead. Remove it (after copying anything you need) first; nothing was changed"
+  fi
+
+  if [[ -n "$ref" ]]; then
+    git -C "$src" merge-base --is-ancestor HEAD "$ref" \
+      || die "${src} cannot fast-forward to ${ref}; nothing was changed"
+    tmp="$(mktemp -d)"
+    pin_root="$tmp"
+    git -C "$src" show "${ref}:quarantine.yaml" > "${tmp}/quarantine.yaml" 2>/dev/null \
+      || { rm -rf "$tmp"; die "no quarantine.yaml at ${ref}: the org must pin a core release (core.version, core.commit) before migrate-to-pinned"; }
+  fi
+  [[ -f "${pin_root}/quarantine.yaml" ]] \
+    || die "no ${src}/quarantine.yaml: the org must pin a core release (core.version, core.commit) before migrate-to-pinned"
+
+  local version commit source dir
+  version="$(org_core_version "$pin_root")" && commit="$(org_core_commit "$pin_root")" \
+    && source="$(org_core_source "$pin_root")" \
+    || { [[ -z "$tmp" ]] || rm -rf "$tmp"; die "the core pin in quarantine.yaml is not usable"; }
+  [[ -z "$tmp" ]] || rm -rf "$tmp"
+
+  dir="$(core_base)/${version}"
+  if [[ -e "$dir" ]]; then
+    core_folder_ok "$dir" "$commit" || die "cannot use ${dir} for core ${version}"
+  else
+    log "fetching core ${version} from ${source}"
+    core_fetch "$source" "$version" "$commit" "$dir" || die "could not fetch core ${version}; nothing was changed"
+  fi
+  log "continuing with core ${version}"
+  exec "${dir}/bin/quarantine" migrate-to-pinned --continue ${ref:+--ref "$ref"}
 }
 
 # ---------------------------------------------------------------------------
@@ -1885,6 +2608,15 @@ Commands:
   app add <name> [--version V]
                           Add an app from the catalog to this environment.
   app remove <name>       Remove an app from this environment's manifest.
+  app deploy <name> --ref <sha> [--wait] [--health-url URL] [--tenants]
+                          Start a new build of one app (image tag <sha>)
+                          and nothing else. Used by the deploy-app
+                          workflow. Never commits or pulls the org repo.
+  sandbox up <app> <pr> --ref <sha>
+                          Start a pull request preview at
+                          https://pr-<pr>-<app>.<domain> (compose project
+                          pr-<pr>-<app>). Prints the URL.
+  sandbox down <app> <pr> Remove that preview, with its volumes.
   app add-redirect <name> <redirect_uri>
                           Add one redirect URI to a needs_oidc app's shared
                           Zitadel Application (e.g. a PR sandbox's own
@@ -1977,6 +2709,15 @@ Commands:
   version                 Print the version of the repo checkout on disk.
   upgrade                 Fetch + fast-forward-only merge origin/main, then start.
                           Servers only; the deploy workflow runs it.
+  deploy [--ref <sha>]    Pinned layout (org: in the config): update the
+                          org repo, fetch the core release it pins, check,
+                          start, then switch core/current. Rolls back to
+                          the previous core if start fails. Fork layout:
+                          the same as upgrade.
+  migrate-to-pinned [--ref <sha>]
+                          Once per server: move it from repo: (fork) to
+                          org: (pinned core release), then deploy. Safe to
+                          run again. See 'migrate-to-pinned --help'.
   destroy                 Stop and remove all containers (volumes kept).
 
 On a laptop, in your organization's repo (needs only git):
@@ -2010,7 +2751,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(init start app user machine signup backup status version upgrade destroy runner repo core check help)
+_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup status version upgrade deploy migrate-to-pinned destroy runner repo core check help)
 
 _is_core_command() {
   local c
@@ -2036,6 +2777,7 @@ main() {
       [[ $# -gt 0 ]] && shift
       case "$subcmd" in
         add) cmd_app_add "$@" ;;
+        deploy) cmd_app_deploy "$@" ;;
         remove) cmd_app_remove "$@" ;;
         add-redirect) cmd_app_add_redirect "$@" ;;
         remove-redirect) cmd_app_remove_redirect "$@" ;;
@@ -2046,12 +2788,15 @@ main() {
       esac
       ;;
     user) cmd_user "$@" ;;
+    sandbox) cmd_sandbox "$@" ;;
     machine) cmd_machine "$@" ;;
     signup) cmd_signup "$@" ;;
     backup) cmd_backup "$@" ;;
     status) cmd_status "$@" ;;
     version) cmd_version "$@" ;;
     upgrade) cmd_upgrade "$@" ;;
+    deploy) cmd_deploy "$@" ;;
+    migrate-to-pinned) cmd_migrate_to_pinned "$@" ;;
     destroy) cmd_destroy "$@" ;;
     runner) cmd_runner "$@" ;;
     repo) cmd_repo "$@" ;;
