@@ -124,6 +124,7 @@ jobs:
             tests/test_traefik_tracing.sh
             tests/test_two_roots.sh
             tests/test_watchdog.sh
+            tests/test_zitadel_refresh_grant.sh
           )
           # The organization's extensions are picked up by folder, so a new
           # one is linted without editing this list.
