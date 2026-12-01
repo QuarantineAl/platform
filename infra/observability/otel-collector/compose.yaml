@@ -32,7 +32,7 @@
 
 services:
   ingester:
-    image: signoz/signoz-otel-collector:v0.144.17
+    image: signoz/signoz-otel-collector:v0.144.19
     container_name: quarantine-signoz-ingester
     restart: unless-stopped
     profiles: [observability]
