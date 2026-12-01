@@ -21,6 +21,7 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+        exclude-patterns: ["*zitadel*", "*clickhouse*"]
 
   - package-ecosystem: docker-compose
     directories:
@@ -38,9 +39,11 @@ updates:
         patterns: ["*clickhouse*"]
       # Any other image used in several folders (oauth2-proxy, the SigNoz
       # collector): one pull request for all of them, not one per folder.
+      # Leaves out the two groups above, or Dependabot drops their PRs.
       same-image:
         group-by: dependency-name
         patterns: ["*"]
+        exclude-patterns: ["*zitadel*", "*clickhouse*"]
     ignore:
       - dependency-name: postgres
         update-types: ["version-update:semver-major"]
