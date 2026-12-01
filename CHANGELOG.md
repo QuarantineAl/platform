@@ -34,8 +34,9 @@ Nothing.
 
 ### Do this by hand
 
-- After the release is on a server, run this once on it, as root, when no
-  deploy or CI job is running:
+- After the release is on a server, run this once on it, as root, at a quiet
+  time when no deploy or CI job is running. While Docker restarts, Traefik
+  answers 404 for about 10 seconds; the apps keep running.
 
   ```bash
   quarantine host setup
