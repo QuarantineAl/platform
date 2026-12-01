@@ -4,7 +4,11 @@
 source "$(dirname "$0")/helpers.sh"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
-g() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
+# Same results whatever the person's own git settings are, and in CI,
+# which has no git identity.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+g() { git -c init.defaultBranch=main "$@"; }
 
 # A fake gh: `run list` prints $FAKE_RUNS, `release create` saves its
 # arguments and notes in $GH_LOG.
