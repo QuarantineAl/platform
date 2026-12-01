@@ -678,6 +678,41 @@ find_application_id() {
   printf '%s' "$response" | yq -p json '.applications[0].applicationId // ""'
 }
 
+# ensure_refresh_grant <name> [list_response] — lets the app's Application
+# in its own project use refresh tokens, if it can't yet. New Applications
+# get that grant when they are created (below); this adds it to ones made
+# before that, or changed by hand. It matters for apps whose oauth2-proxy
+# asks for the offline_access scope and refreshes the session
+# (OAUTH2_PROXY_COOKIE_REFRESH): without the grant
+# Zitadel refuses every refresh ("grant_type refresh_token not allowed"),
+# and once the id_token expires the app rejects the person until they sign
+# in again. Leaves the other grant types as they are.
+#
+# list_response: a ListApplications answer for this app the caller already
+# has, to save a call. A refused update only warns: this is a repair, and
+# the app keeps working as it did before.
+ensure_refresh_grant() {
+  local app="$1" response="${2:-}" body app_id has_refresh grants
+  if [[ -z "$response" ]]; then
+    body="$(printf '{"filters":[{"projectIdFilter":{"projectId":"%s"}},{"nameFilter":{"name":"%s"}}]}' "$project_id" "$app")"
+    response="$(zitadel_call POST /zitadel.application.v2.ApplicationService/ListApplications "$body")" \
+      || die "failed to list Zitadel applications for project '${PROJECT_NAME}'"
+  fi
+  app_id="$(printf '%s' "$response" | yq -p json '.applications[0].applicationId // ""')"
+  [[ -n "$app_id" ]] || return 0
+  has_refresh="$(printf '%s' "$response" | yq -p json \
+    '.applications[0].oidcConfiguration.grantTypes // [] | any_c(. == "OIDC_GRANT_TYPE_REFRESH_TOKEN")')"
+  [[ "$has_refresh" == "true" ]] && return 0
+  grants="$(printf '%s' "$response" | yq -p json -o json -I0 \
+    '(.applications[0].oidcConfiguration.grantTypes // []) + ["OIDC_GRANT_TYPE_REFRESH_TOKEN"] | unique')"
+  if zitadel_call POST /zitadel.application.v2.ApplicationService/UpdateApplication \
+       "$(printf '{"applicationId":"%s","projectId":"%s","oidcConfiguration":{"grantTypes":%s}}' "$app_id" "$project_id" "$grants")" >/dev/null; then
+    log "allowed refresh tokens on Zitadel application '${app}' (it was created without them)"
+  else
+    warn "could not allow refresh tokens on Zitadel application '${app}' (${app_id}); its sessions cannot be refreshed until you tick Refresh Token in the Console (Project, Application, grant types)"
+  fi
+}
+
 # The one place the shape of a "user" in every --json output is defined, so
 # `user list` and `user show` can never drift apart. Applied to a single
 # element of ListUsers' own `result` array.
@@ -1506,8 +1541,12 @@ legacy_app_id="" legacy_project_id="" additional_origins_json="[]"
 declare -a legacy_redirects=() legacy_logout_redirects=()
 
 if [[ -n "$client_id" && "$client_id" != CHANGEME* ]]; then
-  if [[ -n "$(find_application_id "$name")" ]]; then
+  own_app_response="$(zitadel_call POST /zitadel.application.v2.ApplicationService/ListApplications \
+    "$(printf '{"filters":[{"projectIdFilter":{"projectId":"%s"}},{"nameFilter":{"name":"%s"}}]}' "$project_id" "$name")")" \
+    || die "failed to list Zitadel applications for project '${PROJECT_NAME}'"
+  if [[ -n "$(printf '%s' "$own_app_response" | yq -p json '.applications[0].applicationId // ""')" ]]; then
     log "Zitadel OIDC application for '${name}' already provisioned in project '${PROJECT_NAME}' — skipping"
+    ensure_refresh_grant "$name" "$own_app_response"
     ensure_signup_roles "$client_id"
     exit 0
   fi
@@ -1581,6 +1620,7 @@ if [[ -n "$existing_app_id" && "$existing_app_id" != "null" ]]; then
   secrets_set "$org_root" "$env" "$client_id_key" "$existing_client_id"
   secrets_set "$org_root" "$env" "$client_secret_key" "$new_secret"
   log "Zitadel OIDC application ready for '${name}' (client secret regenerated on an app found without persisted credentials)"
+  ensure_refresh_grant "$name" "$find_app_response"
   ensure_signup_roles "$existing_client_id"
   exit 0
 fi
