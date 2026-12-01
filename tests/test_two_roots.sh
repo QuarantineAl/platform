@@ -101,3 +101,13 @@ out="$("$org/bin/quarantine" hello)"
 assert_contains "$out" "core=$org" "single folder: QUARANTINE_CORE is the repo"
 assert_contains "$out" "org=$org" "single folder: QUARANTINE_REPO is the repo"
 assert_contains "$out" "apps=wiki shop" "single folder: the catalog merges both files"
+
+# _init_config_key: init writes repo: when the org is the CLI's own folder
+# (one checkout, fork layout) and org: when it is another folder (pinned).
+# The two functions are pulled out of bin/quarantine and run on their own.
+fn_src() { sed -n "/^$1() {/,/^}/p" "$root/bin/quarantine"; }
+[[ -n "$(fn_src _init_config_key)" ]] || fail "bin/quarantine defines _init_config_key"
+key_of() { QUARANTINE_HOME="$1" bash -c "$(fn_src _same_folder; fn_src _init_config_key)"$'\n_init_config_key "$0"' "$2"; }
+assert_eq repo "$(key_of "$core" "$core")" "the CLI's own folder is written as repo:"
+assert_eq repo "$(key_of "$core" "$base/bin/../core")" "the same folder by another path is still repo:"
+assert_eq org "$(key_of "$core" "$org")" "another folder is written as org:"

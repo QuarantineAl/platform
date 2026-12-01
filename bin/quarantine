@@ -170,6 +170,18 @@ catalog_field() {
 # init
 # ---------------------------------------------------------------------------
 
+# _init_config_key <org_root> — the server config key init writes for the
+# org folder: repo: when it is this CLI's own folder (one checkout with core
+# and org, the fork layout), org: when it is another folder (the pinned
+# layout, the core is a release under core/).
+_init_config_key() {
+  if _same_folder "$1" "$QUARANTINE_HOME"; then
+    echo repo
+  else
+    echo org
+  fi
+}
+
 init_usage() {
   cat <<'EOF'
 Usage: quarantine init [--domain DOMAIN] [--env NAME] [--email EMAIL] [--cf-token TOKEN] [--age-key-file PATH] [--org-dir DIR]
@@ -217,10 +229,8 @@ cmd_init() {
   if [[ "$org_dir_given" == 1 ]]; then
     [[ -f "${org_root}/.sops.yaml" ]] || die ".sops.yaml not found at ${org_root}/.sops.yaml"
   fi
-  # One folder with core and org: repo: (fork layout). Separate folders:
-  # org: (pinned layout, the core is a release under core/).
-  local org_key=org
-  _same_folder "$org_root" "$QUARANTINE_HOME" && org_key=repo
+  local org_key
+  org_key="$(_init_config_key "$org_root")"
   [[ -d "${QUARANTINE_CORE}/.git" ]] || warn "no ${QUARANTINE_CORE}/.git found — proceeding anyway, but 'quarantine upgrade' needs a git checkout"
   # init runs before any config exists, so load_config has not done this.
   catalog_init "$QUARANTINE_CORE" "$org_root"
