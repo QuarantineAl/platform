@@ -7,13 +7,13 @@ sidebar:
 
 There are two ways to run the platform from your organization's repository:
 
-- **A copy** (the "fork layout"): your repository holds the platform's
-  files plus your own, and you merge each release into it. This is what
-  [Use the platform for your organization](start.md) and
-  [Take a platform update](upgrade.md) describe.
 - **A pin** (the "pinned layout", from platform 1.8.0): your repository
   holds only your own files, and `quarantine.yaml` names the one platform
-  release it runs on. Each server fetches that release by itself.
+  release it runs on. Each server fetches that release by itself. This is
+  what [Use the platform for your organization](start.md) sets up.
+- **A copy** (the "fork layout"): your repository holds the platform's
+  files plus your own, and you merge each release into it, as
+  [Take a platform update](upgrade.md) describes.
 
 This page is about the pin. The copy keeps working until platform 2.0.0;
 to move a server from a copy to a pin, see
@@ -158,33 +158,9 @@ and `pr-sandbox-down.yml` workflows the same way; see
 
 ## Set up a new server
 
-You need a repository with at least `quarantine.yaml` (the pin), a
-`.sops.yaml` and a `.gitignore`. Start the last two from the platform's:
-
-```bash title="Laptop, in qualisoft-platform"
-curl -fsSLo .sops.yaml https://raw.githubusercontent.com/QuarantineAl/platform/v1.8.0/.sops.yaml
-curl -fsSLo .gitignore https://raw.githubusercontent.com/QuarantineAl/platform/v1.8.0/.gitignore
-```
-
-Then follow [Use the platform for your organization](start.md) from step 2,
-with these differences:
-
-- Install with `--org` and your repository's SSH address. It clones your
-  repository to `/opt/quarantine/org`, fetches the pinned release, and
-  writes `org:` to the server config:
-
-  ```bash title="Dev server, as root"
-  curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/v1.8.0/install.sh \
-    | QUARANTINE_DEPLOY_KEY=/opt/quarantine/keys/repo_deploy_key \
-      bash -s -- --org git@github.com:QualiSoft/platform.git
-  ```
-
-- `quarantine init` writes no `compose.yaml` for the new environment;
-  `quarantine start` generates the compose file from the manifest.
-- Wherever the guide says `/opt/quarantine/repo`, use `/opt/quarantine/org`.
-- Use the `deploy.yml` [above](#deploys), not `deploy.yml.example`.
-- To add an app, put it in the manifest with `quarantine app add`; there
-  is no `include:` line to add.
+[Use the platform for your organization](start.md) sets up a new
+organization in this layout: the repository in step 1, then each server.
+To add a server for a repository you already have, follow it from step 2.
 
 ## Check your repository
 
