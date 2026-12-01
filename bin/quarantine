@@ -1808,8 +1808,7 @@ cmd_host() {
   case "$subcmd" in
     setup)
       load_config
-      "${QUARANTINE_CORE}/provisioners/host.sh" setup \
-        "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$QUARANTINE_CONFIG_FILE"
+      "${QUARANTINE_CORE}/provisioners/host.sh" setup "$QUARANTINE_CONFIG_FILE"
       ;;
     prune) "${QUARANTINE_CORE}/provisioners/host.sh" prune ;;
     *) usage >&2; die "unknown 'host' subcommand: ${subcmd}" ;;

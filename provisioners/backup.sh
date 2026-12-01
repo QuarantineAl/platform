@@ -75,10 +75,12 @@ backup_extra_paths() {
 
 require_cmd docker sops yq
 
-# Image pins. restic does the backup; python is only used for its built-in
-# SQLite library.
-RESTIC_IMAGE="${QUARANTINE_RESTIC_IMAGE:-restic/restic:0.20.0}"
-SQLITE_IMAGE="${QUARANTINE_SQLITE_IMAGE:-python:3.13-alpine}"
+# Image pins (lib/versions.sh). restic does the backup; python is only used
+# for its built-in SQLite library.
+# shellcheck source=../lib/versions.sh
+source "${CORE_ROOT}/lib/versions.sh"
+RESTIC_IMAGE="${QUARANTINE_RESTIC_IMAGE:-$BACKUP_RESTIC_IMAGE}"
+SQLITE_IMAGE="${QUARANTINE_SQLITE_IMAGE:-$BACKUP_SQLITE_IMAGE}"
 
 # How many backups to keep, unless the host config says otherwise
 # (backup.keep_daily / keep_weekly / keep_monthly). Each backup only stores
