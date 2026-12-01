@@ -377,7 +377,7 @@ cu_pin_workflows() {
       printf '%s\n' "$f"
     fi
     rm -f "$tmp"
-  done < <(git ls-files -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
+  done < <(git -c core.quotePath=false ls-files -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
 }
 
 # cu_pin_leftovers <slug> <tag> <commit> — lines in the tracked workflows
@@ -393,7 +393,7 @@ cu_pin_leftovers() {
     { grep -inE "${pre}${slug_re}/\.github/workflows/[A-Za-z0-9_.-]+@([0-9a-f]{40}|v${ver}${post})" "$f" || true
       grep -inE "${pre}${slug_re}([.]git)?${post}" "$f" | grep -E -- "--branch v${ver}${post}" || true
     } | grep -vF -e "@${3}" -e "@${2}" -e "--branch ${2}" | sed "s~^~${f}:~" || true
-  done < <(git ls-files -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
+  done < <(git -c core.quotePath=false ls-files -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
 }
 
 # cu_update_pinned [version] — take a release in a pinned repo: a branch

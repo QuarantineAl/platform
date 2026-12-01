@@ -152,7 +152,11 @@ cmd_publish() {
   remote_tag="$(git ls-remote --tags origin "refs/tags/v$v" "refs/tags/v$v^{}" | awk 'NR == 1 || /\^\{\}$/ { c = $1 } END { print c }')"
   if [[ -n "$remote_tag" ]]; then
     [[ "$remote_tag" == "$head" ]] || die "tag v$v already exists on origin, at another commit (${remote_tag:0:7})"
-    ! gh release view "v$v" -R "$REPO" >/dev/null 2>&1 || die "release v$v is already published"
+    local view
+    if view="$(gh release view "v$v" -R "$REPO" --json tagName 2>&1)"; then
+      die "release v$v is already published"
+    fi
+    [[ "$view" == *"not found"* ]] || die "could not check for release v$v on $REPO: $view"
     resume=1
     say "tag v$v is already on origin at main's commit; creating the release only"
   else

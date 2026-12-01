@@ -15,7 +15,9 @@ cat > "$bin/gh" <<'EOF'
 case "$1 $2" in
   "run list") printf '%s\n' "${FAKE_RUNS:-}" ;;
   "api repos/"*) printf '%s\n' "${FAKE_PUSH:-true}" ;;
-  "release view") [[ -e "$GH_LOG/args" ]] ;;
+  "release view")
+    [[ -n "${FAKE_VIEW_ERROR:-}" ]] && { echo "HTTP 502: bad gateway" >&2; exit 1; }
+    [[ -e "$GH_LOG/args" ]] || { echo "release not found" >&2; exit 1; } ;;
   "release create")
     [[ -z "${FAKE_RELEASE_FAILS:-}" ]] || exit 1
     printf '%s\n' "$*" > "$GH_LOG/args"
@@ -159,6 +161,9 @@ assert_eq "" "$(git -C "$origin" tag -l v1.3.0)" "nothing was tagged without per
 
 FAKE_RELEASE_FAILS=1 assert_fails "publish says so when the release fails" rel publish 1.3.0
 assert_eq "$(git -C "$work" rev-parse HEAD)" "$(git -C "$origin" rev-parse 'v1.3.0^{commit}')" "the tag stays pushed"
+
+FAKE_VIEW_ERROR=1 assert_fails "publish stops when gh cannot say if the release exists" rel publish 1.3.0
+assert_contains "$(FAKE_VIEW_ERROR=1 rel publish 1.3.0 2>&1)" "bad gateway" "and shows gh's error"
 
 # Run again: the tag is there, so only the release is created.
 out="$(rel publish 1.3.0 2>&1)" || fail "publish 1.3.0 failed: $out"

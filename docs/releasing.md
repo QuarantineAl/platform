@@ -51,8 +51,10 @@ commit. Then it tags the commit `v1.1.0`, pushes the tag, publishes the
 GitHub release with the entry as its notes, and prints the commit that
 organizations pin. Open the release page and check the notes.
 
-If the release step fails after the tag is pushed, it prints the command
-to create the release by hand.
+It refuses before pushing anything when the account `gh` uses cannot push
+to the repository (`gh auth switch`). If creating the release fails after
+the tag is pushed, fix the cause and run the same command again: it sees
+the tag on `origin` at `main`'s commit and creates only the release.
 
 ## What the script does
 
