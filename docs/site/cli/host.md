@@ -20,6 +20,11 @@ every night.
 Run it once on each server, as root, when no deploy or CI job is running.
 Running it again changes nothing that is already in place.
 
+Run it at a quiet time on a server people use. While Docker restarts,
+Traefik loses its connection to Docker and answers 404 for about 10
+seconds, until it reads the routes again. The apps themselves keep
+running.
+
 ```bash title="Dev server, as root"
 quarantine host setup
 ```
