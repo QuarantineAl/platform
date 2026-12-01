@@ -232,7 +232,7 @@ open the upgrade for you. Add this to your repository's `renovate.json`:
     {
       "customType": "regex",
       "description": "The platform release pinned in quarantine.yaml",
-      "fileMatch": ["^quarantine\\.yaml$"],
+      "managerFilePatterns": ["/^quarantine\\.yaml$/"],
       "matchStrings": [
         "core:\\s*\\n\\s+version:\\s*(?<currentValue>\\d+\\.\\d+\\.\\d+)\\s*\\n\\s+commit:\\s*(?<currentDigest>[0-9a-f]{40})"
       ],
@@ -243,6 +243,9 @@ open the upgrade for you. Add this to your repository's `renovate.json`:
   ]
 }
 ```
+
+Renovate versions older than 41 call `managerFilePatterns` `fileMatch`,
+and take the pattern without the slashes.
 
 The pattern expects `version:` and then `commit:` right under `core:`, as
 in the example above. It updates both lines in one pull request. Before you

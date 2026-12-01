@@ -99,6 +99,9 @@ Things to know:
 - **Images.** The default builds one image, from `Dockerfile` at the root of
   the app's repository. An app with a backend and a frontend image must pass
   `images`, as above. Every image gets the build argument `BUILD_SHA=<ref>`.
+- **No secrets in `build_args`.** The workflow prints them in the job log
+  (and they stay in the image's history). It has no input for build
+  secrets, so a build that needs a secret cannot get it from this workflow.
 - **Tags.** The app's compose file must read its image tag from
   `<APP>_VERSION` (`billing` → `BILLING_VERSION`, `shop-api` →
   `SHOP_API_VERSION`).

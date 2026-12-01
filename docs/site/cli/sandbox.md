@@ -100,6 +100,9 @@ Things to know:
 
 - **Images.** The default builds one image from the repository root. An app
   with a backend and a frontend image must pass `images`, as above.
+- **No secrets in `build_args`.** `pr-sandbox-up.yml` prints them in the
+  job log (and they stay in the image's history). It has no input for build
+  secrets, so a build that needs a secret cannot get it from this workflow.
 - **The server's release.** The workflows run the `quarantine` command of
   the release the server runs (`/opt/quarantine/core/current`, or
   `/opt/quarantine/repo` in the fork layout). `sandbox` exists from 1.8.0,

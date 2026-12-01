@@ -232,6 +232,43 @@ done.
    [Pin a platform release](../guides/organizations/pinned.md#let-renovate-open-the-pull-request)
    to it).
 
+## Going back to the fork layout
+
+This works only while your repository still holds the platform's files
+(`bin/quarantine`, `lib/`, and the rest): the fork layout runs them. Once
+you have removed them (step 4 above), there is no going back this way.
+
+Your `deploy.yml` must be the fork one (it runs `./bin/quarantine upgrade`
+in `/opt/quarantine/repo`). If you already replaced it with the pinned one,
+put the old one back first: the pinned one runs `core/current`, which
+refuses a `repo:` server.
+
+On the server, as root, with no deploy running:
+
+```bash title="Server, as root"
+rm /opt/quarantine/repo
+mv /opt/quarantine/org /opt/quarantine/repo
+sed -i 's|^org: /opt/quarantine/org$|repo: /opt/quarantine/repo|' /opt/quarantine/quarantine.yaml
+ln -sfn /opt/quarantine/repo/bin/quarantine /usr/local/bin/quarantine
+```
+
+The first line removes only the link `/opt/quarantine/repo -> org`. `sed -i`
+keeps the server config's mode (`-rw-------`); check that it now has a
+`repo: /opt/quarantine/repo` line and no `org:` line. The path matters:
+`upgrade` refuses a `repo:` that is not the checkout its command runs from.
+
+Then start the server through your normal deploy workflow:
+
+```bash title="Laptop"
+gh workflow run deploy.yml -R QualiSoft/platform -f environment=dev
+```
+
+The first start rewrites the compose file with the old paths, so some
+services are recreated once. `/opt/quarantine/core/` is no longer used;
+leave it, or remove it once the server works. If the watchdog was
+relinked to `core/current`, it keeps working while that folder is there;
+relink it to `/opt/quarantine/repo/infra/` before you remove it.
+
 ## Errors
 
 | Error | Fix |
