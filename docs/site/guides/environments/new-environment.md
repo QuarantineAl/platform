@@ -172,6 +172,9 @@ its password is `core.zitadel.admin_password` in the secrets
   runner registers with label `quarantine-<env>`. See
   [the CLI overview](../../cli/index.md#runner-configure).
 - Private images: set `core.ghcr.pull_username` / `pull_token` (read:packages).
+- Disk cleanup: `quarantine host setup` caps container logs and the system
+  journal, and removes old images and build cache every night
+  ([quarantine host](../../cli/host.md)).
 
 ## What to back up
 

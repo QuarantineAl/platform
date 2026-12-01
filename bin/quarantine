@@ -1801,6 +1801,21 @@ cmd_backup() {
     "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$plaintext" "$@"
 }
 
+# Keeping the server's disk from filling up lives in provisioners/host.sh.
+cmd_host() {
+  local subcmd="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  case "$subcmd" in
+    setup)
+      load_config
+      "${QUARANTINE_CORE}/provisioners/host.sh" setup \
+        "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$QUARANTINE_CONFIG_FILE"
+      ;;
+    prune) "${QUARANTINE_CORE}/provisioners/host.sh" prune ;;
+    *) usage >&2; die "unknown 'host' subcommand: ${subcmd}" ;;
+  esac
+}
+
 cmd_status() {
   load_config
   log "environment: ${QUARANTINE_ENV}  domain: ${DOMAIN}"
@@ -2690,6 +2705,14 @@ Commands:
                           Replace one Docker volume with its content from
                           a backup. Stop its containers first.
 
+  host setup              One-time server setup: caps each container's log
+                          (3 files of 10 MB), caps the system journal
+                          (500 MB) and schedules 'host prune' nightly.
+                          Switches on Docker's live-restore, then restarts
+                          Docker; containers keep running.
+  host prune              Remove unused images and build cache older than
+                          3 days. Never touches volumes.
+
   runner configure [--org O] [--group G] [--deploy-group G] [--pat-stdin]
                           Set up the GitHub Actions runners: writes the org
                           and runner groups (default 'Default') to
@@ -2751,7 +2774,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup status version upgrade deploy migrate-to-pinned destroy runner repo core check help)
+_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo core check help)
 
 _is_core_command() {
   local c
@@ -2792,6 +2815,7 @@ main() {
     machine) cmd_machine "$@" ;;
     signup) cmd_signup "$@" ;;
     backup) cmd_backup "$@" ;;
+    host) cmd_host "$@" ;;
     status) cmd_status "$@" ;;
     version) cmd_version "$@" ;;
     upgrade) cmd_upgrade "$@" ;;
