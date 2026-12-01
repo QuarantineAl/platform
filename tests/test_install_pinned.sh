@@ -113,6 +113,13 @@ out="$(install --org "$org_url")" || fail "install --org a second time fails: $o
 assert_eq "$before" "$(cfg)" "a second install leaves the server config alone"
 assert_eq 1.8.0 "$(readlink "$QUARANTINE_ROOT/core/current")" "a second install keeps core/current"
 
+# refuses_modified_core_folder: an existing core/<version> is used only if
+# it is a clean clone at the pinned commit (core_folder_ok).
+echo changed > "$QUARANTINE_ROOT/core/1.8.0/VERSION"
+out="$(install --org "$org_url")" && fail "install must refuse a core folder with local changes"
+assert_contains "$out" "local changes" "the refusal says the folder has local changes"
+git -C "$QUARANTINE_ROOT/core/1.8.0" checkout -q -- VERSION
+
 # org_url_from_env: QUARANTINE_ORG_URL works like --org.
 new_root
 new_org "$c180"

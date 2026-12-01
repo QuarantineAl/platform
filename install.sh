@@ -248,9 +248,14 @@ install_core() {
   local src="$1" version="$2" commit="$3" dir head tmp
   dir="${QUARANTINE_ROOT}/core/${version}"
   if [[ -e "$dir" ]]; then
-    head="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
-    [[ "$head" == "$commit" ]] \
-      || die "${dir} is at ${head:-no commit}, but the org pins ${commit}; remove that folder and run this again"
+    # Used only if it is a clean clone at the pinned commit, the same check
+    # `quarantine deploy` makes (core_folder_ok says why when it is not).
+    # shellcheck source=/dev/null
+    (
+      source "${dir}/lib/common.sh"
+      source "${dir}/lib/coreinstall.sh"
+      core_folder_ok "$dir" "$commit"
+    ) || die "cannot use ${dir} for core ${version}; remove that folder and run this again"
     log "core ${version} is already at ${dir}"
   else
     tmp="$(mktemp -d)"
