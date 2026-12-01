@@ -75,7 +75,7 @@ services:
       - observability
 
   signoz-telemetrystore-clickhouse-user-scripts:
-    image: clickhouse/clickhouse-server:25.12.5
+    image: clickhouse/clickhouse-server:26.11.5.8
     container_name: quarantine-signoz-clickhouse-user-scripts
     restart: on-failure
     profiles: [observability]
@@ -97,7 +97,7 @@ services:
       - signoz-clickhouse-user-scripts:/var/lib/clickhouse/user_scripts
 
   signoz-telemetrykeeper-clickhousekeeper-0:
-    image: clickhouse/clickhouse-keeper:25.12.5
+    image: clickhouse/clickhouse-keeper:26.11.5.8
     container_name: quarantine-signoz-keeper
     restart: unless-stopped
     profiles: [observability]
@@ -117,7 +117,7 @@ services:
       start_period: 40s
 
   signoz-telemetrystore-clickhouse-0-0:
-    image: clickhouse/clickhouse-server:25.12.5
+    image: clickhouse/clickhouse-server:26.11.5.8
     container_name: quarantine-signoz-clickhouse
     restart: unless-stopped
     profiles: [observability]
@@ -164,7 +164,7 @@ services:
   # (it already bundles clickhouse-client) purely as a client over the
   # `observability` network — no Docker socket access needed.
   signoz-telemetrystore-clickhouse-system-log-guard:
-    image: clickhouse/clickhouse-server:25.12.5
+    image: clickhouse/clickhouse-server:26.11.5.8
     container_name: quarantine-signoz-clickhouse-system-log-guard
     restart: unless-stopped
     profiles: [observability]
