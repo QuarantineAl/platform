@@ -12,21 +12,31 @@ per-environment `manifest.yaml`. If you want Kubernetes, this isn't it.
 ## How it fits together
 
 This repository is the public **core**: the CLI, the shared services and
-the shared apps. An organization does not run it as it is. It makes its own
-private repository from a core release, adds its environments, apps and
-encrypted secrets there, and installs that repository on its servers.
+the shared apps. An organization does not run it as it is. It keeps its own
+private repository with its environments, apps and encrypted secrets, and
+that repository names one core release to run.
 
 ```text
 QuarantineAl/platform (public core, this repository)
-  │  you create your repository from a release tag,
-  │  then merge later releases when you choose
+  │  each release is a git tag, such as v1.8.0
   ▼
 QualiSoft/platform (your private repository)
-  core files, never edited  +  your environments/, apps and secrets
-  │  each server clones it with a read-only deploy key
+  only your files: environments/, apps, secrets,
+  and quarantine.yaml, which pins one core release
+  │  each server clones it with a read-only deploy key,
+  │  then fetches the release it pins
   ▼
 dev server (dev.qualisoft.example)    prod server (qualisoft.example)
 ```
+
+This is the **pinned layout**, and the one to use for a new organization
+(platform 1.8.0 and newer). See
+[Pin a platform release](docs/site/guides/organizations/pinned.md).
+
+The older **fork layout** still works until platform 2.0.0: your repository
+is a copy of a core release plus your own files, and you merge each new
+release into it. A server on it can move to the pinned layout with
+[`quarantine migrate-to-pinned`](docs/site/cli/migrate-to-pinned.md).
 
 `QualiSoft` is the made-up company the guides use; put your own names in
 its place.
@@ -96,7 +106,13 @@ Run `quarantine help` for every option. Each command is described in the
 | `quarantine runner configure` | Set up the GitHub Actions runners |
 | `quarantine repo use-deploy-key` | Read a private repository with a deploy key |
 | `quarantine version` | Print the platform version, then the checkout's git version |
-| `quarantine upgrade` | Pull `main` (fast-forward only), then `start` |
+| `quarantine deploy` | Pinned layout: bring your repository to `main`, fetch the release it pins, check, start, then switch to that release |
+| `quarantine app deploy` | Start one app at a new build (used by an app's deploy workflow) |
+| `quarantine sandbox up` / `sandbox down` | Start or remove a pull request's preview of an app |
+| `quarantine migrate-to-pinned` | Move a server once from the fork layout to the pinned layout |
+| `quarantine upgrade` | Fork layout only: pull `main` (fast-forward only), then `start` |
+| `quarantine core update` | Fork layout, on a laptop: merge a new release into your repository |
+| `quarantine check` | Check your repository's files against a release, before a deploy |
 | `quarantine destroy` | Stop and remove the containers; volumes are kept |
 
 An organization can add commands of its own under `extensions/commands/`
@@ -105,10 +121,16 @@ An organization can add commands of its own under `extensions/commands/`
 
 ## Updates
 
-The core is released as `vX.Y.Z` tags. You take a release by merging its
-tag into your own repository through a pull request, when you choose; see
-[Take a platform update](docs/site/guides/organizations/upgrade.md).
-What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
+The core is released as `vX.Y.Z` tags. What changed in each release is in
+[CHANGELOG.md](CHANGELOG.md).
+
+- **Pinned layout:** change `core.version` and `core.commit` in your
+  repository's `quarantine.yaml` through a pull request, and deploy. To go
+  back, revert that pull request. See
+  [Pin a platform release](docs/site/guides/organizations/pinned.md#upgrade).
+- **Fork layout:** merge the release's tag into your repository through a
+  pull request; see
+  [Take a platform update](docs/site/guides/organizations/upgrade.md).
 
 ## Contributing
 
