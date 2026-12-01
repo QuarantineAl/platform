@@ -193,23 +193,18 @@ ls -l /etc/systemd/system/quarantine-container-watchdog.* \
 ```
 
 If that lists nothing, the server has no watchdog; you are done.
-Otherwise:
+Otherwise, run the block below. `systemctl enable` does not replace a
+`timers.target.wants` link that already exists, so the `rm` line removes
+it first. Keep that line only if the `ls` above showed the link pointing
+into `/opt/quarantine/repo/infra/`; otherwise leave it out:
 
 ```bash title="Server, as root"
 ln -sfn /opt/quarantine/core/current/infra/ci/github-runner/quarantine-container-watchdog.service /etc/systemd/system/
 ln -sfn /opt/quarantine/core/current/infra/ci/github-runner/quarantine-container-watchdog.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable quarantine-container-watchdog.timer
-systemctl restart quarantine-container-watchdog.timer
-```
-
-`systemctl enable` does not replace a `timers.target.wants` link that
-already exists. If the `ls` above showed that link pointing into
-`/opt/quarantine/repo/infra/`, remove it before `enable`:
-
-```bash title="Server, as root"
 rm /etc/systemd/system/timers.target.wants/quarantine-container-watchdog.timer
 systemctl enable quarantine-container-watchdog.timer
+systemctl restart quarantine-container-watchdog.timer
 ```
 
 The command prints a reminder of this at the end.

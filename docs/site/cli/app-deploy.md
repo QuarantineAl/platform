@@ -57,6 +57,8 @@ name: Deploy
 on:
   push:
     branches: [main]
+  # By hand, for example to deploy an older commit again.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -120,7 +122,19 @@ The image with that tag must still be in the registry.
 
 This lasts only until the next `quarantine start` or platform deploy:
 those start the app from the `:<environment>` tag, which still points at
-the newest build. To make the rollback stick, re-run the app's deploy
-workflow for the older commit (in the app repository's **Actions** tab,
-open that commit's run, then **Re-run jobs**). That builds it again and
-moves `:<environment>` to it.
+the newest build. To make the rollback stick, deploy the older commit
+through the workflow again. That builds it again and moves
+`:<environment>` to it:
+
+- Within about 30 days, re-run that commit's run: in the app repository's
+  **Actions** tab, open the run, then **Re-run jobs**. GitHub does not
+  allow re-running older runs.
+- After that, start the workflow by hand at the older commit. `deploy-app.yml`
+  deploys its `ref` input, and the caller above passes `github.sha`, the
+  commit the run starts at. With `workflow_dispatch:` in the caller (at
+  that commit too), start it at the release tag that `create_release`
+  made, or at a tag you push for that commit:
+
+  ```bash title="Laptop"
+  gh workflow run deploy.yml -R QualiSoft/billing --ref v2026.08.12-1
+  ```

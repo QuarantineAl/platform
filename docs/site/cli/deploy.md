@@ -42,9 +42,11 @@ layout. In order:
 
 If step 7 fails, it puts the org back at the commit it was on, runs
 `start` with the previous release, leaves `core/current` alone and exits 1.
+On a first deploy, or when the release did not change, there is no
+previous release to start: it puts the org back, says so, and exits 1.
+
 A failure in steps 4 to 6 (a bad pin, a refused or failed fetch, a failed
-check) puts the org back and exits 1 without starting anything. On a first deploy, or when the release did not change,
-there is nothing to go back to and it says so.
+check) always puts the org back and exits 1 without starting anything.
 
 If step 8 cannot switch `core/current` after a good start, the deploy fails
 with `could not point core/current at <version>`. The org stays at the new

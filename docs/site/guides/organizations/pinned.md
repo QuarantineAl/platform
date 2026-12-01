@@ -52,8 +52,8 @@ writes `compose.generated.yaml` from the manifest and refuses to run while
 
 ```yaml title="quarantine.yaml"
 core:
-  version: 1.8.0
-  commit: 0123456789abcdef0123456789abcdef01234567
+  version: X.Y.Z
+  commit: <the commit of tag vX.Y.Z, 40 hex characters>
   # source: https://github.com/QuarantineAl/platform.git
 schema: 1
 disable: []
@@ -61,20 +61,21 @@ disable: []
 
 | Key | Meaning |
 |---|---|
-| `core.version` | The release, as `X.Y.Z` with no `v`. The server fetches the tag `v1.8.0`. |
+| `core.version` | The release, as `X.Y.Z` with no `v`. The server fetches the tag `vX.Y.Z`. |
 | `core.commit` | The commit that tag points at: 40 lower-case hex characters. |
 | `core.source` | Optional. Where to fetch the platform from. The default is the public platform; point it at your own fork only as a last resort. |
 | `schema`, `disable` | As before; see [Change a platform service](overrides.md#3-leave-a-service-out). |
 
-Find the commit of a release with git, on your laptop:
+Find the commit of a release with git, on your laptop. Put the release
+in place of `X.Y.Z`:
 
 ```bash title="Laptop"
-git ls-remote https://github.com/QuarantineAl/platform.git 'refs/tags/v1.8.0^{}'
+git ls-remote https://github.com/QuarantineAl/platform.git 'refs/tags/vX.Y.Z^{}'
 ```
 
 The first word it prints is the commit. A server refuses a release whose
 tag does not point at the pinned commit, with
-`tag v1.8.0 at <source> is commit <X>, but the org pins <Y>; refusing (was the tag moved?)`.
+`tag vX.Y.Z at <source> is commit <A>, but the org pins <B>; refusing (was the tag moved?)`.
 So a tag that is moved later, by mistake or by an attacker, never reaches
 your servers.
 
@@ -110,8 +111,9 @@ email: admin@qualisoft.example
 
 ## Deploys
 
-Your `deploy.yml` calls the platform's reusable workflow, at the same
-release you pin:
+Your `deploy.yml` calls the platform's reusable workflow. Use the same
+release in its `uses:` line as in `core.version` (below it is the newest
+release when this page was written):
 
 ```yaml title=".github/workflows/deploy.yml"
 name: Deploy platform
@@ -187,7 +189,8 @@ with these differences:
 ## Check your repository
 
 The platform's [`quarantine check`](../../cli/check.md) runs from a copy
-of the release you pin. On your laptop, or in your repository's CI:
+of the release you pin. On your laptop, or in your repository's CI, with
+your `core.version` in the `--branch` tag:
 
 ```bash title="Laptop, in qualisoft-platform"
 git clone --depth 1 --branch v1.8.0 https://github.com/QuarantineAl/platform.git ../platform-core
