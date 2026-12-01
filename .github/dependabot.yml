@@ -1,5 +1,16 @@
-# Keeps GitHub Actions and Docker base images up to date.
-# Updates are grouped so each ecosystem opens one PR a week.
+# Opens pull requests when something the platform pins has a newer version.
+#
+# - GitHub Actions: one grouped pull request a week.
+# - Container images in the Compose files under infra/ and apps/third-party/:
+#   one pull request per image, so each upgrade can be tested and merged on
+#   its own. Images that must move together are grouped. Postgres major
+#   versions are left out: moving to one needs a dump and restore.
+#
+# Not covered, so check these by hand at each release:
+# - images written as ${VAR:-default} (the third-party apps that let an
+#   environment choose its version): Dependabot cannot read those tags;
+# - sops, yq and age in lib/versions.sh and install.sh, and the backup
+#   images there.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -9,3 +20,21 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+
+  - package-ecosystem: docker-compose
+    directories:
+      - /infra/**/*
+      - /apps/third-party/*
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      # One product on one version scheme: keep api and login in lockstep.
+      zitadel:
+        patterns: ["ghcr.io/zitadel/*"]
+      # Server and keeper must run the same version.
+      clickhouse:
+        patterns: ["clickhouse/*"]
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
