@@ -12,7 +12,7 @@
 # only warns, never blocks, so TLS degrades to self-signed until whichever
 # resolver succeeds.
 #
-# PIN CHECKPOINT: traefik:v3.7.9 (verified 2026-07-26).
+# PIN CHECKPOINT: traefik:v3.8.0 (verified 2026-12-01).
 
 services:
   traefik:

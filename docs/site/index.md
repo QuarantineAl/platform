@@ -63,10 +63,10 @@ Every environment runs these, whatever its manifest says:
 
 | Service | Image | Role |
 |---|---|---|
-| Traefik | `traefik:v3.7.9` | TLS termination (Let's Encrypt wildcard certificate via Cloudflare DNS-01) and routing by Docker labels |
+| Traefik | `traefik:v3.8.0` | TLS termination (Let's Encrypt wildcard certificate via Cloudflare DNS-01) and routing by Docker labels |
 | Zitadel | `ghcr.io/zitadel/zitadel:v4.16.1` + `zitadel-login:v4.16.1` | OIDC identity provider at `auth.<domain>` |
-| Postgres | `postgres:17.10-alpine` | Shared database, one database and role per consumer |
-| oauth2-proxy | `quay.io/oauth2-proxy/oauth2-proxy:v7.15.3` | Forward-auth sidecar, one instance per app that needs it |
+| Postgres | `postgres:17.12-alpine` | Shared database, one database and role per consumer |
+| oauth2-proxy | `quay.io/oauth2-proxy/oauth2-proxy:v7.15.6` | Forward-auth sidecar, one instance per app that needs it |
 | GitHub Actions runner | `myoung34/github-runner:2.338.2` | Self-hosted CI runner pool for that environment, off until `quarantine runner configure` |
 
 Observability (OpenTelemetry collector and SigNoz) and Redis (Valkey) are

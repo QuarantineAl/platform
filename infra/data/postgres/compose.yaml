@@ -15,7 +15,7 @@
 # reintroducing a vendor fork here — this shared instance should stay
 # plain stock Postgres.
 #
-# PIN CHECKPOINT: postgres:17.10-alpine (verified 2026-07-26; within
+# PIN CHECKPOINT: postgres:17.12-alpine (verified 2026-12-01; within
 # Zitadel's supported range of Postgres 14-18 —
 # zitadel.com/docs/self-hosting/manage/database).
 

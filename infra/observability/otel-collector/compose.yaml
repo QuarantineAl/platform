@@ -18,8 +18,8 @@
 # nothing in them is hand-invented, except the processors noted below.
 # Re-verify against a fresh `foundryctl forge` output when you upgrade.
 #
-# PIN CHECKPOINT: signoz/signoz-otel-collector:v0.144.17, paired with
-# signoz/signoz:v0.152.0 in ../signoz/ (verified 2026-11-30). Keep the
+# PIN CHECKPOINT: signoz/signoz-otel-collector:v0.144.19, paired with
+# signoz/signoz:v0.152.0 in ../signoz/ (verified 2026-12-01). Keep the
 # migrator's image in ../signoz/compose.yaml on the same version.
 # ./config/ingester.yaml matches Foundry's example at commit 5de989d,
 # plus two processors of ours, filter/drop_docker_api and

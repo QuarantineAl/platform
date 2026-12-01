@@ -90,7 +90,7 @@ never more than two levels deep:
   the CLI's own provisioners depend on.
 - `data/` — shared, reusable datastores: Postgres (serves Zitadel and any
   future catalog app via one database + role each — plain stock
-  `postgres:17.10-alpine`, see the pin note in
+  `postgres:17.12-alpine`, see the pin note in
   `infra/data/postgres/compose.yaml` for why an earlier Immich-specific
   vector-extension fork was reverted when Immich was deferred out of the
   initial catalog), Redis/Valkey (no consumer yet, provisioned ahead of

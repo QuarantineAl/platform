@@ -168,9 +168,9 @@ time="..." level=warning msg="The \"N8N_ENCRYPTION_KEY\" variable is not set. De
 NAME                                       IMAGE                                          SERVICE                         STATUS
 quarantine-billing                         ghcr.io/qualisoft/billing:dev                  billing                         Up 33 hours (healthy)
 quarantine-dev-runner-1                    myoung34/github-runner:2.338.2                 runner                          Up About an hour
-quarantine-oauth2-proxy-billing            quay.io/oauth2-proxy/oauth2-proxy:v7.15.3      oauth2-proxy-billing            Up 22 hours
-quarantine-postgres                        postgres:17.10-alpine                          postgres                        Up 33 hours (healthy)
-quarantine-traefik                         traefik:v3.7.9                                 traefik                         Up 33 hours (healthy)
+quarantine-oauth2-proxy-billing            quay.io/oauth2-proxy/oauth2-proxy:v7.15.6      oauth2-proxy-billing            Up 22 hours
+quarantine-postgres                        postgres:17.12-alpine                          postgres                        Up 33 hours (healthy)
+quarantine-traefik                         traefik:v3.8.0                                 traefik                         Up 33 hours (healthy)
 quarantine-zitadel-api                     ghcr.io/zitadel/zitadel:v4.16.1                zitadel-api                     Up 33 hours (healthy)
 quarantine-zitadel-login                   ghcr.io/zitadel/zitadel-login:v4.16.1          zitadel-login                   Up 33 hours (healthy)
 ```
