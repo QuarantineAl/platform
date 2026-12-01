@@ -19,8 +19,8 @@ This page is about the pin. The copy keeps working until platform 2.0.0;
 to move a server from a copy to a pin, see
 [`quarantine migrate-to-pinned`](../../cli/migrate-to-pinned.md).
 
-The examples use the company QualiSoft, its repository
-`QualiSoft/platform`, and platform 1.8.0.
+The examples use the company QualiSoft and its repository
+`QualiSoft/platform`. `X.Y.Z` stands for the release you pin.
 
 ## Your repository
 
@@ -84,9 +84,9 @@ your servers.
 ```text
 /opt/quarantine/
 ├── core/
-│   ├── 1.7.0/            the previous release, kept for a rollback
-│   ├── 1.8.0/            a clone of tag v1.8.0; never edit it
-│   └── current -> 1.8.0
+│   ├── W.V.U/            the previous release, kept for a rollback
+│   ├── X.Y.Z/            a clone of tag vX.Y.Z; never edit it
+│   └── current -> X.Y.Z
 ├── org/                  a clone of your repository, on main
 ├── keys/                 age keys and the deploy key
 └── quarantine.yaml       this server: env, domain, email, org: /opt/quarantine/org
@@ -106,8 +106,8 @@ domain: dev.qualisoft.example
 email: admin@qualisoft.example
 ```
 
-`quarantine version` prints the release in use, for example
-`platform 1.8.0` and then `v1.8.0`.
+`quarantine version` prints the release in use: `platform X.Y.Z`, then
+`vX.Y.Z`.
 
 ## Deploys
 

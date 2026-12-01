@@ -138,3 +138,18 @@ through the workflow again. That builds it again and moves
   ```bash title="Laptop"
   gh workflow run deploy.yml -R QualiSoft/billing --ref v2026.08.12-1
   ```
+
+  A commit from before you added `workflow_dispatch:` cannot be started
+  this way. Make a branch from it, add the trigger there in one commit,
+  push the branch, and start the workflow on it:
+
+  ```bash title="Laptop, in the billing repository"
+  git switch -c redeploy-old <older-sha>
+  # add "workflow_dispatch:" under "on:" in .github/workflows/deploy.yml
+  git commit -am "Allow deploying this commit by hand"
+  git push -u origin redeploy-old
+  gh workflow run deploy.yml -R QualiSoft/billing --ref redeploy-old
+  ```
+
+  The run builds and deploys the branch's new commit (`github.sha`), whose
+  code is the same as the older commit's; only the workflow file differs.
