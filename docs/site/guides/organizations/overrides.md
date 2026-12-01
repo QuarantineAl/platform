@@ -74,6 +74,9 @@ both, since they are usually a typo.
 Relative paths in an override (a bind mount, an `env_file:`) are read from
 the folder of the platform file it is layered on, not from `overrides/`.
 To mount a file of your own, give its full path, for example
+`/opt/quarantine/org/environments/dev/files/traefik-extra.yaml`. That is
+the path in the [pinned layout](pinned.md); in the fork layout (one
+checkout with the platform's files) it is
 `/opt/quarantine/repo/environments/dev/files/traefik-extra.yaml`.
 
 ## 3. Leave a service out

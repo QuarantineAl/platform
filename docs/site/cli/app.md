@@ -20,6 +20,7 @@ Run on the VM. Every command acts on the VM's own environment.
 |---|---|---|
 | `app add <name> [--version V]` | `manifest.yaml` | yes |
 | `app remove <name>` | `manifest.yaml` | yes |
+| `app deploy <name> --ref <sha>` | `manifest.yaml`, then starts the app at that build ([app deploy](app-deploy.md)) | only for the manifest edit |
 | `app add-redirect <name> <uri>` | Zitadel application | no (own per-application lock) |
 | `app remove-redirect <name> <uri>` | Zitadel application | no |
 | `app list-redirects <name> [--json]` | nothing | no |

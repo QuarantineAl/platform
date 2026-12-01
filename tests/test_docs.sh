@@ -18,7 +18,7 @@ source "$(dirname "$0")/helpers.sh"
 #   6. a relative link under docs/site/ stays inside docs/site/ and points
 #      at a page or an image (the docs site imports only that folder; link
 #      to anything else with a full GitHub URL)
-#   7. the three organization guides exist, have title, description and
+#   7. the organization guides exist, have title, description and
 #      sidebar.order, and every line of a ```bash block that starts with
 #      `quarantine ` or `sudo quarantine ` names a core command. A reader
 #      copies these commands into a fresh install, which has no other. A
@@ -159,7 +159,7 @@ bash_command_lines() {
   ' "$1"
 }
 
-for g in start upgrade what-goes-where overrides; do
+for g in start upgrade what-goes-where overrides pinned; do
   f="docs/site/guides/organizations/${g}.md"
   if [[ ! -f "$f" ]]; then
     fail "$f: missing"

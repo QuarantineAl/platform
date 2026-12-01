@@ -1,0 +1,108 @@
+---
+title: quarantine sandbox
+description: Start and remove a pull request's preview of one app, and the reusable pr-sandbox workflows that call it.
+sidebar:
+  order: 13
+---
+
+```text
+quarantine sandbox up <app> <pr> --ref <sha>
+quarantine sandbox down <app> <pr>
+```
+
+A preview of one pull request, at `https://pr-<pr>-<app>.<domain>`, on the
+server it runs on. It is a compose project of its own, `pr-<pr>-<app>`,
+and is not in the manifest, so `quarantine start` and `status` leave it
+alone. The platform's `pr-sandbox-up.yml` and `pr-sandbox-down.yml`
+workflows run these commands. From platform 1.8.0.
+[PR sandboxes](../guides/pr-sandboxes.md) explains how previews work.
+
+```bash title="Dev server, as root"
+quarantine sandbox up billing 153 --ref 0123456789abcdef0123456789abcdef01234567
+quarantine sandbox down billing 153
+```
+
+## up
+
+1. Checks that the app is in the catalog, that `<pr>` is a number and that
+   `--ref` is a full commit (40 hex characters).
+2. Runs `docker compose up -d` for the app's compose file in the project
+   `pr-153-billing`, with `SUBDOMAIN=pr-153-billing` and
+   `BILLING_VERSION=<sha>`. For an app with `needs_oidc: true` it adds the
+   platform's oauth2-proxy compose file too.
+3. For an app with `needs_oidc: true`, adds the sign-in redirect
+   `https://pr-153-billing.<domain>/oauth2/callback` to the app in
+   Zitadel.
+4. Prints the preview's address, and only that, on stdout.
+
+Running it again for a new commit replaces the containers; adding the same
+redirect again does nothing.
+
+## down
+
+Runs `docker compose down -v` for the same project, which **deletes its
+containers and volumes**, then removes the redirect. A failure to remove
+the redirect still fails the command, so a stale one gets noticed. The app
+must still be in the catalog.
+
+## The pr-sandbox workflows
+
+Call both from the app's repository, at the release your server runs:
+
+```yaml title="QualiSoft/billing: .github/workflows/pr-preview.yml"
+name: PR preview
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+  packages: write
+  pull-requests: write
+
+jobs:
+  up:
+    if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    uses: QuarantineAl/platform/.github/workflows/pr-sandbox-up.yml@v1.8.0
+    with:
+      app: billing
+      environment: dev
+      pr_number: ${{ github.event.pull_request.number }}
+      ref: ${{ github.event.pull_request.head.sha }}
+      images: '[{"name": "backend", "context": "backend"}, {"name": "frontend", "context": "frontend"}]'
+
+  down:
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    uses: QuarantineAl/platform/.github/workflows/pr-sandbox-down.yml@v1.8.0
+    with:
+      app: billing
+      environment: dev
+      pr_number: ${{ github.event.pull_request.number }}
+```
+
+`pr-sandbox-up.yml` builds and pushes the images with the tags `pr-<n>` and
+`<ref>`, runs `quarantine sandbox up`, and comments the preview's address
+on the pull request (it updates its own comment on later pushes).
+`pr-sandbox-down.yml` runs `quarantine sandbox down`; the images stay in
+the registry.
+
+| Input | Workflow | Default | Meaning |
+|---|---|---|---|
+| `app` | both | required | The app's name in the catalog |
+| `environment` | both | required | Which server; its runner has the label `quarantine-<environment>`. Use the same one for up and down. |
+| `pr_number` | both | required | The pull request's number |
+| `ref` | up | required | Commit to build, 40 hex characters (`github.event.pull_request.head.sha`) |
+| `images` | up | one image at the repository root | Same format as in [`deploy-app.yml`](app-deploy.md#the-deploy-app-workflow) |
+| `image_prefix` | up | `ghcr.io/<repository owner, lower case>` | Where images go |
+
+Things to know:
+
+- **Images.** The default builds one image from the repository root. An app
+  with a backend and a frontend image must pass `images`, as above.
+- **The server's release.** The workflows run the `quarantine` command of
+  the release the server runs (`/opt/quarantine/core/current`, or
+  `/opt/quarantine/repo` in the fork layout). `sandbox` exists from 1.8.0,
+  so the server must run 1.8.0 or newer.
+- **Trusted code only.** The runner is root on the server. The `if:` lines
+  above skip pull requests from forks.

@@ -210,7 +210,8 @@ Updates the platform code on the host and applies it:
 3. Re-executes itself as `quarantine start`.
 
 This is what your `.github/workflows/deploy.yml` (copied from
-`deploy.yml.example`) runs. It fails if the
+`deploy.yml.example`) runs. [`quarantine deploy`](deploy.md) does the same
+in this layout, and is the command for the pinned layout. It fails if the
 checkout has local changes that conflict, typically a generated secret nobody
 committed; see [Secrets](../guides/secrets.md#committing-generated-secrets).
 
