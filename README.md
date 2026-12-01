@@ -69,7 +69,7 @@ manifest:
 
 | Service | Role |
 |---|---|
-| Traefik v3.7.9 | HTTPS and routing; certificates through Cloudflare's DNS-01 challenge |
+| Traefik v3.8.0 | HTTPS and routing; certificates through Cloudflare's DNS-01 challenge |
 | Postgres 17.10-alpine | Shared database: one database and role per app that asks for one |
 | Zitadel v4.16.1 (`zitadel-api` and `zitadel-login`) | Sign-in (OIDC) for the platform's own tools and for every app with `needs_oidc: true` |
 

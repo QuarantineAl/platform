@@ -32,10 +32,11 @@
 # own. Docker compose ps will show it as running (no health status), which
 # is fine — nothing in bin/quarantine wait_healthy()s a catalog app.
 #
-# PIN CHECKPOINT: portainer/portainer-ce:2.44.0 (STS track; verified
-# 2026-08-05 directly against Docker Hub's tags API and GitHub's releases
-# API — the LTS track, currently 2.39.5, is the other legitimate option if
-# longer-term stability matters more than newer features).
+# PIN CHECKPOINT: portainer/portainer-ce:2.45.4 (STS track; bumped by
+# Dependabot on 2026-12-01 from 2.44.0, which was checked on 2026-08-05
+# against Docker Hub's tags API and GitHub's releases API). The LTS track
+# is the other legitimate option if longer-term stability matters more
+# than newer features.
 
 services:
   portainer:

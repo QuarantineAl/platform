@@ -4,8 +4,10 @@
 # - Container images in the Compose files under infra/ and apps/third-party/:
 #   one pull request per image, covering every folder that uses it, so each
 #   upgrade can be tested and merged on its own. Images that must move
-#   together are grouped. Postgres major
-#   versions are left out: moving to one needs a dump and restore.
+#   together are grouped. Postgres major versions are left out: moving to
+#   one needs a dump and restore. So are ClickHouse major versions (26.x and
+#   later) until SigNoz supports them: SigNoz v0.152 is tested on 25.12, and
+#   a data volume moved to a newer ClickHouse is hard to move back.
 #
 # Not covered, so check these by hand at each release:
 # - images written as ${VAR:-default} (the third-party apps that let an
@@ -21,7 +23,6 @@ updates:
     groups:
       actions:
         patterns: ["*"]
-        exclude-patterns: ["*zitadel*", "*clickhouse*"]
 
   - package-ecosystem: docker-compose
     directories:
@@ -46,4 +47,6 @@ updates:
         exclude-patterns: ["*zitadel*", "*clickhouse*"]
     ignore:
       - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "clickhouse/*"
         update-types: ["version-update:semver-major"]
