@@ -15,6 +15,7 @@ project_id="p1" PROJECT_NAME="lazzaretto"
 calls="$HARNESS_TMP/calls"
 log() { echo "LOG $*" >>"$calls"; }
 die() { echo "DIE $*" >>"$calls"; exit 1; }
+warn() { echo "WARN $*" >>"$calls"; }
 
 # The fake answers ListApplications with $LIST_RESPONSE and records every
 # UpdateApplication body.
@@ -26,7 +27,7 @@ zitadel_call() {
   esac
 }
 
-run() { : >"$calls"; (ensure_refresh_grant lazzaretto); cat "$calls"; }
+run() { : >"$calls"; (ensure_refresh_grant lazzaretto "$@"); cat "$calls"; }
 
 # Missing: the grant is added, the existing one kept.
 LIST_RESPONSE='{"applications":[{"applicationId":"a1","oidcConfiguration":{"grantTypes":["OIDC_GRANT_TYPE_AUTHORIZATION_CODE"]}}]}'
@@ -46,7 +47,12 @@ assert_contains "$(run)" '"grantTypes":["OIDC_GRANT_TYPE_REFRESH_TOKEN"]' "handl
 LIST_RESPONSE='{"applications":[]}'
 assert_eq "" "$(run)" "does nothing when the app is not found"
 
-# A failed update stops the run.
+# A response the caller already has is used as is: no second list call.
+given='{"applications":[{"applicationId":"a2","oidcConfiguration":{"grantTypes":["OIDC_GRANT_TYPE_AUTHORIZATION_CODE"]}}]}'
+LIST_RESPONSE='{"applications":[]}'
+assert_contains "$(run "$given")" '"applicationId":"a2"' "uses the response it is given"
+
+# A refused update only warns, and does not claim success.
 LIST_RESPONSE='{"applications":[{"applicationId":"a1","oidcConfiguration":{"grantTypes":["OIDC_GRANT_TYPE_AUTHORIZATION_CODE"]}}]}'
 zitadel_call() {
   case "$2" in
@@ -54,4 +60,10 @@ zitadel_call() {
     *) return 1 ;;
   esac
 }
-assert_contains "$(run)" "DIE failed to allow refresh tokens" "fails loudly when Zitadel refuses"
+out="$(run)"
+assert_contains "$out" "WARN could not allow refresh tokens" "warns when Zitadel refuses"
+case "$out" in *"LOG allowed"*|*DIE*) fail "a refused update must only warn (got: $out)" ;; esac
+
+# A failed list stops the run: something is wrong with Zitadel itself.
+zitadel_call() { return 1; }
+assert_contains "$(run)" "DIE failed to list Zitadel applications" "fails when it cannot list apps"
