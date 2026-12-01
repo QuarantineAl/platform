@@ -24,12 +24,21 @@ case "$1" in
       cat "$HOSTR/live" 2>/dev/null || echo false
     fi
     ;;
-  ps) printf 'c1\nc2\n' ;;
+  # c3 is a CI job's container that is gone by the time it is inspected:
+  # like the real docker, inspect prints the others and then fails.
+  ps) printf "c1\nc2\nc3\n" ;;
   inspect)
     case "$*" in
-      *LogConfig*) [[ "$4" == c1 ]] && echo "/web json-file " || echo "/db json-file 10m" ;;
+      *LogConfig*)
+        case "$4" in
+          c1) echo "/web json-file " ;;
+          c2) echo "/db json-file 10m" ;;
+        esac
+        ;;
       *) echo "sha256:used" ;;
     esac
+    [[ "$*" == *c3* ]] && { echo "No such container: c3" >&2; exit 1; }
+    exit 0
     ;;
   image)
     case "$2" in
@@ -74,6 +83,7 @@ exit 1
 EOF
 printf '#!/usr/bin/env bash\necho "${FAKE_UID:-0}"\n' > "$fakes/id"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$fakes/sleep"
+printf '#!/usr/bin/env bash\nshift\nexec "$@"\n' > "$fakes/timeout"
 chmod +x "$fakes"/*
 export PATH="$fakes:$PATH"
 export QUARANTINE_HOST_ROOT="$HOSTR"
@@ -198,6 +208,7 @@ printf '{"dns":["1.1.1.1"]}\n' > "$HOSTR/etc/docker/daemon.json"
 FAKE_RESTART_FAILS=1 assert_fails "setup fails when Docker does not restart" setup
 assert_eq '{"dns":["1.1.1.1"]}' "$(daemon_json)" "the old daemon.json is put back after a failed restart"
 assert_eq 2 "$(grep -c 'systemctl restart docker' "$CALLS")" "Docker restarts again with the old settings"
+assert_contains "$(cat "$CALLS")" "systemctl reset-failed docker.service docker.socket" "systemd's start limit is cleared before the restart with the old settings"
 
 # Not root, or no systemd: setup refuses.
 fresh_host
@@ -213,11 +224,13 @@ export FAKE_IMAGES="sha256:old ghcr.io/x/app:old
 sha256:used ghcr.io/x/app:live
 sha256:restic ${BACKUP_RESTIC_IMAGE}
 sha256:py ${BACKUP_SQLITE_IMAGE}
-sha256:dangling <none>:<none>"
-out="$(bash "$root/provisioners/host.sh" prune 2>&1)" || fail "prune fails: $out"
+sha256:dangling <none>:<none>
+sha256:digest ghcr.io/x/pinned:<none>"
+out="$(bash "$root/provisioners/host.sh" prune 2>&1)" || fail "prune fails (a vanished container must not stop it): $out"
 calls="$(cat "$CALLS")"
 assert_contains "$calls" "docker rmi ghcr.io/x/app:old" "prune removes an old unused image"
 assert_contains "$calls" "docker rmi sha256:dangling" "prune removes an old untagged image by id"
+assert_contains "$calls" "docker rmi sha256:digest" "prune removes an image known only by digest, by id"
 case "$calls" in *"rmi ghcr.io/x/app:live"*) fail "prune removes an image in use" ;; esac
 case "$calls" in *"rmi ${BACKUP_RESTIC_IMAGE}"*|*"rmi ${BACKUP_SQLITE_IMAGE}"*) fail "prune removes a backup image" ;; esac
 assert_contains "$calls" "docker builder prune -af --filter until=72h" "prune removes build cache older than 3 days"
@@ -229,8 +242,34 @@ FAKE_CREATED="$(yq -n 'now | format_datetime("2006-01-02T15:04:05Z07:00")')" \
   bash "$root/provisioners/host.sh" prune >/dev/null 2>&1 || fail "prune with recent images fails"
 case "$(cat "$CALLS")" in *"docker rmi"*) fail "prune removes an image built less than 3 days ago" ;; esac
 
-# prune during a deploy: skips the night, touches nothing.
+# prune during a deploy: skips, touches nothing, and fails so the skip
+# shows in `systemctl --failed`.
 : > "$CALLS"
-out="$(FAKE_BUSY="docker buildx build ." bash "$root/provisioners/host.sh" prune 2>&1)" || fail "a busy prune fails: $out"
-assert_contains "$out" "skipping" "prune says it skips while a build runs"
+if out="$(FAKE_BUSY="docker buildx build ." bash "$root/provisioners/host.sh" prune 2>&1)"; then
+  fail "a skipped prune exits 0"
+fi
+assert_contains "$out" "skipped" "prune says it skipped while a build runs"
 case "$(cat "$CALLS")" in *prune*|*rmi*) fail "prune removes things while a build runs" ;; esac
+
+# The busy pattern against real command lines (pgrep -af shows "pid cmdline").
+busy_pattern="$(source "$root/provisioners/host.sh" && printf '%s' "$BUSY_PATTERN")"
+for line in \
+  "/bin/bash /usr/local/bin/quarantine deploy --ref abc" \
+  "/bin/bash /usr/local/bin/quarantine app deploy web --ref abc" \
+  "/bin/bash /usr/local/bin/quarantine sandbox up web 12" \
+  "/bin/bash /usr/local/bin/quarantine start" \
+  "docker buildx build -t x ." \
+  "docker build ." \
+  "/usr/libexec/docker/cli-plugins/docker-compose compose build" \
+  "/usr/libexec/docker/cli-plugins/docker-compose compose up -d --wait web" \
+  "buildkitd --allow-insecure-entitlement=network.host"; do
+  grep -qE "$busy_pattern" <<< "$line" || fail "busy misses: $line"
+done
+for line in \
+  "./bin/Runner.Listener run --startuptype service" \
+  "/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock" \
+  "/bin/bash /usr/local/bin/quarantine host prune" \
+  "/bin/bash /usr/local/bin/quarantine backup run" \
+  "/usr/libexec/docker/cli-plugins/docker-compose compose logs -f"; do
+  if grep -qE "$busy_pattern" <<< "$line"; then fail "busy wrongly matches: $line"; fi
+done

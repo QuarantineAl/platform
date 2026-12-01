@@ -63,7 +63,7 @@ ago, and build cache older than 3 days. It keeps the images the nightly
 backup runs, so a backup never waits on the registry. It never touches
 volumes, so no data is lost. To roll back to an older image, a deploy pulls
 it again from the registry. If a deploy or an image build is running, it
-skips that night.
+skips that night and fails, so the skip shows in `systemctl --failed`.
 
 `journalctl -u quarantine-prune.service` shows what each nightly run
 removed.
