@@ -5,6 +5,46 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.9.0
+
+### Added
+
+- `quarantine host setup` keeps a server's disk from filling up. It caps
+  each container's log at 3 files of 10 MB (in `/etc/docker/daemon.json`,
+  so app deploys and previews are covered too), caps the system journal at
+  500 MB, and schedules `quarantine host prune` every night. It switches on
+  Docker's live-restore first, so the one Docker restart it needs keeps
+  every container running. It checks the new settings with
+  `dockerd --validate`, waits for no deploy or image build, and puts the old
+  settings back if Docker does not restart. Safe to run again.
+- `quarantine host prune` removes unused images built more than 3 days ago
+  and build cache older than 3 days. It keeps the images the nightly backup
+  runs and never touches volumes.
+
+### Changed
+
+- The backup's restic and SQLite image pins moved from
+  `provisioners/backup.sh` to `lib/versions.sh`.
+  `QUARANTINE_RESTIC_IMAGE` and `QUARANTINE_SQLITE_IMAGE` still override
+  them.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+- After the release is on a server, run this once on it, as root, when no
+  deploy or CI job is running:
+
+  ```bash
+  quarantine host setup
+  ```
+
+  It lists the running containers that do not have the log cap yet. Each
+  gets it the next time it is created (a deploy that changes it, or
+  `docker compose up -d --force-recreate <service>` at a quiet time).
+
 ## 1.8.0
 
 ### Added
