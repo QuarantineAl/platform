@@ -5,6 +5,132 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.8.0
+
+### Added
+
+- The pinned layout. Your repository can hold only your own files and pin
+  one platform release in `quarantine.yaml` (`core.version`, `core.commit`,
+  optional `core.source`). Servers keep releases under
+  `/opt/quarantine/core/<version>`, with `core/current` pointing at the one
+  in use, and your repository at `/opt/quarantine/org` (`org:` in the
+  server config). See "Pin a platform release" in the organization guides.
+  The fork layout (`repo:`) keeps working until 2.0.0.
+- `quarantine deploy [--ref <sha>]`. In the pinned layout it fast-forwards
+  your repository, fetches the pinned release (refusing a tag that does not
+  point at the pinned commit), runs that release's `check` and `start`, and
+  only then switches `core/current`. Before the `check`, it runs that
+  release's `scripts/install-deps.sh`, so `sops`, `yq` and `age` are at
+  the versions it pins. If `start` fails, it puts your repository back and
+  starts the previous release, or the same release again when only your
+  repository changed. If your repository cannot be put back, it starts
+  nothing and says which commits to fix. In the fork layout it is
+  `quarantine upgrade` and takes no options.
+- `quarantine app deploy <app> --ref <sha>` starts one app at a new build,
+  with `--wait`, `--health-url` and `--tenants`.
+- `quarantine sandbox up <app> <pr> --ref <sha>` and
+  `quarantine sandbox down <app> <pr>` start and remove a pull request's
+  preview.
+- `quarantine migrate-to-pinned [--ref <sha>]` moves a server from the fork
+  layout to the pinned layout once. Running it again is safe.
+- `install.sh --org <url>` (or `QUARANTINE_ORG_URL`) sets up a new server
+  in the pinned layout.
+- Reusable workflows in this repository, for organizations to call:
+  `deploy-platform.yml`, `deploy-app.yml`, `pr-sandbox-up.yml` and
+  `pr-sandbox-down.yml`. They run the `quarantine` command of the release
+  the server runs.
+
+### Changed
+
+- `quarantine upgrade` on a server with `org:` in its config stops with
+  `this server uses the pinned layout; use 'quarantine deploy'`, unless it
+  runs from your repository's own copy of the platform (the old
+  `deploy.yml` on a migrated server).
+- `quarantine init` writes `org:` instead of `repo:` when your repository is
+  not the folder the CLI is in, and uses `org:` from an existing server
+  config (as `install.sh --org` writes it). In that case a new environment
+  gets no `compose.yaml`: `quarantine start` generates the compose file.
+- The container watchdog's systemd service runs the watchdog of
+  `/opt/quarantine/core/current` when there is one, else the one in
+  `/opt/quarantine/repo`, and reads your repository's path from the server
+  config.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing, to keep a server on the fork layout working: `deploy.yml` and
+`quarantine upgrade` behave as before.
+
+`quarantine deploy --ref`, `quarantine app deploy`, `quarantine sandbox` and
+the reusable workflows need a server on 1.8.0 or newer, because the
+workflows call the server's own `quarantine`. Take this release on every
+server before an app or your `deploy.yml` uses them.
+
+To move to the pinned layout (optional), for each server, dev first:
+
+1. Delete `environments/<env>/compose.yaml` in your repository, if it is
+   still there, and deploy.
+2. Add the pin to `quarantine.yaml` in your repository and merge it. The
+   commit is the first word of:
+
+   ```bash
+   git ls-remote https://github.com/QuarantineAl/platform.git 'refs/tags/v1.8.0^{}'
+   ```
+
+   ```yaml
+   core:
+     version: 1.8.0
+     commit: <that commit>
+   ```
+
+3. Make sure the server's checkout has the pin: the merge deploys dev
+   only. For prod, from your laptop (with your repository after `-R`):
+
+   ```bash
+   gh workflow run deploy.yml -R QualiSoft/platform -f environment=prod
+   ```
+
+4. On the server, as root:
+
+   ```bash
+   quarantine migrate-to-pinned
+   readlink /usr/local/bin/quarantine
+   ```
+
+   The second line should print
+   `/opt/quarantine/core/current/bin/quarantine`.
+5. If the server runs the container watchdog timer, link it again. First
+   look at the links:
+
+   ```bash
+   ls -l /etc/systemd/system/quarantine-container-watchdog.* \
+         /etc/systemd/system/timers.target.wants/quarantine-container-watchdog.timer
+   ```
+
+   If that lists nothing, skip this step. `systemctl enable` does not
+   replace an existing `timers.target.wants` link, so if that link points
+   into `/opt/quarantine/repo`, remove it first (the `rm` line below);
+   otherwise leave the `rm` line out:
+
+   ```bash
+   ln -sfn /opt/quarantine/core/current/infra/ci/github-runner/quarantine-container-watchdog.service /etc/systemd/system/
+   ln -sfn /opt/quarantine/core/current/infra/ci/github-runner/quarantine-container-watchdog.timer /etc/systemd/system/
+   systemctl daemon-reload
+   rm /etc/systemd/system/timers.target.wants/quarantine-container-watchdog.timer
+   systemctl enable quarantine-container-watchdog.timer
+   systemctl restart quarantine-container-watchdog.timer
+   ```
+
+Until you switch `deploy.yml` to `deploy-platform.yml`, a merge still runs
+`quarantine upgrade` with your repository's own copy of the platform and
+ignores the pin, so do not change the pin before that. Once every server is
+moved, switch `deploy.yml`, move your apps to the platform's workflows, and
+then remove the platform's files from your repository; the
+`quarantine migrate-to-pinned` page lists the steps.
+
 ## 1.7.0
 
 ### Added
