@@ -6,7 +6,9 @@
 #
 # The "core source" here is a local bare repo with tags v1.0.0 and v1.1.0.
 # Each tag holds a stub bin/quarantine that writes "<version> <command>" to
-# $STUB_LOG and fails when the file $STUB_FAIL_DIR/<version>-<command> exists.
+# $STUB_LOG and fails when the file $STUB_FAIL_DIR/<version>-<command> exists,
+# and a stub scripts/install-deps.sh. Both also write to $STUB_LOG.order, to
+# check that the tools are installed before check runs.
 source "$(dirname "$0")/helpers.sh"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cli="$root/bin/quarantine"
@@ -23,20 +25,31 @@ mkdir -p "$STUB_FAIL_DIR"
 # --- the core source: tags v1.0.0 and v1.1.0 -------------------------------
 src_work="$base/core-work"
 g init "$src_work"
-mkdir -p "$src_work/bin"
+mkdir -p "$src_work/bin" "$src_work/scripts"
 for v in 1.0.0 1.1.0; do
   cat > "$src_work/bin/quarantine" <<EOF
 #!/usr/bin/env bash
 echo "$v \$1" >> "\$STUB_LOG"
+echo "$v \$1" >> "\$STUB_LOG.order"
 # The org commit this command saw (for checking the rollback order).
 echo "$v \$1 \$(git -C "\$QUARANTINE_ROOT/org" rev-parse HEAD)" >> "\$STUB_LOG.heads"
+# <file>-dirty names an org file to change, so putting the org back fails.
+[[ -e "\$STUB_FAIL_DIR/$v-\$1-dirty" ]] && echo local >> "\$QUARANTINE_ROOT/org/\$(cat "\$STUB_FAIL_DIR/$v-\$1-dirty")"
 [[ -e "\$STUB_FAIL_DIR/$v-\$1" ]] && exit 1
+# <file>-once fails one time only.
+[[ -e "\$STUB_FAIL_DIR/$v-\$1-once" ]] && { rm -f "\$STUB_FAIL_DIR/$v-\$1-once"; exit 1; }
 # Stands in for Ctrl-C, a stopped job or a dropped SSH session: send the
 # signal named in this file to the deploy that ran us.
 [[ -e "\$STUB_FAIL_DIR/$v-\$1-sig" ]] && kill -"\$(cat "\$STUB_FAIL_DIR/$v-\$1-sig")" "\$PPID"
 exit 0
 EOF
   chmod +x "$src_work/bin/quarantine"
+  cat > "$src_work/scripts/install-deps.sh" <<EOF
+#!/usr/bin/env bash
+echo "$v install-deps" >> "\$STUB_LOG.order"
+[[ -e "\$STUB_FAIL_DIR/$v-install-deps" ]] && exit 1
+exit 0
+EOF
   printf '%s\n' "$v" > "$src_work/VERSION"
   g -C "$src_work" add -A
   g -C "$src_work" commit -m "core $v"
@@ -67,6 +80,7 @@ new_server() {
   printf 'org: %s\nenv: dev\ndomain: example.test\n' "$QUARANTINE_ROOT/org" > "$QUARANTINE_CONFIG_FILE"
   : > "$STUB_LOG"
   : > "$STUB_LOG.heads"
+  : > "$STUB_LOG.order"
   rm -f "$STUB_FAIL_DIR"/*
 }
 # pin <version> <commit>: commit a new pin on the laptop and push it.
@@ -99,6 +113,28 @@ assert_eq $'1.1.0 check\n1.1.0 start' "$(cat "$STUB_LOG")" "1.1.0 checks, then s
 [[ -d "$QUARANTINE_ROOT/core/1.0.0" ]] || fail "the previous core stays for a rollback"
 assert_eq "" "$(leftovers)" "no temporary files are left in core/"
 assert_contains "$out" "deploying org commit $sha" "deploy logs the org commit"
+
+# installs_new_core_tools_before_check: on a pin bump, the new core's
+# install-deps.sh runs before its check, so its pinned tools are in place.
+new_server
+deploy >/dev/null || fail "first deploy fails"
+pin 1.1.0 "$c110"
+: > "$STUB_LOG.order"
+out="$(deploy)" || fail "deploy 1.1.0 fails: $out"
+assert_eq $'1.1.0 install-deps\n1.1.0 check\n1.1.0 start' "$(cat "$STUB_LOG.order")" "the new core installs its tools, then checks"
+
+# failed_install_deps_changes_nothing
+new_server
+deploy >/dev/null || fail "first deploy fails"
+old="$(org_head)"
+pin 1.1.0 "$c110"
+: > "$STUB_LOG.order"
+touch "$STUB_FAIL_DIR/1.1.0-install-deps"
+out="$(deploy)" && fail "a failed install-deps must fail the deploy"
+assert_contains "$out" "could not install its tools" "a failed install-deps says so"
+assert_eq "$old" "$(org_head)" "a failed install-deps puts the org back"
+assert_eq "1.1.0 install-deps" "$(cat "$STUB_LOG.order")" "nothing is checked after a failed install-deps"
+assert_eq 1.0.0 "$(current)" "current is unchanged after a failed install-deps"
 
 # refuses_moved_tag: the pin says 1.1.0 but names 1.0.0's commit.
 new_server
@@ -182,8 +218,9 @@ assert_eq "" "$(cat "$STUB_LOG")" "nothing runs after a non-fast-forward"
 [[ ! -e "$QUARANTINE_ROOT/core/1.1.0" ]] || fail "nothing is fetched after a non-fast-forward"
 assert_eq 1.0.0 "$(current)" "current is unchanged after a non-fast-forward"
 
-# same_core_no_rollback: an org-only change whose start fails. The previous
-# core is the same version, so there is nothing else to start.
+# same_core_starts_old_org_again: an org-only change whose start fails. The
+# core is the same, so start runs again with it on the org as it was, to put
+# the services back on the old org's config. The deploy still fails.
 new_server
 deploy >/dev/null || fail "first deploy fails"
 old="$(org_head)"
@@ -191,12 +228,76 @@ printf 'x\n' > "$laptop/note.txt"
 g -C "$laptop" add -A
 g -C "$laptop" commit -m "an org change"
 g -C "$laptop" push origin main
+new="$(git -C "$laptop" rev-parse HEAD)"
+: > "$STUB_LOG"
+: > "$STUB_LOG.heads"
+touch "$STUB_FAIL_DIR/1.0.0-start-once"
+out="$("$cli" deploy 2>&1)"
+assert_eq 1 "$?" "a failed start with the same core exits 1"
+assert_eq "$old" "$(org_head)" "same core puts the org back"
+assert_eq $'1.0.0 check '"$new"$'\n1.0.0 start '"$new"$'\n1.0.0 start '"$old" "$(cat "$STUB_LOG.heads")" "same core starts again on the old org"
+assert_contains "$out" "started again with core 1.0.0 on org $old" "same core says the old org was started again"
+assert_eq 1.0.0 "$(current)" "same core leaves current alone"
+
+# same_core_second_start_fails_too
+new_server
+deploy >/dev/null || fail "first deploy fails"
+printf 'x\n' > "$laptop/note.txt"
+g -C "$laptop" add -A
+g -C "$laptop" commit -m "an org change"
+g -C "$laptop" push origin main
 : > "$STUB_LOG"
 touch "$STUB_FAIL_DIR/1.0.0-start"
 out="$(deploy)" && fail "a failed start with the same core must fail the deploy"
-assert_contains "$out" "same core, no rollback possible" "same core says so"
-assert_eq "$old" "$(org_head)" "same core still puts the org back"
-assert_eq $'1.0.0 check\n1.0.0 start' "$(cat "$STUB_LOG")" "same core starts nothing else"
+assert_eq $'1.0.0 check\n1.0.0 start\n1.0.0 start' "$(cat "$STUB_LOG")" "same core tries start once more"
+assert_contains "$out" "failed again on the old org" "a second failed start says so"
+
+# org_restore_fails_starts_nothing: putting the org back fails (a tracked
+# file that differs between the two commits was changed during start). The
+# previous core must not start on the new org.
+new_server
+printf 'one\n' > "$laptop/note.txt"
+g -C "$laptop" add -A
+g -C "$laptop" commit -m "a note"
+g -C "$laptop" push origin main
+deploy >/dev/null || fail "first deploy fails"
+old="$(org_head)"
+printf 'two\n' > "$laptop/note.txt"
+pin 1.1.0 "$c110"
+new="$(git -C "$laptop" rev-parse HEAD)"
+: > "$STUB_LOG.order"
+touch "$STUB_FAIL_DIR/1.1.0-start"
+echo note.txt > "$STUB_FAIL_DIR/1.1.0-start-dirty"
+out="$(deploy)" && fail "a failed org restore must fail the deploy"
+assert_eq $'1.1.0 install-deps\n1.1.0 check\n1.1.0 start' "$(cat "$STUB_LOG.order")" "no core starts after a failed org restore"
+assert_contains "$out" "start with core 1.1.0 failed; could not put $QUARANTINE_ROOT/org back at $old" "a failed restore names the failure and old_head"
+assert_contains "$out" "it is at $new" "a failed restore names the current HEAD"
+assert_contains "$out" "Fix the org checkout by hand" "a failed restore says what to do"
+assert_eq 1.0.0 "$(current)" "a failed restore leaves current alone"
+
+# org_restore_fails_on_signal: the same, from the signal path.
+new_server
+printf 'one\n' > "$laptop/note.txt"
+g -C "$laptop" add -A
+g -C "$laptop" commit -m "a note"
+g -C "$laptop" push origin main
+deploy >/dev/null || fail "first deploy fails"
+old="$(org_head)"
+printf 'two\n' > "$laptop/note.txt"
+pin 1.1.0 "$c110"
+new="$(git -C "$laptop" rev-parse HEAD)"
+echo TERM > "$STUB_FAIL_DIR/1.1.0-start-sig"
+echo note.txt > "$STUB_FAIL_DIR/1.1.0-start-dirty"
+out="$(deploy)" && fail "a failed org restore after a signal must fail"
+assert_contains "$out" "could not put $QUARANTINE_ROOT/org back at $old" "signal: a failed restore names old_head"
+assert_contains "$out" "it is at $new" "signal: a failed restore names the current HEAD"
+assert_contains "$out" "deploy interrupted; could not put" "signal: the message says the deploy was interrupted"
+case "$out" in *"org put back at"*) fail "signal: a failed restore must not say the org was put back" ;; esac
+
+# upgrade_refuses_pinned_layout
+new_server
+out="$("$cli" upgrade 2>&1)" && fail "upgrade must fail in the pinned layout"
+assert_contains "$out" "this server uses the pinned layout; use 'quarantine deploy'" "upgrade points at deploy"
 
 # ref_must_be_full_sha
 new_server
@@ -386,3 +487,12 @@ case "$out" in *"fetching latest 'main'"*) fail "fork deploy --ref must not run 
 out="$("$fork/bin/quarantine" deploy --help 2>&1)" || fail "fork deploy --help must exit 0: $out"
 assert_contains "$out" "Usage: quarantine deploy" "fork deploy --help shows usage"
 assert_eq "$before" "$(git -C "$fork" rev-parse HEAD)" "fork deploy --help does not move the checkout"
+
+# upgrade_from_org_copy_still_works: a migrated server (org:) whose old
+# deploy.yml still runs the org's own copy of the CLI (through the
+# /opt/quarantine/repo -> org link) keeps upgrading until deploy.yml is
+# switched. Only a CLI outside the org (a core release) is refused.
+printf 'org: %s\nenv: nope\ndomain: example.test\n' "$fork" > "$QUARANTINE_CONFIG_FILE"
+out="$("$fork/bin/quarantine" upgrade 2>&1)" && fail "upgrade from the org's copy should stop at start here"
+assert_contains "$out" "fetching latest 'main'" "upgrade from the org's own copy still runs"
+printf 'repo: %s\nenv: nope\ndomain: example.test\n' "$fork" > "$QUARANTINE_CONFIG_FILE"

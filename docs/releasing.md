@@ -29,6 +29,11 @@ it as `platform 1.1.0`, and `tests/test_version.sh` fails on any other
 shape. Servers read this file, not git tags: they run shallow clones of an
 organization's repository, which has no tags of its own.
 
+A release may change the pinned `sops`, `yq` and `age` versions in
+`lib/versions.sh`. On a pinned server, `quarantine deploy` runs the new
+release's `scripts/install-deps.sh` before its `check`, so the server has
+them before anything runs with the new release.
+
 Put the new tag in the docs, so that a new organization starts from this
 release. Pages name a release in three ways: a clone (`git clone --branch`),
 a raw file address (`.../platform/v1.1.0/install.sh`) and a reusable

@@ -35,20 +35,36 @@ layout. In order:
 5. If `/opt/quarantine/core/<version>` is missing, clones tag `v<version>`
    and refuses it unless it is the pinned commit. If the folder is there,
    uses it only if it is a clean clone at the pinned commit.
-6. Runs that release's `quarantine check --org /opt/quarantine/org --env <env>`.
-7. Runs that release's `quarantine start`.
-8. Points `/opt/quarantine/core/current` at the release, then removes
+6. Runs that release's `scripts/install-deps.sh`, so `sops`, `yq` and
+   `age` are at the versions that release pins. The workflow installed
+   them from the release in use, which is older during a pin bump. Tools
+   already at the right version are left alone.
+7. Runs that release's `quarantine check --org /opt/quarantine/org --env <env>`.
+8. Runs that release's `quarantine start`.
+9. Points `/opt/quarantine/core/current` at the release, then removes
    older releases, keeping the one it switched from.
 
-If step 7 fails, it puts the org back at the commit it was on, runs
+If step 8 fails, it puts the org back at the commit it was on, runs
 `start` with the previous release, leaves `core/current` alone and exits 1.
-On a first deploy, or when the release did not change, there is no
-previous release to start: it puts the org back, says so, and exits 1.
+When the release did not change (only the org did), it runs `start` again
+with the same release on the org as it was, so the services go back to the
+old org's config, then exits 1. If that start fails too, it says
+`start with core <version> failed again on the old org`. On a first
+deploy there is no previous release to start: it puts the org back, says
+so, and exits 1.
 
-A failure in steps 4 to 6 (a bad pin, a refused or failed fetch, a failed
-check) always puts the org back and exits 1 without starting anything.
+A failure in steps 4 to 7 (a bad pin, a refused or failed fetch, failed
+tool installs, a failed check) always puts the org back and exits 1
+without starting anything.
 
-If step 8 cannot switch `core/current` after a good start, the deploy fails
+If putting the org back fails (`git reset --keep` refuses, for example
+because a file the deploy changed also has local edits), deploy starts
+nothing and stops with
+`could not put /opt/quarantine/org back at <old commit>: it is at <commit> (git said: ...)`.
+Fix the org checkout by hand, keeping files the server wrote, then run
+`quarantine deploy` again.
+
+If step 9 cannot switch `core/current` after a good start, the deploy fails
 with `could not point core/current at <version>`. The org stays at the new
 commit and the new release is running, but `core/current` (and so the
 `quarantine` command) is still the old release; run `quarantine deploy`
@@ -93,3 +109,4 @@ It does not start the previous release again.
 | `WARN: /opt/quarantine/core/1.9.0 has local changes; remove that folder so deploy can fetch it again`, then `ERROR: cannot use /opt/quarantine/core/1.9.0 for core 1.9.0` | Someone edited a release folder; remove it |
 | `ERROR: <org>/quarantine.yaml has no core.version`, then `ERROR: the core pin in <org>/quarantine.yaml is not usable` | Add the `core:` pin to `quarantine.yaml` |
 | `core 1.9.0 check failed; nothing was started and core/current is unchanged` | Fix what `check` printed above |
+| `core 1.9.0 could not install its tools (scripts/install-deps.sh); ...` | Read the `install-deps:` lines above: usually a failed download or no `sudo` |

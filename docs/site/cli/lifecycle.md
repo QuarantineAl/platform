@@ -219,6 +219,7 @@ committed; see [Secrets](../guides/secrets.md#committing-generated-secrets).
 |---|---|
 | `expected /opt/quarantine/repo to be on branch 'main' (found '...')` | `git -C /opt/quarantine/repo checkout main` |
 | `configured repo (...) is not the same checkout as this CLI's own location (...)` | Fix `repo:` in `quarantine.yaml` |
+| `this server uses the pinned layout; use 'quarantine deploy'` | The server config has `org:`; run [`quarantine deploy`](deploy.md). (Run through your repository's own copy, `/opt/quarantine/repo/bin/quarantine`, `upgrade` still works while that copy exists, as the old `deploy.yml` does on a migrated server.) |
 | `Not possible to fast-forward` / local changes would be overwritten | Commit what the host changed (via a PR), then retry |
 
 ## repo use-deploy-key
