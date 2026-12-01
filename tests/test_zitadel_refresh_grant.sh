@@ -21,7 +21,7 @@ warn() { echo "WARN $*" >>"$calls"; }
 # UpdateApplication body.
 zitadel_call() {
   case "$2" in
-    */ListApplications) printf '%s' "$LIST_RESPONSE" ;;
+    */ListApplications) echo "LIST" >>"$calls"; printf '%s' "$LIST_RESPONSE" ;;
     */UpdateApplication) echo "UPDATE $3" >>"$calls" ;;
     *) echo "UNEXPECTED $2" >>"$calls"; return 1 ;;
   esac
@@ -37,7 +37,7 @@ assert_contains "$out" "LOG allowed refresh tokens" "says what it changed"
 
 # Already there: no update.
 LIST_RESPONSE='{"applications":[{"applicationId":"a1","oidcConfiguration":{"grantTypes":["OIDC_GRANT_TYPE_AUTHORIZATION_CODE","OIDC_GRANT_TYPE_REFRESH_TOKEN"]}}]}'
-assert_eq "" "$(run)" "leaves an app that has it alone"
+assert_eq "LIST" "$(run)" "leaves an app that has it alone"
 
 # No grant types listed at all: only the refresh grant is added.
 LIST_RESPONSE='{"applications":[{"applicationId":"a1","oidcConfiguration":{}}]}'
@@ -45,12 +45,14 @@ assert_contains "$(run)" '"grantTypes":["OIDC_GRANT_TYPE_REFRESH_TOKEN"]' "handl
 
 # No such application: nothing to do.
 LIST_RESPONSE='{"applications":[]}'
-assert_eq "" "$(run)" "does nothing when the app is not found"
+assert_eq "LIST" "$(run)" "does nothing when the app is not found"
 
 # A response the caller already has is used as is: no second list call.
 given='{"applications":[{"applicationId":"a2","oidcConfiguration":{"grantTypes":["OIDC_GRANT_TYPE_AUTHORIZATION_CODE"]}}]}'
 LIST_RESPONSE='{"applications":[]}'
-assert_contains "$(run "$given")" '"applicationId":"a2"' "uses the response it is given"
+out="$(run "$given")"
+assert_contains "$out" '"applicationId":"a2"' "uses the response it is given"
+case "$out" in *LIST*) fail "listed again although it was given the response" ;; esac
 
 # A refused update only warns, and does not claim success.
 LIST_RESPONSE='{"applications":[{"applicationId":"a1","oidcConfiguration":{"grantTypes":["OIDC_GRANT_TYPE_AUTHORIZATION_CODE"]}}]}'

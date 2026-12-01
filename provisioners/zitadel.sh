@@ -683,7 +683,7 @@ find_application_id() {
 # get that grant when they are created (below); this adds it to ones made
 # before that, or changed by hand. It matters for apps whose oauth2-proxy
 # asks for the offline_access scope and refreshes the session
-# (OAUTH2_PROXY_COOKIE_REFRESH), such as Lazzaretto: without the grant
+# (OAUTH2_PROXY_COOKIE_REFRESH): without the grant
 # Zitadel refuses every refresh ("grant_type refresh_token not allowed"),
 # and once the id_token expires the app rejects the person until they sign
 # in again. Leaves the other grant types as they are.
