@@ -206,11 +206,12 @@ An upgrade is a pull request that changes `core.version` and `core.commit`
 together. Read the release note of every release in between first,
 especially "Do this by hand"
 ([releases page](https://github.com/QuarantineAl/platform/releases)).
+Below, `X.Y.Z` is the new release.
 
 ```bash title="Laptop, in qualisoft-platform"
 git switch main && git pull
-git switch -c upgrade/core-v1.9.0
-git ls-remote https://github.com/QuarantineAl/platform.git 'refs/tags/v1.9.0^{}'
+git switch -c upgrade/core-vX.Y.Z
+git ls-remote https://github.com/QuarantineAl/platform.git 'refs/tags/vX.Y.Z^{}'
 ```
 
 Put the new version and that commit in `quarantine.yaml`, and the same tag

@@ -144,6 +144,9 @@ through the workflow again. That builds it again and moves
 
   The run builds and deploys the branch's new commit (`github.sha`), whose
   code is the same as the older commit's; only the workflow file differs.
+  With `create_release: true`, that run also tags and releases the branch's
+  new commit, so the new release's rollback command names that commit.
+  That is expected.
 
 ## Platform deploys: deploy.yml
 
