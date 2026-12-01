@@ -12,12 +12,10 @@ for name in deploy-platform deploy-app pr-sandbox-up pr-sandbox-down; do
 done
 
 shopt -s nullglob
-reusable=0
 for f in "$wf"/*.yml "$wf"/*.yaml; do
   name="$(basename "$f")"
   triggers="$(yq '.on | keys | join(" ")' "$f" 2>/dev/null)" || { fail "$name is not valid YAML"; continue; }
   [[ " $triggers " == *" workflow_call "* ]] || continue
-  reusable=$((reusable + 1))
   assert_eq "workflow_call" "$triggers" "$name is reusable, so workflow_call is its only trigger"
 
   # No git command that changes a checkout. Comment lines do not count.
@@ -34,7 +32,12 @@ for f in "$wf"/*.yml "$wf"/*.yaml; do
     fail "$name calls docker compose directly; use the quarantine CLI"
   fi
 done
-assert_eq 4 "$reusable" "four reusable workflows"
+# The four the core ships are reusable. An org may add its own; the loop
+# above checks those too, but they are not counted.
+for name in deploy-platform deploy-app pr-sandbox-up pr-sandbox-down; do
+  [[ -f "$wf/$name.yml" ]] || continue
+  assert_eq workflow_call "$(yq '.on | keys | join(" ")' "$wf/$name.yml" 2>/dev/null)" "$name.yml is reusable (on: workflow_call only)"
+done
 
 # deploy-platform must not recreate the runner that runs it.
 assert_eq '"true"' "$(yq '.jobs.deploy.env.QUARANTINE_SKIP_RUNNER | to_json' "$wf/deploy-platform.yml")" \
