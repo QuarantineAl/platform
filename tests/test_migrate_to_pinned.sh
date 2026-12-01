@@ -22,6 +22,29 @@ mkdir -p "$STUB_FAIL_DIR"
 # Never look like the runner container, unless a test says so.
 export QUARANTINE_IN_CONTAINER=0
 
+# A fake docker (and hostname) first on PATH, so no test calls the real
+# one. It logs each call to $DOCKER_LOG. `inspect` prints an image ID;
+# `run` fails with a message when $FAKE_DOCKER_RUN_FAIL is set.
+fakes="$base/fakes"
+mkdir -p "$fakes"
+export DOCKER_LOG="$base/docker.log"
+cat > "$fakes/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$DOCKER_LOG"
+case "$1" in
+  inspect) echo "sha256:feedface" ;;
+  run)
+    if [[ -n "${FAKE_DOCKER_RUN_FAIL:-}" ]]; then
+      echo "docker: Error response from daemon: no such image" >&2
+      exit 125
+    fi ;;
+esac
+exit 0
+EOF
+printf '#!/usr/bin/env bash\necho runner-abc\n' > "$fakes/hostname"
+chmod +x "$fakes"/*
+export PATH="$fakes:$PATH"
+
 # put_cli <dir> <label>: this worktree's CLI and libs, behind the wrapper.
 put_cli() {
   mkdir -p "$1/bin"
@@ -192,14 +215,46 @@ out="$("$QUARANTINE_ROOT/org/bin/quarantine" migrate-to-pinned 2>&1)" || fail "a
 assert_eq org "$(readlink "$QUARANTINE_ROOT/repo")" "a re-run adds the repo link"
 assert_eq "$QUARANTINE_ROOT/org" "$(cfg org)" "a re-run with no repo link writes org:"
 
-# in_container_leaves_command_alone: inside the runner container,
-# /usr/local/bin is the container's, not the server's. The command is left
-# alone and the output says how to fix it on the server.
+# in_container_relinks_through_docker: inside the runner container,
+# /usr/local/bin is the container's, not the server's. The link is made by
+# a throwaway container (this one's image) with the server's folder mounted.
 new_server
+: > "$DOCKER_LOG"
 out="$(QUARANTINE_IN_CONTAINER=1 migrate)" || fail "migrate-to-pinned in a container fails: $out"
-assert_eq "$QUARANTINE_ROOT/repo/bin/quarantine" "$(readlink "$QUARANTINE_BIN_LINK")" "in a container the command link is not touched"
-assert_contains "$out" "ln -sfn $QUARANTINE_ROOT/core/current/bin/quarantine" "in a container it prints the command to run on the server"
+assert_eq "$QUARANTINE_ROOT/repo/bin/quarantine" "$(readlink "$QUARANTINE_BIN_LINK")" "in a container the container's own link is not touched"
+assert_contains "$(cat "$DOCKER_LOG")" "inspect --format {{.Image}} runner-abc" "it looks up this container's image ID"
+assert_contains "$(cat "$DOCKER_LOG")" "run --rm --pull never --network none --user 0 --entrypoint ln -v $(dirname "$QUARANTINE_BIN_LINK"):/host-bin sha256:feedface -sfn $QUARANTINE_ROOT/core/current/bin/quarantine /host-bin/quarantine" "it relinks through docker run"
+assert_contains "$out" "on the server ->" "it says the server's link was fixed"
 assert_eq "$QUARANTINE_ROOT/org" "$(cfg org)" "in a container the rest still happens"
+
+# in_container_docker_fails: the output carries docker's error and the
+# command to run on the server.
+new_server
+out="$(QUARANTINE_IN_CONTAINER=1 FAKE_DOCKER_RUN_FAIL=1 migrate)" || fail "migrate-to-pinned with a failing docker fails: $out"
+assert_contains "$out" "no such image" "the warning carries docker's error"
+assert_contains "$out" "ln -sfn $QUARANTINE_ROOT/core/current/bin/quarantine" "the warning gives the command to run on the server"
+assert_eq "$QUARANTINE_ROOT/org" "$(cfg org)" "a failed relink does not stop the migration"
+
+# refuses_compose_yaml: start refuses a separate core and org while an
+# environment has its own compose.yaml. Refuse before anything moves,
+# whether the file is on disk or in the commit deploy would merge.
+new_server
+echo 'include: []' > "$QUARANTINE_ROOT/repo/environments/dev/compose.yaml"
+out="$(migrate)" && fail "migrate-to-pinned must refuse a compose.yaml on disk"
+assert_contains "$out" "environments/dev/compose.yaml" "the refusal names the file"
+assert_contains "$out" "Remove it" "the refusal says to remove it"
+[[ ! -e "$QUARANTINE_ROOT/org" && ! -e "$QUARANTINE_ROOT/core" ]] || fail "compose.yaml on disk: nothing moves or is fetched"
+new_server
+echo 'include: []' > "$laptop/environments/dev/compose.yaml"
+g -C "$laptop" add -A
+g -C "$laptop" commit -m "add compose.yaml"
+g -C "$laptop" push origin main
+out="$(migrate)" && fail "migrate-to-pinned must refuse a compose.yaml in origin/main"
+assert_contains "$out" "environments/dev/compose.yaml" "the refusal names the file in origin/main"
+[[ ! -e "$QUARANTINE_ROOT/org" ]] || fail "compose.yaml in origin/main: nothing moves"
+sha="$(git -C "$laptop" rev-parse HEAD)"
+out="$(migrate --ref "$sha")" && fail "migrate-to-pinned must refuse a compose.yaml at --ref"
+assert_contains "$out" "$sha" "the refusal names --ref"
 
 # failed_start_can_be_run_again: the move is done, start failed. The
 # command still works (core/current is set) and a re-run deploys again.

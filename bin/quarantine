@@ -2045,7 +2045,8 @@ config, core and org in one checkout at <root>/repo) to the pinned layout
 (org: <root>/org, core releases under <root>/core/). <root> is
 /opt/quarantine. It:
   1. reads the core pin from the checkout's quarantine.yaml (or from
-     commit <sha> with --ref) and refuses without one;
+     commit <sha> with --ref) and refuses without one, or while
+     environments/<env>/compose.yaml exists (on disk or in that commit);
   2. stops nothing;
   3. fetches that core release into <root>/core/<version>, then runs the
      rest with it;
@@ -2104,7 +2105,7 @@ _migrate_bin_link() {
     if _migrate_relink_via_docker "$want" "$link"; then
       log "${link} on the server -> ${want}"
     else
-      warn "running in a container: ${link} here is not the server's. On the server, run once: ln -sfn ${want} ${link}"
+      warn "running in a container: ${link} here is not the server's, and fixing it through Docker failed (${_MIGRATE_DOCKER_ERR}). On the server, run once: ln -sfn ${want} ${link}"
     fi
     return 0
   fi
@@ -2113,17 +2114,23 @@ _migrate_bin_link() {
 }
 
 # _migrate_relink_via_docker <want> <link> — the runner container has the
-# server's Docker socket. Start a throwaway container from the runner's own
-# image (already on the server, so nothing is pulled) with the server's
-# folder of <link> mounted, and make the link there. Fails quietly when
-# this is not such a container.
+# server's Docker socket. Start a throwaway container from this container's
+# own image (by ID, so it is on the server already; --pull never makes sure
+# nothing is downloaded) with the server's folder of <link> mounted, and
+# make the link there. On failure, docker's error is in _MIGRATE_DOCKER_ERR.
+_MIGRATE_DOCKER_ERR=""
 _migrate_relink_via_docker() {
-  local want="$1" link="$2" image
-  image="$(docker inspect --format '{{.Config.Image}}' "$(hostname)" 2>/dev/null)" || return 1
-  [[ -n "$image" ]] || return 1
-  docker run --rm --network none --entrypoint ln \
-    -v "$(dirname "$link"):/host-bin" "$image" \
-    -sfn "$want" "/host-bin/$(basename "$link")" >/dev/null 2>&1
+  local want="$1" link="$2" image out
+  if ! image="$(docker inspect --format '{{.Image}}' "$(hostname)" 2>&1)" || [[ -z "$image" ]]; then
+    _MIGRATE_DOCKER_ERR="docker inspect: ${image:-no image ID}"
+    return 1
+  fi
+  if ! out="$(docker run --rm --pull never --network none --user 0 --entrypoint ln \
+      -v "$(dirname "$link"):/host-bin" "$image" \
+      -sfn "$want" "/host-bin/$(basename "$link")" 2>&1)"; then
+    _MIGRATE_DOCKER_ERR="docker run: ${out}"
+    return 1
+  fi
 }
 
 # _migrate_write_config <org> — repo: becomes org: <org> in the server
@@ -2180,7 +2187,7 @@ cmd_migrate_to_pinned() {
   src="$(_migrate_checkout "$qroot")"
 
   if [[ "$cont" == 0 ]]; then
-    _migrate_fetch "$src" "$ref"
+    _migrate_fetch "$src" "$ref" "$env"
     # _migrate_fetch exec's the fetched core; it never gets here.
   fi
 
@@ -2224,19 +2231,31 @@ cmd_migrate_to_pinned() {
   log "migrated: org at ${qroot}/org, core $(core_current)"
 }
 
-# _migrate_fetch <checkout> <ref> — reads the core pin (from the checkout,
+# _migrate_fetch <checkout> <ref> <env> — reads the core pin (from the checkout,
 # or from commit <ref>), fetches that release, and exec's its CLI with
 # --continue. The checkout's own CLI must not run the move: it lives in the
 # folder being moved.
 _migrate_fetch() {
-  local src="$1" ref="$2" pin_root="$1" tmp="" branch
+  local src="$1" ref="$2" env="$3" pin_root="$1" tmp="" branch
   branch="$(git -C "$src" symbolic-ref --short -q HEAD || true)"
   [[ "$branch" == "main" ]] \
     || die "expected ${src} to be on branch 'main' (found '${branch:-a detached HEAD}'); check out main first"
 
+  git -C "$src" fetch --quiet origin || die "git fetch failed in ${src}"
   if [[ -n "$ref" ]]; then
-    git -C "$src" fetch --quiet origin || die "git fetch failed in ${src}"
     git -C "$src" cat-file -e "${ref}^{commit}" 2>/dev/null || die "commit ${ref} not found in ${src} after fetching"
+  fi
+
+  # start refuses a separate core and org while the environment has its own
+  # compose.yaml. Find that out now, before anything moves: on disk, and in
+  # the commit deploy will merge.
+  local compose="environments/${env}/compose.yaml" target="${ref:-origin/main}"
+  [[ ! -e "${src}/${compose}" ]] \
+    || die "${src}/${compose} exists; the pinned layout generates the compose file instead. Remove it (commit that in the org) first; nothing was changed"
+  ! git -C "$src" cat-file -e "${target}:${compose}" 2>/dev/null \
+    || die "${compose} exists at ${target}; the pinned layout generates the compose file instead. Remove it in the org repo first; nothing was changed"
+
+  if [[ -n "$ref" ]]; then
     git -C "$src" merge-base --is-ancestor HEAD "$ref" \
       || die "${src} cannot fast-forward to ${ref}; nothing was changed"
     tmp="$(mktemp -d)"
