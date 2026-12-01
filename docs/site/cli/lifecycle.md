@@ -13,7 +13,7 @@ These commands manage the environment as a whole. Run them on the VM, as root.
 | `quarantine start` | Yes: reconciles every container in the environment |
 | `quarantine status` | No |
 | `quarantine version` | No |
-| `quarantine upgrade` | Yes: pulls `main` and runs `start` |
+| `quarantine upgrade` | Yes: pulls `main` and runs `start`. Fork layout only; in the pinned layout use [`quarantine deploy`](deploy.md) |
 | `quarantine repo use-deploy-key` | Yes: switches the checkout to a deploy key |
 | `quarantine destroy` | Yes, destructive: removes every container |
 
@@ -201,6 +201,11 @@ platform 1.0.0
 ```bash
 quarantine upgrade
 ```
+
+For the fork layout only. On a server in the
+[pinned layout](../guides/organizations/pinned.md) it stops with
+`this server uses the pinned layout; use 'quarantine deploy'`; see
+[`quarantine deploy`](deploy.md).
 
 Updates the platform code on the host and applies it:
 

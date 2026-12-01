@@ -9,7 +9,9 @@
 # `quarantine start` reads this list to:
 #   - export <APP>_VERSION for each entry (e.g. name: uptime-kuma -> UPTIME_KUMA_VERSION)
 #   - pass `--profile <name>` to compose for each entry, activating that
-#     app's services in the assembled environments/<env>/compose.yaml
+#     app's services in the environment's compose file (compose.yaml if it
+#     has one, else the compose.generated.yaml that start writes from this
+#     list)
 #   - run provisioners/postgres.sh and provisioners/zitadel.sh for any
 #     entry whose catalog.yaml record sets needs_db / needs_oidc
 #

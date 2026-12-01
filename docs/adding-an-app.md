@@ -8,6 +8,11 @@ refuses to touch a manifest unless `<name>` already has an entry in one of
 them (it dies with `'<name>' is not in catalog.yaml or catalog.org.yaml — see
 docs/adding-an-app.md` if not — that message is what points people here).
 
+In the pinned layout the organization's repository has no `scripts/`; run
+the script from a clone of the pinned release and move its output into the
+organization's repository, as
+[Add an app](site/guides/apps/add-an-app.md#in-the-pinned-layout) shows.
+
 Adding a real app is two phases: `scripts/new-app.sh` scaffolds the
 mechanical, always-the-same-shape parts; everything specific to the app you're
 actually adding is a manual step afterward. Skipping a manual step doesn't
@@ -222,6 +227,12 @@ minus the OIDC half it does need.
 
 ### 3.4. Add the app to the compose include graph
 
+Only for an environment that has its own `environments/<env>/compose.yaml`
+(the fork layout, where `quarantine init` copies one from the template).
+An environment without one (every environment in the pinned layout) needs
+nothing here: `quarantine start` writes `compose.generated.yaml` with every
+app in the manifest.
+
 An environment's `compose.yaml` `include:` section is a plain list of
 paths, gated at runtime by Compose profiles, not by which paths are
 listed — so a missing include line means the app's services never exist
@@ -250,8 +261,8 @@ quarantine status
 
 - `quarantine app add` validates `<name>` against `catalog.yaml` and
   `catalog.org.yaml`, checks that `environments/<env>/compose.yaml` includes
-  the app's compose file (it stops with an error naming the line to add if
-  not), and adds it to `environments/<env>/manifest.yaml`. It — like `app remove` — never
+  the app's compose file when the environment has that file (it stops with
+  an error naming the line to add if not), and adds it to `environments/<env>/manifest.yaml`. It — like `app remove` — never
   commits or pushes; it prints a reminder that you're responsible for `git
   add`/`commit`/`push`ing the manifest yourself.
 - `quarantine start` is an idempotent reconcile: it brings up core infra
@@ -269,7 +280,7 @@ docker logs -f quarantine-<name>
 ```
 
 works without needing to reconstruct the full `docker compose
---env-file ... -f environments/<env>/compose.yaml` invocation `qcompose()`
+--env-file ... -f <the environment's compose file>` invocation `qcompose()`
 uses internally. If the app needed `needs_oidc`/`needs_db` provisioning and
 something looks wrong, re-run `quarantine start` with `QUARANTINE_DEBUG=1`
 first — `provisioners/postgres.sh` in particular withholds its own SQL
