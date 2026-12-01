@@ -23,7 +23,7 @@ updates:
 
   - package-ecosystem: docker-compose
     directories:
-      - /infra/**/*
+      - /infra/*/*
       - /apps/third-party/*
     schedule:
       interval: weekly
@@ -31,10 +31,10 @@ updates:
     groups:
       # One product on one version scheme: keep api and login in lockstep.
       zitadel:
-        patterns: ["ghcr.io/zitadel/*"]
+        patterns: ["*zitadel*"]
       # Server and keeper must run the same version.
       clickhouse:
-        patterns: ["clickhouse/*"]
+        patterns: ["*clickhouse*"]
     ignore:
       - dependency-name: postgres
         update-types: ["version-update:semver-major"]
