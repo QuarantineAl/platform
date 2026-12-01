@@ -134,7 +134,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: QuarantineAl/platform/.github/workflows/deploy-platform.yml@v1.10.0
+    uses: QuarantineAl/platform/.github/workflows/deploy-platform.yml@v1.10.1
     with:
       environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
       ref: ${{ github.sha }}
@@ -169,7 +169,7 @@ of the release you pin. On your laptop, or in your repository's CI, with
 your `core.version` in the `--branch` tag:
 
 ```bash title="Laptop, in qualisoft-platform"
-git clone --depth 1 --branch v1.10.0 https://github.com/QuarantineAl/platform.git ../platform-core
+git clone --depth 1 --branch v1.10.1 https://github.com/QuarantineAl/platform.git ../platform-core
 ../platform-core/bin/quarantine check --org .
 ```
 
