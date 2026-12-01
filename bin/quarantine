@@ -2239,6 +2239,9 @@ cmd_migrate_to_pinned() {
   "$0" deploy "${deploy_args[@]}" \
     || die "the server is migrated, but deploy failed; fix the error above, then run 'quarantine migrate-to-pinned' again (it only deploys now)"
   log "migrated: org at ${qroot}/org, core $(core_current)"
+  # Its systemd units are linked by hand from the old checkout; the org
+  # loses infra/ once the core files leave it.
+  log "if this server runs the container watchdog timer, link its units from ${qroot}/core/current again (see infra/ci/github-runner/quarantine-container-watchdog.timer)"
 }
 
 # _migrate_fetch <checkout> <ref> <env> — reads the core pin (from the checkout,

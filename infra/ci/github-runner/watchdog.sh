@@ -29,14 +29,22 @@
 set -euo pipefail
 
 # Core files (lib/) come from the folder this script lives in, three levels
-# up. Org files (manifest, lock) come from QUARANTINE_REPO. Today both are
-# the same folder.
+# up: /opt/quarantine/repo in the one-checkout layout, a release under
+# /opt/quarantine/core/ in the pinned one. Org files (manifest, lock) come
+# from the org the server config names (org:, or repo: in the older layout).
 QUARANTINE_CORE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-QUARANTINE_REPO="${QUARANTINE_REPO:-/opt/quarantine/repo}"
 QUARANTINE_CONFIG_FILE="${QUARANTINE_CONFIG_FILE:-/opt/quarantine/quarantine.yaml}"
+export QUARANTINE_CORE
 
 # shellcheck source=../../lib/common.sh
 source "${QUARANTINE_CORE}/lib/common.sh"
+
+if [[ -z "${QUARANTINE_REPO:-}" ]]; then
+  QUARANTINE_REPO="$(yq_get "$QUARANTINE_CONFIG_FILE" '.org')"
+  [[ -n "$QUARANTINE_REPO" ]] || QUARANTINE_REPO="$(yq_get "$QUARANTINE_CONFIG_FILE" '.repo')"
+fi
+[[ -n "$QUARANTINE_REPO" ]] || die "no org: or repo: in ${QUARANTINE_CONFIG_FILE}"
+export QUARANTINE_REPO
 
 QUARANTINE_ENV="$(yq_get "$QUARANTINE_CONFIG_FILE" '.env')"
 manifest="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml"

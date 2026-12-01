@@ -144,6 +144,7 @@ assert_eq "$QUARANTINE_ROOT/core/current/bin/quarantine" "$(readlink "$QUARANTIN
 assert_eq $'1.8.0 check\n1.8.0 start' "$(cat "$STUB_LOG")" "the pinned core checks and starts; the fork copy starts nothing"
 assert_eq 'GENERATED=1' "$(cat "$QUARANTINE_ROOT/org/environments/dev/.env")" "ignored files move with the checkout"
 assert_contains "$out" "migrated" "says it is done"
+assert_contains "$out" "container watchdog timer" "reminds to relink the watchdog units"
 
 # keys_and_tenants_untouched
 assert_eq "$before" "$(snapshot)" "keys/ and tenants/ are the same after the move"
