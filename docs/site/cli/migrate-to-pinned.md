@@ -18,11 +18,20 @@ keeps working until platform 2.0.0, so moving is optional.
 
 ## Before you run it
 
-1. Your server runs platform 1.8.0 or newer (`quarantine version`), so
-   that the command exists.
+1. The server runs platform 1.8.0 or newer (`quarantine version`), so
+   that the command exists. A merge deploys dev only: deploy prod by hand
+   after you take the release.
 2. Your repository pins a release in `quarantine.yaml`
    ([how](../guides/organizations/pinned.md#quarantineyaml)), at 1.8.0 or
-   newer. Without the pin the command refuses and changes nothing.
+   newer, and the server's checkout has that pin. Without `--ref` the
+   command reads the pin from the files on disk, so after merging it,
+   deploy this server first. For prod:
+
+   ```bash title="Laptop"
+   gh workflow run deploy.yml -R QualiSoft/platform -f environment=prod
+   ```
+
+   Without a pin the command refuses and changes nothing.
 3. No environment has its own `compose.yaml`: delete
    `environments/<env>/compose.yaml` in your repository first
    ([Switch an environment](../guides/organizations/overrides.md#switch-an-environment-to-a-generated-compose-file)).
@@ -40,17 +49,68 @@ On the server, as root:
 quarantine migrate-to-pinned
 ```
 
-Or from your deploy workflow, inside the runner, with the commit being
-deployed:
+With `--ref <sha>` (40 hex characters), the pin is read from that commit
+instead of from the files on disk, and the deploy at the end moves the
+checkout to it. Use it when the checkout on the server is older than the
+commit that adds the pin.
 
-```bash title="Inside the deploy job, in /opt/quarantine/repo"
-./bin/quarantine migrate-to-pinned --ref "$GITHUB_SHA"
+### From GitHub, without SSH
+
+You can also run it on the server's runner, from a one-off workflow. Put
+it in its own file: your `deploy.yml` must stay the same as the
+platform's example. Merge it, then start it once per server:
+
+```yaml title=".github/workflows/migrate-to-pinned.yml"
+name: Migrate to pinned
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Which server to move
+        type: choice
+        options: [dev, prod]
+        default: dev
+
+permissions:
+  contents: read
+
+# The same group as deploy.yml, so a deploy and a migration never overlap.
+concurrency:
+  group: deploy-platform-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    timeout-minutes: 30
+    runs-on: [self-hosted, "quarantine-${{ inputs.environment }}"]
+    env:
+      QUARANTINE_CONFIG_FILE: /opt/quarantine/quarantine.yaml
+      # The job runs inside a runner that start would otherwise recreate.
+      QUARANTINE_SKIP_RUNNER: "true"
+    steps:
+      - name: Install quarantine CLI dependencies
+        working-directory: /opt/quarantine/repo
+        run: |
+          set -euo pipefail
+          git fetch --quiet origin main
+          deps="$RUNNER_TEMP/install-deps"
+          rm -rf "$deps" && mkdir -p "$deps"
+          git archive origin/main scripts/install-deps.sh lib/versions.sh | tar -x -C "$deps"
+          bash "$deps/scripts/install-deps.sh"
+
+      - name: Move this server to the pinned layout
+        working-directory: /opt/quarantine/repo
+        run: ./bin/quarantine migrate-to-pinned --ref "$GITHUB_SHA"
 ```
 
-With `--ref` (40 hex characters), the pin is read from that commit instead
-of from the files on disk. Use it when the checkout on the server is older
-than the commit that adds the pin: the checkout itself is moved forward
-only by the deploy at the end.
+```bash title="Laptop"
+gh workflow run migrate-to-pinned.yml -R QualiSoft/platform -f environment=dev
+```
+
+It needs your repository to still hold the platform's files (it runs
+their `bin/quarantine` and `scripts/install-deps.sh`). Delete the file once
+every server is moved.
 
 ## What it does
 
@@ -143,29 +203,46 @@ systemctl enable quarantine-container-watchdog.timer
 systemctl restart quarantine-container-watchdog.timer
 ```
 
-`enable` remakes the `timers.target.wants` link, which may still point into
-`/opt/quarantine/repo/infra/`. The command prints a reminder of this at the
-end.
+`systemctl enable` does not replace a `timers.target.wants` link that
+already exists. If the `ls` above showed that link pointing into
+`/opt/quarantine/repo/infra/`, remove it before `enable`:
+
+```bash title="Server, as root"
+rm /etc/systemd/system/timers.target.wants/quarantine-container-watchdog.timer
+systemctl enable quarantine-container-watchdog.timer
+```
+
+The command prints a reminder of this at the end.
 
 ## After every server is moved
+
+Until `deploy.yml` is switched, each merge still runs the old
+`./bin/quarantine upgrade` on a migrated server, through
+`/opt/quarantine/repo -> org`. That runs your repository's own copy of the
+platform and ignores the pin, so do not change the pin until step 1 is
+done.
 
 1. Replace `.github/workflows/deploy.yml` with the one in
    [Pin a platform release](../guides/organizations/pinned.md#deploys).
 2. Check that every server's command link points at `core/current` (above),
    and relink the watchdog where there is one.
-3. Remove the platform's files from your repository in one pull request:
-   every path that
-   [What is yours and what is the platform's](../guides/organizations/what-goes-where.md#who-owns-which-path)
-   lists as the platform's, plus `CHANGELOG.md`. Keep `.gitignore`.
-4. Move each app repository to the platform's workflows:
+3. Move each app repository to the platform's workflows:
    [`app deploy`](app-deploy.md#the-deploy-app-workflow) and
    [`sandbox`](sandbox.md#the-pr-sandbox-workflows).
+4. Remove the platform's files from your repository in one pull request:
+   every path that
+   [What is yours and what is the platform's](../guides/organizations/what-goes-where.md#who-owns-which-path)
+   lists as the platform's, plus `CHANGELOG.md`. Keep `.gitignore` and
+   `renovate.json` (add the pin rule from
+   [Pin a platform release](../guides/organizations/pinned.md#let-renovate-open-the-pull-request)
+   to it).
 
 ## Errors
 
 | Error | Fix |
 |---|---|
 | `no /opt/quarantine/repo/quarantine.yaml: the org must pin a core release (core.version, core.commit) before migrate-to-pinned` | Add the pin and merge it, or pass `--ref` with the commit that adds it |
+| `<path>/quarantine.yaml has no core.version`, then `the core pin in quarantine.yaml is not usable` | `quarantine.yaml` has no `core:` (or not on this server yet). Add the pin, merge, deploy this server, then run it again |
 | `environments/dev/compose.yaml exists at origin/main; ...` | Delete it in your repository first |
 | `repo: in /opt/quarantine/quarantine.yaml is ..., but migrate-to-pinned only moves /opt/quarantine/repo` | Only the standard path is supported; move the checkout there first |
 | `both /opt/quarantine/repo and /opt/quarantine/org exist; ...` | Find out which one the server uses and move the other away |

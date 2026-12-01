@@ -46,7 +46,7 @@ permissions:
 
 jobs:
   up:
-    if: github.event.action != 'closed' && (github.event.pull_request.base.ref == 'develop' || github.event.pull_request.base.ref == 'main')
+    if: github.event.action != 'closed' && (github.event.pull_request.base.ref == 'develop' || github.event.pull_request.base.ref == 'main') && github.event.pull_request.head.repo.full_name == github.repository
     uses: QuarantineAl/platform/.github/workflows/pr-sandbox-up.yml@v1.8.0
     with:
       app: billing
@@ -55,7 +55,7 @@ jobs:
       ref: ${{ github.event.pull_request.head.sha }}
 
   down:
-    if: github.event.action == 'closed' && (github.event.pull_request.base.ref == 'develop' || github.event.pull_request.base.ref == 'main')
+    if: github.event.action == 'closed' && (github.event.pull_request.base.ref == 'develop' || github.event.pull_request.base.ref == 'main') && github.event.pull_request.head.repo.full_name == github.repository
     uses: QuarantineAl/platform/.github/workflows/pr-sandbox-down.yml@v1.8.0
     with:
       app: billing

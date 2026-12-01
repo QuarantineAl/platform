@@ -177,14 +177,8 @@ with these differences:
       bash -s -- --org git@github.com:QualiSoft/platform.git
   ```
 
-- `quarantine init` still copies a `compose.yaml` into the new
-  environment. Delete it right after `init`, before
-  `quarantine runner configure` and the first `quarantine start`:
-
-  ```bash title="Dev server, as root"
-  rm /opt/quarantine/org/environments/dev/compose.yaml
-  ```
-
+- `quarantine init` writes no `compose.yaml` for the new environment;
+  `quarantine start` generates the compose file from the manifest.
 - Wherever the guide says `/opt/quarantine/repo`, use `/opt/quarantine/org`.
 - Use the `deploy.yml` [above](#deploys), not `deploy.yml.example`.
 - To add an app, put it in the manifest with `quarantine app add`; there
@@ -196,8 +190,8 @@ The platform's [`quarantine check`](../../cli/check.md) runs from a copy
 of the release you pin. On your laptop, or in your repository's CI:
 
 ```bash title="Laptop, in qualisoft-platform"
-git clone --depth 1 --branch v1.8.0 https://github.com/QuarantineAl/platform.git ../platform-1.8.0
-../platform-1.8.0/bin/quarantine check --org .
+git clone --depth 1 --branch v1.8.0 https://github.com/QuarantineAl/platform.git ../platform-core
+../platform-core/bin/quarantine check --org .
 ```
 
 Every deploy runs the same check first, with the new release, and stops if

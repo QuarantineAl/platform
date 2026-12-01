@@ -231,7 +231,7 @@ runs-on: [self-hosted, quarantine-dev]   # or quarantine-prod
 
 | Service | Runner group (setting, default `Default`) | Used by |
 |---|---|---|
-| `runner` | `RUNNER_GROUP` (`--group`) | App deploys and PR sandboxes ([QuarantineAl/.github](https://github.com/QuarantineAl/.github) reusable workflows) |
+| `runner` | `RUNNER_GROUP` (`--group`) | App deploys and PR sandboxes, through the platform's reusable workflows ([`app deploy`](cli/app-deploy.md#the-deploy-app-workflow), [`sandbox`](cli/sandbox.md#the-pr-sandbox-workflows)) |
 | `runner-platform-deploy` | `RUNNER_GROUP_DEPLOY` (`--deploy-group`) | Your platform repo's own `deploy.yml` (copied from `deploy.yml.example`) |
 
 The runner mounts `/var/run/docker.sock` and `/opt/quarantine`, so **it is

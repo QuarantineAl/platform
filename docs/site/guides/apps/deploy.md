@@ -109,6 +109,13 @@ To roll back, on the target VM, with the SHA from the release:
 quarantine app deploy billing --ref <sha>
 ```
 
+This lasts only until the next `quarantine start` or platform deploy:
+those start the app from the `:<environment>` tag, which still points at
+the newest build. To make the rollback stick, re-run the app's deploy
+workflow for the older commit (in the app repository's **Actions** tab,
+open that commit's run, then **Re-run jobs**). That builds it again and
+moves `:<environment>` to it.
+
 ## Platform deploys: deploy.yml
 
 Ships changes to your platform repository. It builds nothing: it updates the host

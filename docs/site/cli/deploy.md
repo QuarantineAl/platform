@@ -42,9 +42,15 @@ layout. In order:
 
 If step 7 fails, it puts the org back at the commit it was on, runs
 `start` with the previous release, leaves `core/current` alone and exits 1.
-Every other failure after step 3 puts the org back and exits 1 without
-starting anything. On a first deploy, or when the release did not change,
+A failure in steps 4 to 6 (a bad pin, a refused or failed fetch, a failed
+check) puts the org back and exits 1 without starting anything. On a first deploy, or when the release did not change,
 there is nothing to go back to and it says so.
+
+If step 8 cannot switch `core/current` after a good start, the deploy fails
+with `could not point core/current at <version>`. The org stays at the new
+commit and the new release is running, but `core/current` (and so the
+`quarantine` command) is still the old release; run `quarantine deploy`
+again.
 
 `--ref` must be a full commit, 40 hex characters. After the merge the org
 must be exactly at that commit; a `--ref` older than what is deployed is
@@ -79,7 +85,9 @@ It does not start the previous release again.
 |---|---|
 | `expected /opt/quarantine/org to be on branch 'main' for 'quarantine deploy' (found '...')` | `git -C /opt/quarantine/org switch main` |
 | `cannot fast-forward /opt/quarantine/org to origin/main; nothing was changed` | The server's checkout has commits or changes `main` does not; commit what the server wrote through a pull request first |
-| `tag v1.9.0 at <source> is commit <X>, but the org pins <Y>; refusing (was the tag moved?)` | Check `core.commit` with `git ls-remote` ([how](../guides/organizations/pinned.md#quarantineyaml)) |
-| `/opt/quarantine/core/1.9.0 is at <X>, but the org pins <Y>; remove that folder or fix the pin` | The folder holds another commit; remove it, or fix the pin |
-| `/opt/quarantine/core/1.9.0 has local changes; remove that folder so deploy can fetch it again` | Someone edited a release folder; remove it |
+| `WARN: tag v1.9.0 at <source> is commit <X>, but the org pins <Y>; refusing (was the tag moved?)`, then `ERROR: could not fetch core 1.9.0` | Check `core.commit` with `git ls-remote` ([how](../guides/organizations/pinned.md#quarantineyaml)) |
+| `WARN: could not fetch tag v1.9.0 from <source>`, then `ERROR: could not fetch core 1.9.0` | The tag does not exist, or the server cannot reach `core.source` |
+| `WARN: /opt/quarantine/core/1.9.0 is at <X>, but the org pins <Y>; remove that folder or fix the pin`, then `ERROR: cannot use /opt/quarantine/core/1.9.0 for core 1.9.0` | The folder holds another commit; remove it, or fix the pin |
+| `WARN: /opt/quarantine/core/1.9.0 has local changes; remove that folder so deploy can fetch it again`, then `ERROR: cannot use /opt/quarantine/core/1.9.0 for core 1.9.0` | Someone edited a release folder; remove it |
+| `ERROR: <org>/quarantine.yaml has no core.version`, then `ERROR: the core pin in <org>/quarantine.yaml is not usable` | Add the `core:` pin to `quarantine.yaml` |
 | `core 1.9.0 check failed; nothing was started and core/current is unchanged` | Fix what `check` printed above |

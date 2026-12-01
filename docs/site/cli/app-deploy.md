@@ -117,3 +117,10 @@ quarantine app deploy billing --ref <earlier-sha>
 ```
 
 The image with that tag must still be in the registry.
+
+This lasts only until the next `quarantine start` or platform deploy:
+those start the app from the `:<environment>` tag, which still points at
+the newest build. To make the rollback stick, re-run the app's deploy
+workflow for the older commit (in the app repository's **Actions** tab,
+open that commit's run, then **Re-run jobs**). That builds it again and
+moves `:<environment>` to it.
