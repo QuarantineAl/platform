@@ -182,6 +182,16 @@ _init_config_key() {
   fi
 }
 
+# _init_env_files <template_dir> <env_dir> <repo|org> — a new environment's
+# files from the template. compose.yaml only with repo: (one checkout):
+# with org: start refuses one and generates the file instead.
+_init_env_files() {
+  mkdir -p "$2"
+  [[ "$3" != repo ]] || cp "$1/compose.yaml" "$2/compose.yaml"
+  cp "$1/manifest.yaml" "$2/manifest.yaml"
+  cp "$1/.gitignore" "$2/.gitignore"
+}
+
 init_usage() {
   cat <<'EOF'
 Usage: quarantine init [--domain DOMAIN] [--env NAME] [--email EMAIL] [--cf-token TOKEN] [--age-key-file PATH] [--org-dir DIR]
@@ -308,10 +318,7 @@ cmd_init() {
 
   if [[ ! -d "$env_dir" ]]; then
     log "creating environment '${env_name}' from _template"
-    mkdir -p "$env_dir"
-    cp "${template_dir}/compose.yaml" "${env_dir}/compose.yaml"
-    cp "${template_dir}/manifest.yaml" "${env_dir}/manifest.yaml"
-    cp "${template_dir}/.gitignore" "${env_dir}/.gitignore"
+    _init_env_files "$template_dir" "$env_dir" "$org_key"
   else
     log "environment '${env_name}' already exists at ${env_dir}"
   fi
@@ -2241,7 +2248,8 @@ cmd_migrate_to_pinned() {
   log "migrated: org at ${qroot}/org, core $(core_current)"
   # Its systemd units are linked by hand from the old checkout; the org
   # loses infra/ once the core files leave it.
-  log "if this server runs the container watchdog timer, link its units from ${qroot}/core/current again and re-run 'systemctl enable quarantine-container-watchdog.timer' (see infra/ci/github-runner/quarantine-container-watchdog.timer)"
+  # systemctl enable does not replace an enable link that points elsewhere.
+  log "if this server runs the container watchdog timer, link its units from ${qroot}/core/current again; if /etc/systemd/system/timers.target.wants/quarantine-container-watchdog.timer points into ${qroot}/repo, remove /etc/systemd/system/timers.target.wants/quarantine-container-watchdog.timer, then run 'systemctl enable quarantine-container-watchdog.timer' (see infra/ci/github-runner/quarantine-container-watchdog.timer)"
 }
 
 # _migrate_fetch <checkout> <ref> <env> — reads the core pin (from the checkout,

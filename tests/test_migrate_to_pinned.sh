@@ -145,6 +145,7 @@ assert_eq $'1.8.0 check\n1.8.0 start' "$(cat "$STUB_LOG")" "the pinned core chec
 assert_eq 'GENERATED=1' "$(cat "$QUARANTINE_ROOT/org/environments/dev/.env")" "ignored files move with the checkout"
 assert_contains "$out" "migrated" "says it is done"
 assert_contains "$out" "container watchdog timer" "reminds to relink the watchdog units"
+assert_contains "$out" "remove /etc/systemd/system/timers.target.wants/quarantine-container-watchdog.timer" "says to remove an old enable link first (enable does not replace it)"
 
 # keys_and_tenants_untouched
 assert_eq "$before" "$(snapshot)" "keys/ and tenants/ are the same after the move"

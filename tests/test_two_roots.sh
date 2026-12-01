@@ -111,3 +111,23 @@ key_of() { QUARANTINE_HOME="$1" bash -c "$(fn_src _same_folder; fn_src _init_con
 assert_eq repo "$(key_of "$core" "$core")" "the CLI's own folder is written as repo:"
 assert_eq repo "$(key_of "$core" "$base/bin/../core")" "the same folder by another path is still repo:"
 assert_eq org "$(key_of "$core" "$org")" "another folder is written as org:"
+
+# _init_env_files: a new environment gets the template's compose.yaml only
+# in the fork layout (repo:). In the pinned layout (org:) start refuses a
+# compose.yaml, so init leaves it out and start generates one.
+[[ -n "$(fn_src _init_env_files)" ]] || fail "bin/quarantine defines _init_env_files"
+tpl="$base/tpl"
+mkdir -p "$tpl"
+printf 'include: []\n' > "$tpl/compose.yaml"
+printf 'apps: []\n' > "$tpl/manifest.yaml"
+printf 'compose.generated.yaml\n' > "$tpl/.gitignore"
+env_files() { bash -c "$(fn_src _init_env_files)"$'\n_init_env_files "$0" "$1" "$2"' "$tpl" "$1" "$2"; }
+env_files "$base/env-fork" repo
+for f in compose.yaml manifest.yaml .gitignore; do
+  [[ -f "$base/env-fork/$f" ]] || fail "fork layout: init copies $f"
+done
+env_files "$base/env-pinned" org
+for f in manifest.yaml .gitignore; do
+  [[ -f "$base/env-pinned/$f" ]] || fail "pinned layout: init copies $f"
+done
+[[ ! -e "$base/env-pinned/compose.yaml" ]] || fail "pinned layout: init must not copy compose.yaml"
