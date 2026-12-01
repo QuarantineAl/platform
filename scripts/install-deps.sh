@@ -53,7 +53,8 @@ has_version() {
 fetch() {
   local tool="$1" url="$2" expected="$3" dest="$4" actual
   echo "install-deps: downloading ${tool} from ${url}"
-  curl -fsSL -o "$dest" "$url" || die "${tool}: download failed: ${url}"
+  # Timeouts, so a stalled download cannot hold the deploy lock for long.
+  curl -fsSL --connect-timeout 20 --max-time 300 --retry 3 -o "$dest" "$url" || die "${tool}: download failed: ${url}"
   actual="$(sha256sum "$dest" | awk '{print $1}')"
   [[ "$actual" == "$expected" ]] \
     || die "${tool}: checksum mismatch for ${url}: expected ${expected}, got ${actual}; nothing was installed"

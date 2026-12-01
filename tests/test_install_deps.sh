@@ -72,6 +72,8 @@ setup
 out="$(run_deps)" && fail "a bad sops download fails the script"
 assert_contains "$out" "sops: checksum mismatch" "the error names the tool and says why"
 assert_contains "$(cat "$log")" "curl" "sops was downloaded"
+# A stalled download must not hold the deploy lock until the job's limit.
+assert_contains "$(cat "$log")" "--connect-timeout 20 --max-time 300" "downloads have timeouts"
 grep -qE '^(install|sudo) ' "$log" && fail "nothing is installed after a bad download"
 
 # sops is fine, yq's download is bad: names yq, and installs nothing at all.
