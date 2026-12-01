@@ -43,6 +43,33 @@ creates:
   platform](../organizations/what-goes-where.md#who-owns-which-path), so a third-party app you add there is a change to propose to the
   platform itself rather than to keep in your own copy.
 
+### In the pinned layout
+
+In the [pinned layout](../organizations/pinned.md) your repository has no
+`scripts/` folder: the script is part of the platform release. Run it from
+a copy of the release you pin (put your `core.version` in the `--branch`
+tag), then move what it wrote into your repository:
+
+```bash title="Laptop, in qualisoft-platform, on a branch"
+git clone --depth 1 --branch v1.8.0 https://github.com/QuarantineAl/platform.git ../platform-core
+../platform-core/scripts/new-app.sh billing first-party --image ghcr.io/qualisoft/billing
+mkdir -p apps/first-party
+mv ../platform-core/apps/first-party/billing apps/first-party/
+```
+
+Skip the `git clone` line if you already have that copy. The script wrote
+the catalog entry to `../platform-core/catalog.org.yaml`. If your
+repository has no `catalog.org.yaml` yet, move that file into it:
+
+```bash title="Laptop, in qualisoft-platform"
+mv ../platform-core/catalog.org.yaml .
+```
+
+Otherwise, copy the new entry from the end of that file to the end of your
+own `catalog.org.yaml`, then delete `../platform-core/catalog.org.yaml`.
+The script only checks the copy's catalogs for a name that is already
+taken, so make sure your `catalog.org.yaml` has no app of the same name.
+
 ## 2. Fill in the details
 
 | Item | What to do |
@@ -53,29 +80,37 @@ creates:
 | `needs_oidc: true` | Add `oidc_redirect_uris`. `quarantine start` creates the Zitadel application and exports `OIDC_CLIENT_ID_<APP>` / `OIDC_CLIENT_SECRET_<APP>`. Then follow [Add OIDC to an app](add-oidc.md). |
 | App-owned random secrets | Declare them under `generated_secrets` (`key`, `env`, `generator: hex32` or `alnum32`). Generated once on first `start`, stored in `secrets.sops.yaml`, never regenerated. |
 | Secrets you supply (API keys) | Not generated. Put them in `environments/<env>/apps/<name>.sops.env` and load that app's decrypted `<name>.env` with `env_file` (`required: false`) in its compose file ([Secrets](../secrets.md#secrets-you-supply-for-one-app)). |
-| Compose graph | Add `- path: ../../apps/<kind>/<name>/compose.yaml` to each existing `environments/<env>/compose.yaml` that should be able to run it. A third-party app also goes in `environments/_template/compose.yaml`; a first-party app does not (the template lists no organization apps). Environment copies are not re-synced from the template. |
+| Compose graph | Nothing to do in an environment without a `compose.yaml` of its own (every pinned environment, and new ones): its generated compose file includes every app in the manifest. Only an environment that still has `environments/<env>/compose.yaml` (fork layout) needs `- path: ../../apps/<kind>/<name>/compose.yaml` added to its `include:` list. A third-party app also goes in `environments/_template/compose.yaml`; a first-party app does not (the template lists no organization apps). Environment copies are not re-synced from the template. |
 
 `<APP>` is the name upper-cased with hyphens turned into underscores
 (`my-app` becomes `MY_APP`).
 
-Open a pull request. CI (`lint-and-validate.yml`) runs shellcheck, checks
-the catalog (both files), and runs `docker compose config` on the template
-graph.
+Open a pull request. In the fork layout, CI (`lint-and-validate.yml`) runs
+shellcheck, checks the catalog (both files), and runs
+`docker compose config` on the template graph. In the pinned layout your
+repository has no such workflow; run
+[`quarantine check`](../organizations/pinned.md#check-your-repository)
+instead. Every deploy runs it too.
 
 ## 3. Enable it in an environment
 
-After the PR is merged, on the VM (dev first):
+After the PR is merged, wait for the deploy workflow to bring it to the dev
+server (a merge to `main` deploys dev), or run `quarantine deploy` there
+yourself. Then, on the VM:
 
 ```bash title="dev server"
-cd /opt/quarantine/repo && git pull --ff-only     # or wait for deploy.yml
 quarantine app add billing --version 1.2.3
 quarantine start
 quarantine status
 docker logs -f quarantine-billing
 ```
 
-`app add` stops with an error if `environments/dev/compose.yaml` has no
-`include:` line for the app's compose file; add it first (step 2).
+In an environment that still has its own `environments/dev/compose.yaml`,
+`app add` stops with an error if that file has no `include:` line for the
+app's compose file; add it first (step 2).
+
+To deploy prod, run your deploy workflow by hand first (see
+[Deploys](deploy.md)), so the prod server has the new catalog entry.
 
 `app add` only edits `environments/dev/manifest.yaml`. Commit that change (and
 `secrets.sops.yaml` if `start` generated secrets) in a PR, or the host's
