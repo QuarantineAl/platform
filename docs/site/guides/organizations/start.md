@@ -74,6 +74,11 @@ at the end of this page.
   (Cloudflare dashboard → My Profile → API Tokens).
 - **An admin email** (`admin@qualisoft.example`). It is used for Let's
   Encrypt and becomes the first Zitadel administrator.
+- **GitHub Actions allowed to use the platform's workflows.** Your deploy
+  workflow calls a reusable workflow from the public
+  `QuarantineAl/platform` repository. If your organization allows only its
+  own actions and workflows, allow that repository too (organization
+  **Settings → Actions → General → Policies**), or the deploy fails at once.
 - On your laptop: `git`, `gh`, and for adding apps later, Bash 4.4 or newer
   and [yq](https://github.com/mikefarah/yq) v4.
 
@@ -93,8 +98,10 @@ gh repo create QualiSoft/platform --private
 git clone --branch v1.8.0 https://github.com/QuarantineAl/platform.git platform-core
 ```
 
-Never edit `platform-core` and never commit it into your repository. When
-you move to a newer release, clone that release instead.
+Leave `platform-core` as it is and never commit it into your repository.
+(Step 8 runs a script in it and moves what the script wrote straight into
+your repository, so the copy stays unchanged.) When you move to a newer
+release, clone that release instead.
 
 Then make your repository next to it, in a folder `qualisoft-platform`:
 
@@ -278,9 +285,7 @@ quarantine start
 ```
 
 The first run takes a few minutes, most of it Zitadel preparing its
-database. Warnings like `The "N8N_ENCRYPTION_KEY" variable is not set` are
-about apps you have not switched on; ignore them. It is done when it
-prints:
+database. It is done when it prints:
 
 ```text
 [quarantine] quarantine start complete for environment 'dev'
@@ -510,9 +515,12 @@ mv ../platform-core/catalog.org.yaml .
 You now have `apps/first-party/billing/compose.yaml` and a `billing` entry
 in `catalog.org.yaml`. (The second `mv` works for your first app only. For
 later apps, see [Add an app](../apps/add-an-app.md#in-the-pinned-layout).)
-Fill in every `CHANGEME` in both (the image version, the health check,
-what the app needs), and set the port in the `loadbalancer.server.port`
-label (the scaffold puts `8080`) to the one your app listens on.
+Fill in the `CHANGEME` markers in both: the health check, and what the app
+needs (`needs_db`, `needs_oidc`, the `notes` line). The image line ends in
+`${BILLING_VERSION:-CHANGEME}`; leave that as it is, because
+`quarantine app add --version` sets the version later. Set the port in the
+`loadbalancer.server.port` label (the scaffold puts `8080`) to the one your
+app listens on.
 [Add an app](../apps/add-an-app.md) explains each field.
 
 `billing` sends email and takes payments, so it needs an SMTP password and
@@ -631,10 +639,14 @@ In the fork layout, this guide differs in these places:
 - `quarantine init` also writes `environments/<env>/compose.yaml`. While
   that file exists, `quarantine start` uses it instead of writing one, and
   each app must be listed under its `include:` before `quarantine app add`
-  accepts it ([Add an app](../apps/add-an-app.md)).
+  accepts it ([Add an app](../apps/add-an-app.md)). `quarantine runner
+  configure` also switches the runner on in that file, so the list in
+  step 6 also holds `environments/<env>/compose.yaml`.
 - `scripts/new-app.sh` is in your repository: run it there.
 - `.github/workflows/deploy.yml` is a copy of the platform's
-  `deploy.yml.example`, and runs `quarantine upgrade` on the server.
+  `deploy.yml.example`, and runs `quarantine upgrade` on the server. When
+  the server has files nobody committed, it fails with
+  `Host checkout has uncommitted changes under environments/ — refusing to deploy.`
 - You take a new release by merging it; see
   [Take a platform update](upgrade.md).
 
