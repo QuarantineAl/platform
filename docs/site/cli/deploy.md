@@ -59,10 +59,20 @@ without starting anything.
 
 If putting the org back fails (`git reset --keep` refuses, for example
 because a file the deploy changed also has local edits), deploy starts
-nothing and stops with
+nothing more and stops with
 `could not put /opt/quarantine/org back at <old commit>: it is at <commit> (git said: ...)`.
-Fix the org checkout by hand, keeping files the server wrote, then run
-`quarantine deploy` again.
+First fix the org checkout by hand: put it at the old commit, keeping
+files the server wrote. Then:
+
+- If the failure came before step 8, nothing was started: run
+  `quarantine deploy` again.
+- If step 8 failed, the new release's start already ran, so services may
+  be half-started. Run `quarantine start`: it uses the previous release,
+  since `core/current` still points there. On a first deploy there is no
+  previous release; run `quarantine deploy` again.
+- If the deploy was stopped (a signal), services may be half-started. It
+  exits with the signal's code (see below). Run `quarantine deploy` again,
+  or `quarantine start`.
 
 If step 9 cannot switch `core/current` after a good start, the deploy fails
 with `could not point core/current at <version>`. The org stays at the new

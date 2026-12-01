@@ -273,7 +273,51 @@ assert_eq $'1.1.0 install-deps\n1.1.0 check\n1.1.0 start' "$(cat "$STUB_LOG.orde
 assert_contains "$out" "start with core 1.1.0 failed; could not put $QUARANTINE_ROOT/org back at $old" "a failed restore names the failure and old_head"
 assert_contains "$out" "it is at $new" "a failed restore names the current HEAD"
 assert_contains "$out" "Fix the org checkout by hand" "a failed restore says what to do"
+assert_contains "$out" "That start already ran, so services may be half-started" "a failed restore after start says the start ran"
+assert_contains "$out" "then run 'quarantine start': it uses core 1.0.0" "a failed restore after start points at start with the previous core"
+case "$out" in *"run 'quarantine deploy' again"*) fail "a failed restore after start must not say to deploy again" ;; esac
 assert_eq 1.0.0 "$(current)" "a failed restore leaves current alone"
+
+# org_restore_fails_after_check: the same, but check failed, so nothing
+# started: deploy again is the way on.
+new_server
+printf 'one\n' > "$laptop/note.txt"
+g -C "$laptop" add -A
+g -C "$laptop" commit -m "a note"
+g -C "$laptop" push origin main
+deploy >/dev/null || fail "first deploy fails"
+old="$(org_head)"
+printf 'two\n' > "$laptop/note.txt"
+pin 1.1.0 "$c110"
+: > "$STUB_LOG.order"
+touch "$STUB_FAIL_DIR/1.1.0-check"
+echo note.txt > "$STUB_FAIL_DIR/1.1.0-check-dirty"
+"$cli" deploy > "$base/out.txt" 2>&1
+assert_eq 1 "$?" "check path: a failed restore exits 1"
+out="$(cat "$base/out.txt")"
+assert_eq $'1.1.0 install-deps\n1.1.0 check' "$(cat "$STUB_LOG.order")" "check path: nothing starts after a failed restore"
+assert_contains "$out" "core 1.1.0 check failed; nothing was started and core/current is unchanged; could not put $QUARANTINE_ROOT/org back at $old" "check path: the message names the failure and old_head"
+assert_contains "$out" "Nothing was started. Fix the org checkout by hand" "check path: says nothing started"
+assert_contains "$out" "then run 'quarantine deploy' again" "check path: points at deploy"
+
+# org_restore_fails_first_deploy: start failed on a first deploy and the org
+# cannot be put back. There is no previous core to start.
+new_server
+printf 'one\n' > "$laptop/note.txt"
+g -C "$laptop" add -A
+g -C "$laptop" commit -m "a note"
+g -C "$laptop" push origin main
+touch "$STUB_FAIL_DIR/1.0.0-start"
+echo note.txt > "$STUB_FAIL_DIR/1.0.0-start-dirty"
+printf 'two\n' > "$laptop/note.txt"
+g -C "$laptop" add -A
+g -C "$laptop" commit -m "another note"
+g -C "$laptop" push origin main
+: > "$STUB_LOG.order"
+out="$(deploy)" && fail "first deploy: a failed restore must fail"
+assert_contains "$out" "That start already ran, so services may be half-started, and there is no previous core to go back to" "first deploy: a failed restore says there is nothing to go back to"
+assert_contains "$out" "then run 'quarantine deploy' again" "first deploy: a failed restore points at deploy"
+assert_eq none "$(current)" "first deploy: a failed restore sets no current"
 
 # org_restore_fails_on_signal: the same, from the signal path.
 new_server
@@ -288,11 +332,15 @@ pin 1.1.0 "$c110"
 new="$(git -C "$laptop" rev-parse HEAD)"
 echo TERM > "$STUB_FAIL_DIR/1.1.0-start-sig"
 echo note.txt > "$STUB_FAIL_DIR/1.1.0-start-dirty"
-out="$(deploy)" && fail "a failed org restore after a signal must fail"
+"$cli" deploy > "$base/out.txt" 2>&1
+assert_eq 143 "$?" "signal: a failed restore keeps the signal's exit code"
+out="$(cat "$base/out.txt")"
 assert_contains "$out" "could not put $QUARANTINE_ROOT/org back at $old" "signal: a failed restore names old_head"
 assert_contains "$out" "it is at $new" "signal: a failed restore names the current HEAD"
 assert_contains "$out" "deploy interrupted; could not put" "signal: the message says the deploy was interrupted"
 case "$out" in *"org put back at"*) fail "signal: a failed restore must not say the org was put back" ;; esac
+assert_contains "$out" "Services may be half-started" "signal: a failed restore says services may be half-started"
+case "$out" in *"othing else was started"* | *"othing was started"*) fail "signal: a failed restore must not say nothing was started" ;; esac
 
 # upgrade_refuses_pinned_layout
 new_server

@@ -2023,7 +2023,12 @@ cmd_deploy() {
     || _deploy_fail "core ${version} check failed; nothing was started and core/current is unchanged"
   log "starting with core ${version}"
   if ! core_run_unlocked "${dir}/bin/quarantine" start; then
-    _deploy_restore_org "start with core ${version} failed; "
+    if ! _deploy_restore_org; then
+      if [[ -n "$prev" ]]; then
+        die "start with core ${version} failed; ${_DEPLOY_RESTORE_ERR}. That start already ran, so services may be half-started; nothing else was started. $(_deploy_fix_org), then run 'quarantine start': it uses core ${prev}, which core/current still points at"
+      fi
+      die "start with core ${version} failed; ${_DEPLOY_RESTORE_ERR}. That start already ran, so services may be half-started, and there is no previous core to go back to. $(_deploy_fix_org), then run 'quarantine deploy' again"
+    fi
     [[ -n "$prev" ]] \
       || die "start with core ${version} failed, and there is no previous core to go back to"
     if [[ "$prev" == "$version" ]]; then
@@ -2048,36 +2053,50 @@ cmd_deploy() {
   core_prune 2 ${prev:+"$prev"} || warn "could not remove every old core release; the deploy itself worked"
 }
 
-# _deploy_restore_org [prefix] / _deploy_fail <msg> — used by cmd_deploy and its
+# _deploy_restore_org / _deploy_fail <msg> — used by cmd_deploy and its
 # signal traps. Put the org back where it was before this deploy (globals
 # set by cmd_deploy). --keep, not --hard: servers hold uncommitted
-# generated files. <prefix> starts the error message. If that fails, stop here: starting any core now would
-# run it on an org nobody chose.
+# generated files. Returns 1 if that fails, with the reason in
+# _DEPLOY_RESTORE_ERR; the caller then stops without starting anything,
+# since any core started now would run on an org nobody chose.
 _DEPLOY_ORG=""
 _DEPLOY_OLD_HEAD=""
+_DEPLOY_RESTORE_ERR=""
 _deploy_restore_org() {
   [[ -n "$_DEPLOY_ORG" && -n "$_DEPLOY_OLD_HEAD" ]] || return 0
   local err cur
   log "putting ${_DEPLOY_ORG} back at ${_DEPLOY_OLD_HEAD}"
   if ! err="$(git -C "$_DEPLOY_ORG" reset --quiet --keep "$_DEPLOY_OLD_HEAD" 2>&1)"; then
     cur="$(git -C "$_DEPLOY_ORG" rev-parse HEAD 2>/dev/null || echo unknown)"
-    die "${1:-}could not put ${_DEPLOY_ORG} back at ${_DEPLOY_OLD_HEAD}: it is at ${cur} (git said: ${err}). Nothing else was started. Fix the org checkout by hand (put it at ${_DEPLOY_OLD_HEAD} without losing local files), then run 'quarantine deploy' again"
+    _DEPLOY_RESTORE_ERR="could not put ${_DEPLOY_ORG} back at ${_DEPLOY_OLD_HEAD}: it is at ${cur} (git said: ${err})"
+    return 1
   fi
 }
 
+# _deploy_fix_org — the first half of every "fix it by hand" message.
+_deploy_fix_org() {
+  printf 'Fix the org checkout by hand (put it at %s without losing local files)' "$_DEPLOY_OLD_HEAD"
+}
+
 # _deploy_interrupted <exit code> — the INT/TERM/HUP trap. A cancel means
-# stop: put the org back, say what state is left, and exit. It does not
-# start the previous core again.
+# stop: put the org back, say what state is left, and exit with the
+# signal's code. It does not start the previous core again.
 _deploy_interrupted() {
   local cur
   cur="$(core_current || true)"
-  _deploy_restore_org "deploy interrupted; "
+  if ! _deploy_restore_org; then
+    # In a subshell, so die prints but the exit code stays the signal's.
+    ( die "deploy interrupted; ${_DEPLOY_RESTORE_ERR}. Services may be half-started; core/current still points at ${cur:-nothing (first deploy)}. $(_deploy_fix_org), then run 'quarantine deploy' again or 'quarantine start'" ) || true
+    exit "$1"
+  fi
   warn "deploy interrupted: org put back at ${_DEPLOY_OLD_HEAD}; services may be half-started; core/current still points at ${cur:-nothing (first deploy)} — run 'quarantine deploy' again or 'quarantine start'"
   exit "$1"
 }
 
+# _deploy_fail <msg> — a failure before any start ran.
 _deploy_fail() {
-  _deploy_restore_org "$1; "
+  _deploy_restore_org \
+    || die "$1; ${_DEPLOY_RESTORE_ERR}. Nothing was started. $(_deploy_fix_org), then run 'quarantine deploy' again"
   die "$1"
 }
 
