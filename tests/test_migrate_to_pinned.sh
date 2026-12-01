@@ -237,25 +237,50 @@ assert_contains "$out" "ln -sfn $QUARANTINE_ROOT/core/current/bin/quarantine" "t
 assert_eq "$QUARANTINE_ROOT/org" "$(cfg org)" "a failed relink does not stop the migration"
 
 # refuses_compose_yaml: start refuses a separate core and org while an
-# environment has its own compose.yaml. Refuse before anything moves,
-# whether the file is on disk or in the commit deploy would merge.
+# environment has its own compose.yaml. Refuse before anything moves when
+# the file is untracked on disk, or still there in the commit deploy would
+# merge.
+# nothing_changed <case>: no org/, repo/ still a folder, nothing fetched.
+nothing_changed() {
+  [[ ! -e "$QUARANTINE_ROOT/org" ]] || fail "$1: no org/ is made"
+  [[ -d "$QUARANTINE_ROOT/repo" && ! -L "$QUARANTINE_ROOT/repo" ]] || fail "$1: repo/ is still a folder"
+  [[ -z "$(ls -A "$QUARANTINE_ROOT/core" 2>/dev/null)" ]] || fail "$1: nothing is fetched"
+}
+# compose_in_org: commit compose.yaml on the laptop and push it.
+compose_in_org() {
+  echo 'include: []' > "$laptop/environments/dev/compose.yaml"
+  g -C "$laptop" add -A
+  g -C "$laptop" commit -m "add compose.yaml"
+  g -C "$laptop" push origin main
+}
 new_server
 echo 'include: []' > "$QUARANTINE_ROOT/repo/environments/dev/compose.yaml"
-out="$(migrate)" && fail "migrate-to-pinned must refuse a compose.yaml on disk"
+out="$(migrate)" && fail "migrate-to-pinned must refuse an untracked compose.yaml on disk"
 assert_contains "$out" "environments/dev/compose.yaml" "the refusal names the file"
+assert_contains "$out" "not in git" "the refusal says the file is untracked"
 assert_contains "$out" "Remove it" "the refusal says to remove it"
-[[ ! -e "$QUARANTINE_ROOT/org" && ! -e "$QUARANTINE_ROOT/core" ]] || fail "compose.yaml on disk: nothing moves or is fetched"
+nothing_changed "untracked compose.yaml"
 new_server
-echo 'include: []' > "$laptop/environments/dev/compose.yaml"
-g -C "$laptop" add -A
-g -C "$laptop" commit -m "add compose.yaml"
-g -C "$laptop" push origin main
+compose_in_org
 out="$(migrate)" && fail "migrate-to-pinned must refuse a compose.yaml in origin/main"
-assert_contains "$out" "environments/dev/compose.yaml" "the refusal names the file in origin/main"
-[[ ! -e "$QUARANTINE_ROOT/org" ]] || fail "compose.yaml in origin/main: nothing moves"
+assert_contains "$out" "environments/dev/compose.yaml exists at origin/main" "the refusal names the file in origin/main"
+nothing_changed "compose.yaml in origin/main"
 sha="$(git -C "$laptop" rev-parse HEAD)"
 out="$(migrate --ref "$sha")" && fail "migrate-to-pinned must refuse a compose.yaml at --ref"
-assert_contains "$out" "$sha" "the refusal names --ref"
+assert_contains "$out" "exists at $sha" "the refusal names --ref"
+nothing_changed "compose.yaml at --ref"
+
+# migrates_when_deploy_removes_compose_yaml: the checkout still has it
+# (tracked), but origin/main deleted it, so deploy's fast-forward removes it.
+new_server
+compose_in_org
+g -C "$QUARANTINE_ROOT/repo" pull --ff-only
+g -C "$laptop" rm -q environments/dev/compose.yaml
+g -C "$laptop" commit -m "drop compose.yaml"
+g -C "$laptop" push origin main
+out="$(migrate)" || fail "migrate-to-pinned must go on when origin/main removed compose.yaml: $out"
+[[ ! -e "$QUARANTINE_ROOT/org/environments/dev/compose.yaml" ]] || fail "deploy removed compose.yaml"
+assert_eq "$QUARANTINE_ROOT/org" "$(cfg org)" "migrated although the checkout had compose.yaml"
 
 # failed_start_can_be_run_again: the move is done, start failed. The
 # command still works (core/current is set) and a re-run deploys again.

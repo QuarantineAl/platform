@@ -5,8 +5,9 @@
 # this can't be done from inside CI itself). Manual install on the dev
 # host, once. <core> is /opt/quarantine/core/current in the pinned layout
 # (org: in the server config), /opt/quarantine/repo in the one-checkout
-# layout (repo:). After `quarantine migrate-to-pinned`, run the two ln
-# lines again with the pinned <core>, then daemon-reload:
+# layout (repo:). After `quarantine migrate-to-pinned`, run all four lines
+# again with the pinned <core>: enable remakes the timers.target.wants link,
+# which may still point into /opt/quarantine/repo/infra.
 #   ln -sfn <core>/infra/ci/github-runner/quarantine-container-watchdog.service /etc/systemd/system/
 #   ln -sfn <core>/infra/ci/github-runner/quarantine-container-watchdog.timer /etc/systemd/system/
 #   systemctl daemon-reload

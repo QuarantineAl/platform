@@ -2241,7 +2241,7 @@ cmd_migrate_to_pinned() {
   log "migrated: org at ${qroot}/org, core $(core_current)"
   # Its systemd units are linked by hand from the old checkout; the org
   # loses infra/ once the core files leave it.
-  log "if this server runs the container watchdog timer, link its units from ${qroot}/core/current again (see infra/ci/github-runner/quarantine-container-watchdog.timer)"
+  log "if this server runs the container watchdog timer, link its units from ${qroot}/core/current again and re-run 'systemctl enable quarantine-container-watchdog.timer' (see infra/ci/github-runner/quarantine-container-watchdog.timer)"
 }
 
 # _migrate_fetch <checkout> <ref> <env> — reads the core pin (from the checkout,
@@ -2260,13 +2260,18 @@ _migrate_fetch() {
   fi
 
   # start refuses a separate core and org while the environment has its own
-  # compose.yaml. Find that out now, before anything moves: on disk, and in
-  # the commit deploy will merge.
+  # compose.yaml. Find that out now, before anything moves. A tracked copy
+  # on disk is fine when the commit deploy will merge no longer has it: the
+  # fast-forward removes it (unless it was changed here).
   local compose="environments/${env}/compose.yaml" target="${ref:-origin/main}"
-  [[ ! -e "${src}/${compose}" ]] \
-    || die "${src}/${compose} exists; the pinned layout generates the compose file instead. Remove it (commit that in the org) first; nothing was changed"
   ! git -C "$src" cat-file -e "${target}:${compose}" 2>/dev/null \
     || die "${compose} exists at ${target}; the pinned layout generates the compose file instead. Remove it in the org repo first; nothing was changed"
+  if [[ -e "${src}/${compose}" ]]; then
+    git -C "$src" ls-files --error-unmatch -- "$compose" >/dev/null 2>&1 \
+      || die "${src}/${compose} is on disk but not in git; the pinned layout generates the compose file instead. Remove it (after copying anything you need) first; nothing was changed"
+    git -C "$src" diff --quiet HEAD -- "$compose" \
+      || die "${src}/${compose} has local changes, so deploy cannot remove it; the pinned layout generates the compose file instead. Remove it (after copying anything you need) first; nothing was changed"
+  fi
 
   if [[ -n "$ref" ]]; then
     git -C "$src" merge-base --is-ancestor HEAD "$ref" \
