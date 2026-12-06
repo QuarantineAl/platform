@@ -1388,7 +1388,10 @@ if [[ "$MODE" == "add-redirect" || "$MODE" == "remove-redirect" ]]; then
 }
 JSON
 )"
-    zitadel_call POST /zitadel.application.v2.ApplicationService/UpdateApplication "$update_body" \
+    # >/dev/null: callers read this command's stdout (quarantine sandbox up
+    # prints the preview URL), so Zitadel's {"changeDate":...} reply must
+    # not land on it.
+    zitadel_call POST /zitadel.application.v2.ApplicationService/UpdateApplication "$update_body" >/dev/null \
       || die "UpdateApplication failed for '${name}' (${app_id})"
     log "${MODE} succeeded for '${name}' (${app_id})"
   ) 9>"$lock_file"
