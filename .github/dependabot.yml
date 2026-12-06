@@ -1,6 +1,6 @@
 # Opens pull requests when something the platform pins has a newer version.
 #
-# - GitHub Actions: one grouped pull request a week.
+# - GitHub Actions: one grouped pull request a month.
 # - Container images in the Compose files under infra/ and apps/third-party/:
 #   one pull request per image, covering every folder that uses it, so each
 #   upgrade can be tested and merged on its own. Images that must move
@@ -19,7 +19,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       actions:
         patterns: ["*"]
@@ -29,7 +29,7 @@ updates:
       - /infra/*/*
       - /apps/third-party/*
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 10
     groups:
       # One product on one version scheme: keep api and login in lockstep.
