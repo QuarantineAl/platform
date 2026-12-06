@@ -58,3 +58,21 @@ jobs:
           APP: ${{ inputs.app }}
           PR: ${{ inputs.pr_number }}
         run: '"$Q" sandbox down "$APP" "$PR"'
+
+      # Edits the comment pr-sandbox-up.yml left, if any, so the PR doesn't
+      # keep pointing at a preview that is gone. Needs pull-requests: write
+      # from the caller; without it the preview is still removed.
+      - name: Mark the preview comment as removed
+        continue-on-error: true
+        uses: actions/github-script@v9
+        env:
+          PR: ${{ inputs.pr_number }}
+        with:
+          script: |
+            const marker = '<!-- pr-preview -->';
+            const target = { ...context.repo, issue_number: Number(process.env.PR) };
+            const comments = await github.paginate(github.rest.issues.listComments, target);
+            const mine = comments.find(c => c.body?.startsWith(marker));
+            if (!mine) return;
+            const body = [marker, '### 🧹 Preview removed', '', 'The pull request was closed, so its preview and its data are gone.'].join('\n');
+            await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body });
