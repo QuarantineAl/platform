@@ -5,6 +5,31 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.10.2
+
+### Changed
+
+- A pull request's preview comment now shows the preview's state and is
+  edited in place as it changes: building (with a link to the logs), then
+  ready (a table with the link, the commit and the time) or failed (with a
+  link to the logs), and removed once the pull request closes, so it never
+  points at a preview that is gone. It is still one comment per pull
+  request; existing comments are edited, not duplicated. A caller that
+  doesn't grant `pull-requests: write` still gets its preview and its
+  teardown, only without the comment.
+
+### Fixed
+
+- For an app with `needs_oidc: true`, the preview comment read
+  `Preview: {"changeDate":"..."}https://pr-<n>-<app>...`: Zitadel's reply
+  to adding the preview's redirect URI was printed where `quarantine
+  sandbox up` prints the preview URL. The reply is now discarded, and
+  `pr-sandbox-up.yml` takes only the URL from the command's output.
+
+### Do this by hand
+
+Nothing.
+
 ## 1.10.1
 
 ### Changed
