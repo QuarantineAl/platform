@@ -5,6 +5,39 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.11.0
+
+### Added
+
+- `zitadel_org: <Name>` in a catalog entry keeps that app in its own Zitadel
+  organization: `quarantine start` creates the organization and puts the
+  app's project, application, roles and sign-up action there. Zitadel
+  brands the login page per organization and creates people who sign up in
+  the organization the login request names, so this is how an app gets its
+  own login look and its own users. Every OIDC app now also gets
+  `ZITADEL_ORG_ID_<APP>` (the organization its project is in); an app with
+  `zitadel_org` sends `urn:zitadel:iam:org:id:<that id>` in its login
+  request. See [Add OIDC to an app](docs/site/guides/apps/add-oidc.md).
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing, unless you set `zitadel_org` on an app that is already running.
+The next `quarantine start` then moves it: it gets a new client id and
+secret (everyone signs in to it again), and its role grants and old sign-up
+action stay behind in the platform's organization. Afterwards:
+
+- Grant roles again: `quarantine user grant <email> <app> <role>`.
+- In the Console, under the platform's organization, delete the app's old
+  project and the action `signupRoles_<app>` (Actions).
+
 ## 1.10.2
 
 ### Changed
