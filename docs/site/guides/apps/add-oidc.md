@@ -97,6 +97,13 @@ If the backend needs to know who the user is:
   project ID**. An app that only accepts its own client ID rejects the login
   (Vaultwarden: "is not a trusted audience"). Tell it to trust the project
   ID too; `quarantine start` exports it as `ZITADEL_PROJECT_ID_<APP>`.
+- Own login page look and own users: set `zitadel_org: <Name>` in the
+  catalog entry. The app's project then lives in that Zitadel organization
+  (set its branding in the Console under that organization). Add the scope
+  `urn:zitadel:iam:org:id:<id>` to the login request, with the id from
+  `ZITADEL_ORG_ID_<APP>`: the login page then shows that organization's
+  branding, and people who sign up land in it. Without the scope the login
+  falls back to the platform's organization.
 - Read the issuer from an environment variable (for example
   `ZITADEL_ISSUER_URL`), never a literal.
 - `idTokenUserinfoAssertion` must be on, or the ID token has no email or name.

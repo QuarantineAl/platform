@@ -177,7 +177,7 @@ core:
   oauth2_proxy: {cookie_secret: c}
   github_runner: {pat: gh}
 apps:
-  demo-app: {oidc_client_id: oid, oidc_client_secret: osec, zitadel_project_id: zp}
+  demo-app: {oidc_client_id: oid, oidc_client_secret: osec, zitadel_project_id: zp, zitadel_org_id: zo}
   files: {s3_access_key_id: ak, s3_secret_access_key: sk}
   keyed: {secret_key: ks, no_env_key: nk}
 YAML
@@ -214,6 +214,7 @@ TRAEFIK_TRACING=false
 OIDC_CLIENT_ID_DEMO_APP=oid
 OIDC_CLIENT_SECRET_DEMO_APP=osec
 ZITADEL_PROJECT_ID_DEMO_APP=zp
+ZITADEL_ORG_ID_DEMO_APP=zo
 S3_BUCKET_FILES=files
 S3_ACCESS_KEY_ID_FILES=ak
 S3_SECRET_ACCESS_KEY_FILES=sk

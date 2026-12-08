@@ -30,6 +30,16 @@
 #                 Default: the app's own name. Set it only to keep an app
 #                 in another project, e.g. quarantine-apps (the original
 #                 shared project).
+#   zitadel_org   optional: the name of a Zitadel organization to keep the
+#                 app's project, roles and sign-up action in (created on
+#                 first start). Zitadel brands the login page per
+#                 organization and registers new people into the one the
+#                 login request names, so an app with its own look and its
+#                 own users sets this and sends the scope
+#                 urn:zitadel:iam:org:id:<ZITADEL_ORG_ID_<APP>>. Setting it
+#                 on an app already provisioned moves it: new client id and
+#                 secret, role grants do not move. Default: the platform's
+#                 own organization.
 #   zitadel_role_check
 #                 default true: Zitadel refuses to log anyone in to this app
 #                 unless they hold one of its roles (`quarantine user grant`).

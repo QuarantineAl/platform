@@ -423,6 +423,19 @@ if [[ -n "$name" ]]; then
   ROLE_CHECK="$(yq eval ".apps[] | select(.name == \"${name}\") | (.zitadel_role_check == false) | not" "$CATALOG_FILE")"
 fi
 
+# OPTIONAL: AN APP IN ITS OWN ZITADEL ORGANIZATION. catalog.yaml's
+# `zitadel_org: <name>` puts the app's project, application, roles and
+# sign-up action in that organization (created on first start) instead of
+# the provisioner's own. Zitadel brands the login page per organization and
+# registers new people into the organization the login request names, so an
+# app that wants its own look on the login page (and its own users) sets
+# this and adds the scope urn:zitadel:iam:org:id:<ZITADEL_ORG_ID_<APP>> to
+# its login request.
+APP_ORG_NAME=""
+if [[ -n "$name" ]]; then
+  APP_ORG_NAME="$(yq eval ".apps[] | select(.name == \"${name}\") | .zitadel_org // \"\"" "$CATALOG_FILE")"
+fi
+
 : "${DOMAIN:?DOMAIN must be set (inherited from load_config in bin/quarantine)}"
 
 docker inspect "$ZITADEL_API_CONTAINER" >/dev/null 2>&1 \
@@ -469,6 +482,9 @@ zitadel_call() {
     -H "Host: auth.${DOMAIN}"
     -H "Content-Type: application/json"
   )
+  # Management v1 calls act on the caller's own organization unless told
+  # otherwise; set for an app with `zitadel_org` (see ensure_app_org_id).
+  [[ -n "${ZITADEL_ORG_HEADER:-}" ]] && curl_args+=(-H "x-zitadel-orgid: ${ZITADEL_ORG_HEADER}")
   [[ -n "$body" ]] && curl_args+=(--data "$body")
   printf 'header = "Authorization: Bearer %s"\n' "$provisioner_pat" \
     | docker run --rm -i --network "$ZITADEL_NETWORK" "$CURL_IMAGE" "${curl_args[@]}"
@@ -557,6 +573,37 @@ fi
 whoami_response="$(zitadel_call GET /auth/v1/users/me)" || die "failed to query /auth/v1/users/me — is the provisioner PAT valid?"
 org_id="$(printf '%s' "$whoami_response" | yq -p json '.user.details.resourceOwner')"
 [[ -n "$org_id" && "$org_id" != "null" ]] || die "could not resolve organization id from /auth/v1/users/me response: ${whoami_response}"
+
+# ensure_app_org_id <org_name> — prints the id of the Zitadel organization
+# named <org_name>, creating it when there is none. The provisioner is
+# IAM_OWNER, so it may create organizations and act in any of them.
+ensure_app_org_id() {
+  local org_name="$1" search_response found_id create_response
+  [[ "$org_name" =~ ^[A-Za-z0-9\ ._-]+$ ]] || die "invalid zitadel_org '${org_name}': use letters, digits, spaces, dots, dashes and underscores"
+  search_response="$(zitadel_call POST /v2/organizations/_search \
+    "$(printf '{"queries":[{"nameQuery":{"name":"%s","method":"TEXT_QUERY_METHOD_EQUALS"}}]}' "$org_name")")" \
+    || die "failed to search Zitadel organizations for '${org_name}'"
+  found_id="$(printf '%s' "$search_response" | yq -p json '(.result // [])[0].id // ""')"
+  if [[ -n "$found_id" ]]; then
+    printf '%s' "$found_id"
+    return 0
+  fi
+  create_response="$(zitadel_call POST /v2/organizations "$(printf '{"name":"%s"}' "$org_name")")" \
+    || die "failed to create Zitadel organization '${org_name}'"
+  found_id="$(printf '%s' "$create_response" | yq -p json '.organizationId // ""')"
+  [[ -n "$found_id" ]] || die "creating Zitadel organization '${org_name}' returned no id: ${create_response}"
+  log "created Zitadel organization '${org_name}' (${found_id})"
+  printf '%s' "$found_id"
+}
+
+# The provisioner's own organization stays known: an app that moves into its
+# own organization is carried over from it (see "move out of the legacy
+# project" below).
+own_org_id="$org_id"
+if [[ -n "$APP_ORG_NAME" ]]; then
+  org_id="$(ensure_app_org_id "$APP_ORG_NAME")" || exit 1
+  ZITADEL_ORG_HEADER="$org_id"
+fi
 
 # --- ensure the shared project exists ---------------------------------------
 # A function, and called on demand rather than unconditionally, because it
@@ -1527,6 +1574,12 @@ project_id_key=".apps[\"${name}\"].zitadel_project_id"
 if [[ "$(secrets_get "$plaintext_file" "$project_id_key")" != "$project_id" ]]; then
   secrets_set "$org_root" "$env" "$project_id_key" "$project_id"
 fi
+# The organization the project lives in, for apps that name it in their login
+# request (urn:zitadel:iam:org:id:<id>) to get its branding and sign-ups.
+org_id_key=".apps[\"${name}\"].zitadel_org_id"
+if [[ "$(secrets_get "$plaintext_file" "$org_id_key")" != "$org_id" ]]; then
+  secrets_set "$org_root" "$env" "$org_id_key" "$org_id"
+fi
 
 # --- if already provisioned in its own project, we're done -------------------
 client_id_key=".apps[\"${name}\"].oidc_client_id"
@@ -1553,26 +1606,33 @@ if [[ -n "$client_id" && "$client_id" != CHANGEME* ]]; then
     ensure_signup_roles "$client_id"
     exit 0
   fi
-  if [[ "$PROJECT_NAME" != "$LEGACY_PROJECT_NAME" ]]; then
+  # Where the app lived before: the shared quarantine-apps project, or, for
+  # an app that has just been given its own `zitadel_org`, the project of the
+  # same name in the provisioner's own organization.
+  legacy_project_name="$LEGACY_PROJECT_NAME" legacy_org_id="$org_id"
+  if [[ "$org_id" != "$own_org_id" ]]; then
+    legacy_project_name="$PROJECT_NAME" legacy_org_id="$own_org_id"
+  fi
+  if [[ "$PROJECT_NAME" != "$LEGACY_PROJECT_NAME" || "$org_id" != "$own_org_id" ]]; then
     legacy_project_id="$(zitadel_call POST /zitadel.project.v2.ProjectService/ListProjects \
-      "$(printf '{"filters":[{"projectNameFilter":{"projectName":"%s"}},{"organizationIdFilter":{"organizationId":"%s"}}]}' "$LEGACY_PROJECT_NAME" "$org_id")" \
+      "$(printf '{"filters":[{"projectNameFilter":{"projectName":"%s"}},{"organizationIdFilter":{"organizationId":"%s"}}]}' "$legacy_project_name" "$legacy_org_id")" \
       | yq -p json '.projects[0].projectId // ""')" || die "failed to list Zitadel projects"
   fi
   if [[ -n "$legacy_project_id" ]]; then
     legacy_response="$(zitadel_call POST /zitadel.application.v2.ApplicationService/ListApplications \
       "$(printf '{"filters":[{"projectIdFilter":{"projectId":"%s"}},{"nameFilter":{"name":"%s"}}]}' "$legacy_project_id" "$name")")" \
-      || die "failed to list Zitadel applications in '${LEGACY_PROJECT_NAME}'"
+      || die "failed to list Zitadel applications in '${legacy_project_name}'"
     legacy_app_id="$(printf '%s' "$legacy_response" | yq -p json '.applications[0].applicationId // ""')"
   fi
   [[ -n "$legacy_app_id" ]] \
-    || die "'${name}' has a persisted client_id but no Application in '${PROJECT_NAME}' or '${LEGACY_PROJECT_NAME}' — clear ${client_id_key} in secrets.sops.yaml to create a new one"
+    || die "'${name}' has a persisted client_id but no Application in '${PROJECT_NAME}' or '${legacy_project_name}' — clear ${client_id_key} in secrets.sops.yaml to create a new one"
   while IFS= read -r uri; do [[ -n "$uri" ]] && legacy_redirects+=("$uri"); done \
     < <(printf '%s' "$legacy_response" | yq -p json '.applications[0].oidcConfiguration.redirectUris[]?')
   while IFS= read -r uri; do [[ -n "$uri" ]] && legacy_logout_redirects+=("$uri"); done \
     < <(printf '%s' "$legacy_response" | yq -p json '.applications[0].oidcConfiguration.postLogoutRedirectUris[]?')
   # Extra allowed origins live here, not in the redirect list.
   additional_origins_json="$(printf '%s' "$legacy_response" | yq -p json -o json -I0 '.applications[0].oidcConfiguration.additionalOrigins // []')"
-  log "moving '${name}' from '${LEGACY_PROJECT_NAME}' to its own project '${PROJECT_NAME}' (new client id; ${#legacy_redirects[@]} redirect URI(s) carried over)"
+  log "moving '${name}' from '${legacy_project_name}' to its own project '${PROJECT_NAME}' (new client id; ${#legacy_redirects[@]} redirect URI(s) carried over)"
 fi
 
 # --- redirect URIs, from catalog.yaml with ${DOMAIN} substituted ------------
@@ -1689,9 +1749,9 @@ log "Zitadel OIDC application created for '${name}' in project '${PROJECT_NAME}'
 if [[ -n "$legacy_app_id" ]]; then
   zitadel_call POST /zitadel.application.v2.ApplicationService/DeleteApplication \
     "$(printf '{"applicationId":"%s","projectId":"%s"}' "$legacy_app_id" "$legacy_project_id")" >/dev/null \
-    || die "created '${name}' in '${PROJECT_NAME}' but failed to delete the old Application ${legacy_app_id} in '${LEGACY_PROJECT_NAME}' — delete it in the Console"
-  log "deleted the old '${name}' Application from '${LEGACY_PROJECT_NAME}'"
-  warn "role grants for '${name}' made on '${LEGACY_PROJECT_NAME}' do not move: grant them again with 'quarantine user grant <email> ${name} <role>'"
+    || die "created '${name}' in '${PROJECT_NAME}' but failed to delete the old Application ${legacy_app_id} in '${legacy_project_name}' — delete it in the Console"
+  log "deleted the old '${name}' Application from '${legacy_project_name}'"
+  warn "role grants for '${name}' made on '${legacy_project_name}' do not move: grant them again with 'quarantine user grant <email> ${name} <role>'"
 fi
 
 ensure_signup_roles "$new_client_id"

@@ -178,7 +178,7 @@ platform_env_keys() {
   while IFS= read -r app; do
     [[ -z "$app" ]] && continue
     var="$(app_env_var "$app")"
-    printf '%s\n' "OIDC_CLIENT_ID_${var}" "OIDC_CLIENT_SECRET_${var}" "ZITADEL_PROJECT_ID_${var}"
+    printf '%s\n' "OIDC_CLIENT_ID_${var}" "OIDC_CLIENT_SECRET_${var}" "ZITADEL_PROJECT_ID_${var}" "ZITADEL_ORG_ID_${var}"
   done <<< "$list"
   list="$(env_bucket_apps "$catalog")" || exit 1
   while IFS= read -r app; do
