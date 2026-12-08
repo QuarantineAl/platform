@@ -851,6 +851,9 @@ generate_env_file() {
     # The app's own Zitadel project (provisioners/zitadel.sh persists it), for
     # apps that read roles from the project-scoped claim.
     printf 'ZITADEL_PROJECT_ID_%s=%s\n' "$oidc_var" "$(secrets_get "$plaintext" ".apps[\"${oidc_app}\"].zitadel_project_id")" >> "$tmp"
+    # The Zitadel organization that project lives in (catalog zitadel_org, or
+    # the platform's own), for apps that name it in their login request.
+    printf 'ZITADEL_ORG_ID_%s=%s\n' "$oidc_var" "$(secrets_get "$plaintext" ".apps[\"${oidc_app}\"].zitadel_org_id")" >> "$tmp"
   done <<< "$oidc_apps"
 
   # S3 bucket and key for every needs_bucket app, same idea as the OIDC
