@@ -119,6 +119,18 @@ test_vpn_install() {
   [[ -n "$reload" && -n "$restart" ]] && (( reload < restart )) || fail "socket restarted before daemon-reload"
 }
 
+# A quarantine-vpn group with another GID: stop and say how to fix it.
+test_vpn_install_wrong_gid() {
+  fresh_host
+  echo "quarantine-vpn:x:1234:" > "$HOSTR/groups"
+  local out
+  out="$("$q" vpn install 2>&1)" && fail "install went on with the wrong GID"
+  assert_contains "$out" "1234" "names the wrong GID"
+  assert_contains "$out" "groupmod -g 64700 quarantine-vpn" "says how to fix it"
+  [[ -e "$QUARANTINE_VPN_DIR/server.key" ]] && fail "install with the wrong GID made a key"
+  if grep -q '^groupadd' "$CALLS"; then fail "groupadd ran"; fi
+}
+
 test_vpn_install_refusals() {
   fresh_host
   local out

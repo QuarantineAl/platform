@@ -287,14 +287,20 @@ _check_vpn() {
   vpn_subnet_prefix "$subnet" >/dev/null || exit 1
   vpn_services_parse "$services" >/dev/null || exit 1
 
-  local s_first s_last g_first g_last ip_n
-  read -r s_first s_last <<< "$(vpn_cidr_range "$subnet")" || exit 1
-  read -r g_first g_last <<< "$(vpn_cidr_range "$gw_subnet")" || exit 1
+  local range s_first s_last g_first g_last ip_n
+  range="$(vpn_cidr_range "$subnet")" || exit 1
+  read -r s_first s_last <<< "$range"
+  range="$(vpn_cidr_range "$gw_subnet")" || exit 1
+  read -r g_first g_last <<< "$range"
   (( s_last < g_first || g_last < s_first )) \
     || die "environments/${env}: VPN_SUBNET (${subnet}) and VPN_GATEWAY_SUBNET (${gw_subnet}) overlap"
   ip_n="$(vpn_ip_to_int "$gw_ip")" || exit 1
+  # Not the network or broadcast address, and not the first one: Docker
+  # gives that to the network's bridge.
   (( ip_n > g_first && ip_n < g_last )) \
-    || die "environments/${env}: VPN_GATEWAY_IP (${gw_ip}) must be inside VPN_GATEWAY_SUBNET (${gw_subnet})"
+    || die "environments/${env}: VPN_GATEWAY_IP (${gw_ip}) must be inside VPN_GATEWAY_SUBNET (${gw_subnet}), not its first or last address"
+  (( ip_n != g_first + 1 )) \
+    || die "environments/${env}: VPN_GATEWAY_IP (${gw_ip}) is the first address of VPN_GATEWAY_SUBNET, which Docker uses for the bridge; use another one"
 }
 
 # _check_env <core_root> <org_root> <env> <tmp_dir> — one environment.

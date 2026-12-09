@@ -131,11 +131,18 @@ cat > "$fakes/ufw" <<'EOF'
 echo "ufw $*" >> "$CALLS"
 printf '%s\n' "${FAKE_UFW:-Status: inactive}"
 EOF
-# vpn up also syncs the gateway; no gateway container exists here.
+# vpn up syncs the gateway and vpn down stops it. Docker answers unless
+# FAKE_DOCKER_DOWN=1; the gateway container exists only with FAKE_GATEWAY=1.
 cat > "$fakes/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$CALLS"
-exit 1
+[[ "${FAKE_DOCKER_DOWN:-}" == 1 ]] && exit 1
+case "$1" in
+  info) exit 0 ;;
+  container) [[ "${FAKE_GATEWAY:-}" == 1 ]] ;;
+  stop) exit 0 ;;
+  *) exit 1 ;;
+esac
 EOF
 chmod +x "$fakes"/*
 PATH="$fakes:$PATH"
@@ -149,7 +156,7 @@ fresh() {
   local d
   d="$(mktemp -d "$base/host.XXXXXX")"
   export QUARANTINE_HOST_ROOT="$d/root" VPN_DIR="$d/vpn" FAKE_FW="$d/fw"
-  unset FAKE_ROUTE FAKE_UFW FAKE_NO_DOCKER_USER FAKE_RESTORE_FAIL FAKE_WG_ADDR
+  unset FAKE_ROUTE FAKE_UFW FAKE_NO_DOCKER_USER FAKE_RESTORE_FAIL FAKE_WG_ADDR FAKE_DOCKER_DOWN FAKE_GATEWAY
   mkdir -p "$VPN_DIR" "$QUARANTINE_HOST_ROOT" "$FAKE_FW"
   printf '%s\n' "$SERVER_KEY" > "$VPN_DIR/server.key"
   cat > "$VPN_DIR/peers.json" <<JSON
@@ -237,9 +244,9 @@ test_vpn_rules_full() {
   fresh
   local rules
   rules="$(vpn_firewall_rules eth0 65.75.201.87)"
-  assert_contains "$rules" "filter QUARANTINE-VPN-FWD -s 10.67.0.0/25 -d 172.31.67.2 -p tcp -m multiport --dports 5432,3903 -j ACCEPT" "full to gateway"
-  assert_contains "$rules" "nat QUARANTINE-VPN-DNAT -i wg-quarantine -s 10.67.0.0/25 -d 10.67.0.1 -p tcp --dport 5432 -j DNAT --to-destination 172.31.67.2:5432" "dnat postgres"
-  assert_contains "$rules" "nat QUARANTINE-VPN-DNAT -i wg-quarantine -s 10.67.0.0/25 -d 10.67.0.1 -p tcp --dport 3903 -j DNAT --to-destination 172.31.67.2:3903" "dnat garage"
+  assert_contains "$rules" "filter QUARANTINE-VPN-FWD -s 10.67.0.0/25 -d 10.67.255.2 -p tcp -m multiport --dports 5432,3903 -j ACCEPT" "full to gateway"
+  assert_contains "$rules" "nat QUARANTINE-VPN-DNAT -i wg-quarantine -s 10.67.0.0/25 -d 10.67.0.1 -p tcp --dport 5432 -j DNAT --to-destination 10.67.255.2:5432" "dnat postgres"
+  assert_contains "$rules" "nat QUARANTINE-VPN-DNAT -i wg-quarantine -s 10.67.0.0/25 -d 10.67.0.1 -p tcp --dport 3903 -j DNAT --to-destination 10.67.255.2:3903" "dnat garage"
   if grep -q '10.67.0.128/25.*ACCEPT' <<< "$rules"; then fail "internet-only half has an accept rule"; fi
   # Settings come from the environment.
   rules="$(VPN_SUBNET=10.9.9.0/24 VPN_SERVICES=db:15432@n VPN_GATEWAY_IP=172.31.99.2 vpn_firewall_rules ens3 1.2.3.4)"
@@ -404,6 +411,24 @@ test_vpn_down() {
   [[ -f "$VPN_DIR/peers.json" ]] || fail "peers.json removed"
   [[ -f "$VPN_DIR/server.key" ]] || fail "server.key removed"
   (vpn_down) >/dev/null 2>&1 || fail "second vpn down failed"
+}
+
+# vpn down also stops the gateway container, and only warns without Docker.
+test_vpn_down_gateway() {
+  fresh
+  local out
+  (vpn_up) >/dev/null 2>&1 || fail "vpn up failed"
+  : > "$CALLS"
+  out="$( (FAKE_GATEWAY=1 vpn_down) 2>&1)" || fail "vpn down failed: $out"
+  assert_contains "$(cat "$CALLS")" "docker stop quarantine-vpn-gateway" "gateway stopped"
+  (vpn_up) >/dev/null 2>&1 || fail "vpn up failed"
+  : > "$CALLS"
+  (vpn_down) >/dev/null 2>&1 || fail "vpn down without a gateway failed"
+  if grep -q '^docker stop' "$CALLS"; then fail "stopped a gateway that does not exist"; fi
+  (vpn_up) >/dev/null 2>&1 || fail "vpn up failed"
+  out="$( (FAKE_DOCKER_DOWN=1 vpn_down) 2>&1)" || fail "vpn down failed with Docker down: $out"
+  assert_contains "$out" "quarantine-vpn-gateway" "warns, naming the gateway, when Docker is down"
+  if grep -q 'QUARANTINE-VPN' "$FAKE_FW/chains"; then fail "chains left with Docker down"; fi
 }
 
 test_vpn_down_locked() {

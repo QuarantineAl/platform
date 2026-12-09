@@ -35,20 +35,27 @@ test_vpn_gateway_compose() {
   local cfg
   cfg="$(cd "$root" && docker compose -f "$gw_file" --env-file defaults.env config 2>&1)" || fail "compose config failed: $cfg"
   if grep -q 'ports:' <<< "$cfg"; then fail "gateway publishes ports"; fi
-  assert_contains "$cfg" "ipv4_address: 172.31.67.2" "fixed address"
-  assert_contains "$cfg" "subnet: 172.31.67.0/29" "gateway subnet"
+  assert_contains "$cfg" "ipv4_address: 10.67.255.2" "fixed address"
+  assert_contains "$cfg" "subnet: 10.67.255.0/29" "gateway subnet"
   assert_contains "$cfg" "container_name: quarantine-vpn-gateway" "container name"
 }
+
+render_with_ip() { (VPN_GATEWAY_IP="$1" vpn_gateway_render) >/dev/null 2>&1; }
 
 test_vpn_gateway_cfg() {
   local cfg
   cfg="$(vpn_gateway_render)"
   assert_contains "$cfg" "mode tcp" "tcp mode"
   assert_contains "$cfg" "listen postgres-5432" "postgres listen"
-  assert_contains "$cfg" "bind *:5432" "postgres bind"
+  # Only on its own VPN address, never on the service networks it joins.
+  assert_contains "$cfg" "bind 10.67.255.2:5432" "postgres bind"
+  if grep -q 'bind \*' <<< "$cfg"; then fail "gateway binds on every network"; fi
   assert_contains "$cfg" "listen garage-3903" "garage listen"
-  assert_contains "$cfg" "server s quarantine-db:5432" "server by container name"
-  assert_contains "$cfg" "server s quarantine-garage-admin:3903" "garage server"
+  assert_contains "$cfg" "server s postgres:5432" "server by container name"
+  assert_contains "$cfg" "server s garage:3903" "garage server"
+  if grep -qE 'server s quarantine-(db|garage-admin)' <<< "$cfg"; then fail "server uses the network name"; fi
+  assert_contains "$(VPN_GATEWAY_IP=10.1.2.3 vpn_gateway_render)" "bind 10.1.2.3:5432" "bind follows VPN_GATEWAY_IP"
+  assert_fails "bad VPN_GATEWAY_IP refused" render_with_ip "10.1.2"
   assert_contains "$cfg" "resolvers docker" "resolvers section"
   assert_contains "$cfg" "nameserver d 127.0.0.11:53" "docker dns"
   assert_contains "$cfg" "init-addr none" "no start-up resolve failure"

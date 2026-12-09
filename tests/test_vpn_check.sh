@@ -23,9 +23,13 @@ for bad in 10.67.0.0/16 8.8.8.0/24 172.32.0.0/24 10.67.0.0 foo 10.67.0.0/24x 10.
 done
 assert_eq $'postgres 5432 quarantine-db\ngarage 3903 quarantine-garage-admin' \
   "$(vpn_services_parse "postgres:5432@quarantine-db,garage:3903@quarantine-garage-admin")" "services parse"
-for bad in postgres:5432 postgres@net :5432@net postgres:abc@net postgres:5432@ "a:1@b,,c:2@d"; do
+for bad in postgres:5432 postgres@net :5432@net postgres:abc@net postgres:5432@ "a:1@b,,c:2@d" "a:5432@n,b:5432@m"; do
   assert_fails "vpn_services_parse refuses '$bad'" vpn_services_parse "$bad"
 done
+# iptables multiport takes at most 15 ports.
+many=""; for i in $(seq 1 15); do many+="${many:+,}s${i}:$((1000 + i))@n"; done
+assert_eq "15" "$(vpn_services_parse "$many" | wc -l | tr -d ' ')" "15 services are fine"
+assert_fails "16 services refused" vpn_services_parse "${many},s16:1016@n"
 
 m="$base/m.yaml"
 printf 'vpn: true\napps: []\n' > "$m"; vpn_enabled "$m" || fail "vpn: true is enabled"
@@ -60,6 +64,16 @@ try "VPN_SUBNET=10.67.0.0/16" "VPN_SUBNET must be a private /24"
 try "VPN_SUBNET=8.8.8.0/24" "VPN_SUBNET must be a private /24"
 try "VPN_GATEWAY_SUBNET=10.67.0.0/29" "overlap"
 try "VPN_GATEWAY_IP=172.31.68.2" "VPN_GATEWAY_IP"
+try "VPN_SUBNET=10.67.255.0/24" "overlap"
+# Network address, Docker's bridge gateway (.1) and broadcast are not usable.
+try "VPN_GATEWAY_IP=10.67.255.0" "VPN_GATEWAY_IP"
+try "VPN_GATEWAY_IP=10.67.255.1" "Docker"
+try "VPN_GATEWAY_IP=10.67.255.7" "VPN_GATEWAY_IP"
+try "VPN_SERVICES=a:5432@n,b:5432@m" "5432"
+try "VPN_SERVICES=${many},s16:1016@n" "15"
+# A malformed gateway subnet says so, with no misleading follow-up message.
+try "VPN_GATEWAY_SUBNET=300.1.1.0/29" "300.1.1.0"
+if grep -qE "overlap|inside" <<< "$out"; then fail "malformed subnet gave a misleading message: $out"; fi
 try "VPN_SERVICES=postgres:5432" "container:port@network"
 try "VPN_PORT=0" "VPN_PORT"
 try "VPN_PORT=abc" "VPN_PORT"

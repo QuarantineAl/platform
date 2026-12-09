@@ -14,7 +14,7 @@ test_vpn_cli_add() {
   assert_contains "$out" "DNS = 1.1.1.1, 9.9.9.9" "default DNS"
   assert_contains "$out" "PublicKey = $SERVER_PUB" "server public key"
   assert_contains "$out" "Endpoint = vpn.example.test:51820" "default endpoint"
-  assert_contains "$out" "AllowedIPs = 0.0.0.0/0" "allowed ips"
+  assert_contains "$out" "AllowedIPs = 0.0.0.0/0, ::/0" "all IPv4 and IPv6 go through the tunnel"
   assert_contains "$out" "PersistentKeepalive = 25" "keepalive"
   assert_contains "$out" "This is the only time this profile is shown." "only-time line"
   assert_contains "$(cat "$CALLS")" "wg set wg-quarantine peer $PUB allowed-ips 10.67.0.2/32" "peer added live"
@@ -43,6 +43,32 @@ test_vpn_cli_add_errors() {
   assert_contains "$("$q" vpn add laptop --full 2>&1)" "exists" "duplicate"
   rm "$QUARANTINE_VPN_DIR/server.key"
   assert_contains "$("$q" vpn add other --full 2>&1)" "vpn install" "not installed"
+}
+
+# A profile that could not be printed is not kept: nobody has its key.
+test_vpn_cli_add_render_fails() {
+  fresh
+  local out
+  out="$(FAKE_SERVER_PUB_FAIL=1 "$q" vpn add laptop --full 2>&1)" && fail "add succeeded without a profile"
+  assert_eq "0" "$(yq -p json -oy '.peers | length' "$QUARANTINE_VPN_DIR/peers.json")" "peer rolled back"
+  if grep -q "wg set wg-quarantine peer $PUB allowed-ips" "$CALLS"; then fail "peer added live"; fi
+  "$q" vpn add laptop --full >/dev/null 2>&1 || fail "the name is not free again"
+}
+
+# The audit log must take the line, or the change is undone.
+test_vpn_cli_add_audit_fails() {
+  fresh
+  mkdir "$QUARANTINE_VPN_DIR/audit.log"
+  local out
+  out="$("$q" vpn add laptop --full 2>&1)" && fail "add succeeded without an audit line"
+  assert_contains "$out" "audit" "says the audit log failed"
+  assert_eq "0" "$(yq -p json -oy '.peers | length' "$QUARANTINE_VPN_DIR/peers.json" 2>/dev/null || echo 0)" "peer rolled back"
+  if grep -q "PrivateKey" <<< "$out"; then fail "profile printed"; fi
+  rmdir "$QUARANTINE_VPN_DIR/audit.log"
+  "$q" vpn add laptop --full >/dev/null 2>&1 || fail "add after audit fix failed"
+  mkdir -p "$d/x"; mv "$QUARANTINE_VPN_DIR/audit.log" "$d/x/"; mkdir "$QUARANTINE_VPN_DIR/audit.log"
+  out="$("$q" vpn remove laptop 2>&1)" && fail "remove succeeded without an audit line"
+  assert_eq "1" "$(yq -p json -oy '.peers | length' "$QUARANTINE_VPN_DIR/peers.json")" "remove rolled back"
 }
 
 test_vpn_cli_remove_unknown() {

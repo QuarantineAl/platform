@@ -47,16 +47,23 @@ vpn_subnet_prefix() {
   printf '%s.%s.%s' "$a" "$b" "$c"
 }
 
+# Each port is used once (it is the port on 10.67.0.1), and at most 15
+# entries: the firewall lists the ports in one iptables multiport rule.
 vpn_services_parse() {
-  local list="$1" entry container port network
+  local list="$1" entry container port network out="" seen=" " n=0
   local re='^([A-Za-z0-9_.-]+):([0-9]{1,5})@([A-Za-z0-9_.-]+)$'
   [[ -n "$list" ]] || die "VPN_SERVICES is empty; use container:port@network,..."
   while IFS= read -r entry; do
     [[ "$entry" =~ $re ]] || die "VPN_SERVICES entry '${entry}' must look like container:port@network"
-    container="${BASH_REMATCH[1]}"; port="${BASH_REMATCH[2]}"; network="${BASH_REMATCH[3]}"
-    (( 10#$port >= 1 && 10#$port <= 65535 )) || die "VPN_SERVICES entry '${entry}': port must be 1-65535"
-    printf '%s %s %s\n' "$container" "$((10#$port))" "$network"
+    container="${BASH_REMATCH[1]}"; port="$((10#${BASH_REMATCH[2]}))"; network="${BASH_REMATCH[3]}"
+    (( port >= 1 && port <= 65535 )) || die "VPN_SERVICES entry '${entry}': port must be 1-65535"
+    [[ "$seen" != *" ${port} "* ]] || die "VPN_SERVICES uses port ${port} more than once; each service needs its own port"
+    seen+="${port} "
+    n=$((n + 1))
+    (( n <= 15 )) || die "VPN_SERVICES has more than 15 entries (the firewall takes at most 15 ports)"
+    out+="${container} ${port} ${network}"$'\n'
   done < <(printf '%s\n' "${list//,/$'\n'}")
+  printf '%s' "$out"
 }
 
 # --- profiles: state, addresses, lock, audit --------------------------------
@@ -90,12 +97,13 @@ vpn_peers_json() {
   fi
 }
 
-# vpn_audit <op> <name> <kind> <by> — appends one JSON line. Caller holds the lock.
+# vpn_audit <op> <name> <kind> <by> — appends one JSON line. Caller holds
+# the lock. Fails (returns 1) when the line could not be written.
 vpn_audit() {
   OP="$1" NAME="$2" KIND="$3" BY="$4" AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     yq -n -o json -I0 '{"at": strenv(AT), "op": strenv(OP), "name": strenv(NAME), "kind": strenv(KIND), "by": strenv(BY)}' \
-    >> "${VPN_DIR}/audit.log"
-  chmod 600 "${VPN_DIR}/audit.log"
+    >> "${VPN_DIR}/audit.log" \
+    && chmod 600 "${VPN_DIR}/audit.log"
 }
 
 # vpn_peers_check — dies unless peers.json is readable JSON with a peers list.
@@ -117,7 +125,7 @@ vpn_peers_write() {
 }
 
 _vpn_peer_add_locked() {
-  local name="$1" kind="$2" key="$3" by="$4" prefix lo hi i addr new
+  local name="$1" kind="$2" key="$3" by="$4" prefix lo hi i addr new old
   vpn_peers_check
   prefix="$(vpn_subnet_prefix "${VPN_SUBNET:-10.67.0.0/24}")"
   case "$kind" in
@@ -136,8 +144,13 @@ _vpn_peer_add_locked() {
   new="$(vpn_peers_json | NAME="$name" KIND="$kind" KEY="$key" ADDR="$addr" BY="$by" AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     yq -p json -o json '.peers += [{"name": strenv(NAME), "kind": strenv(KIND), "public_key": strenv(KEY), "address": strenv(ADDR), "created_at": strenv(AT), "created_by": strenv(BY)}]')" \
     || die "corrupt: could not update peers.json"
+  old="$(vpn_peers_json)"
   vpn_peers_write "$new"
-  vpn_audit add "$name" "$kind" "$by"
+  # No change without its audit line: put peers.json back.
+  if ! vpn_audit add "$name" "$kind" "$by"; then
+    vpn_peers_write "$old"
+    die "could not write ${VPN_DIR}/audit.log; profile '${name}' was not added"
+  fi
   printf '%s\n' "$addr"
 }
 
@@ -153,14 +166,18 @@ vpn_peer_add() {
 }
 
 _vpn_peer_remove_locked() {
-  local name="$1" by="$2" kind new
+  local name="$1" by="$2" kind new old
   vpn_peers_check
   kind="$(vpn_peers_json | NAME="$name" yq -p json '.peers[] | select(.name == strenv(NAME)) | .kind')"
   [[ -n "$kind" ]] || die "not_found: no profile named '${name}'"
   new="$(vpn_peers_json | NAME="$name" yq -p json -o json '.peers |= map(select(.name != strenv(NAME)))')" \
     || die "corrupt: could not update peers.json"
+  old="$(vpn_peers_json)"
   vpn_peers_write "$new"
-  vpn_audit remove "$name" "$kind" "$by"
+  if ! vpn_audit remove "$name" "$kind" "$by"; then
+    vpn_peers_write "$old"
+    die "could not write ${VPN_DIR}/audit.log; profile '${name}' was not removed"
+  fi
 }
 
 vpn_peer_remove() {
@@ -184,7 +201,7 @@ VPN_IF=wg-quarantine
 _vpn_port() { printf '%s' "${VPN_PORT:-51820}"; }
 _vpn_subnet() { printf '%s' "${VPN_SUBNET:-10.67.0.0/24}"; }
 _vpn_services() { printf '%s' "${VPN_SERVICES:-postgres:5432@quarantine-db,garage:3903@quarantine-garage-admin}"; }
-_vpn_gateway_ip() { printf '%s' "${VPN_GATEWAY_IP:-172.31.67.2}"; }
+_vpn_gateway_ip() { printf '%s' "${VPN_GATEWAY_IP:-10.67.255.2}"; }
 _vpn_http_port() { printf '%s' "${TRAEFIK_HTTP_PORT:-80}"; }
 _vpn_https_port() { printf '%s' "${TRAEFIK_HTTPS_PORT:-443}"; }
 _vpn_conf_path() { printf '%s' "${QUARANTINE_HOST_ROOT:-}/etc/wireguard/${VPN_IF}.conf"; }
@@ -397,9 +414,13 @@ _vpn_ufw_check() {
 # haproxy.cfg for the vpn-gateway: one plain TCP forward per VPN_SERVICES
 # entry. Container names are looked up through Docker's DNS, so a recreated
 # container's new address is picked up without restarting the gateway.
+# It listens only on its VPN address (VPN_GATEWAY_IP): the gateway also sits
+# on each service's network, and must not be a way from one to the other.
 vpn_gateway_render() {
-  local name port net svc
+  local name port net svc gw
   svc="$(vpn_services_parse "$(_vpn_services)")" || exit 1
+  gw="$(_vpn_gateway_ip)"
+  vpn_ip_to_int "$gw" >/dev/null || exit 1
   cat <<'CFG'
 global
     maxconn 256
@@ -415,8 +436,8 @@ resolvers docker
     hold valid 10s
 CFG
   while read -r name port net; do
-    printf '\nlisten %s-%s\n    bind *:%s\n    server s %s:%s resolvers docker init-addr none\n' \
-      "$name" "$port" "$port" "$net" "$port"
+    printf '\nlisten %s-%s\n    bind %s:%s\n    server s %s:%s resolvers docker init-addr none\n' \
+      "$name" "$port" "$gw" "$port" "$name" "$port"
   done <<< "$svc"
 }
 
@@ -531,7 +552,20 @@ _vpn_down_locked() {
     iptables -t "$table" -F "$chain" || die "firewall: could not flush ${chain}"
     iptables -t "$table" -X "$chain" || die "firewall: could not remove ${chain}"
   done < <(_vpn_chains)
+  _vpn_gateway_stop
   log "VPN down; profiles kept in ${VPN_DIR}"
+}
+
+# Stops the gateway container if there is one. Docker being down is only a
+# warning: the interface and rules are already gone, so nothing reaches it.
+# The next `quarantine start` with `vpn: true` starts it again.
+_vpn_gateway_stop() {
+  local gw=quarantine-vpn-gateway
+  if ! docker info >/dev/null 2>&1; then
+    warn "Docker is not reachable; could not check or stop ${gw}"
+  elif docker container inspect "$gw" >/dev/null 2>&1; then
+    docker stop "$gw" >/dev/null || warn "could not stop ${gw}"
+  fi
 }
 
 # Takes the interface and our rules away. Profiles and keys stay in VPN_DIR.
@@ -552,6 +586,8 @@ vpn_down() {
 #                         runs `quarantine vpn <args>` on the server, from a
 #                         container (the CI runner). Returns its status.
 
+# AllowedIPs includes ::/0 so a device's IPv6 traffic goes into the tunnel
+# (where it is dropped) instead of around it.
 vpn_render_profile() {
   local priv="$1" addr="$2" server_pub dns endpoint
   _vpn_need_key
@@ -560,7 +596,7 @@ vpn_render_profile() {
   dns="${dns// /}"; dns="${dns//,/, }"
   endpoint="$(_vpn_endpoint)"
   printf '[Interface]\nPrivateKey = %s\nAddress = %s/32\nDNS = %s\n\n' "$priv" "$addr" "$dns"
-  printf '[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n' \
+  printf '[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n' \
     "$server_pub" "$endpoint"
 }
 
@@ -584,7 +620,11 @@ vpn_profile_make() {
   priv="$(wg genkey)" && [[ -n "$priv" ]] || die "wg genkey failed"
   pub="$(printf '%s\n' "$priv" | wg pubkey)" && [[ -n "$pub" ]] || die "wg pubkey failed"
   addr="$(vpn_peer_add "$name" "$kind" "$pub" "$by")" || exit 1
-  profile="$(vpn_render_profile "$priv" "$addr")" || exit 1
+  # Nobody would ever have this key, so do not keep the peer.
+  if ! profile="$(vpn_render_profile "$priv" "$addr")"; then
+    (vpn_peer_remove "$name" "$by") || warn "could not undo profile '${name}'; remove it with: quarantine vpn remove ${name}"
+    die "could not make profile '${name}'; nothing was kept"
+  fi
   wg set "$VPN_IF" peer "$pub" allowed-ips "${addr}/32" \
     || warn "profile saved, but could not add it to the running VPN; run: quarantine vpn up"
   printf '%s\n' "$profile"
@@ -660,7 +700,11 @@ vpn_install() {
   fi
 
   # The vpn-ui container joins this group (by number) to reach the API socket.
-  if ! getent group quarantine-vpn >/dev/null; then
+  local gid
+  if gid="$(getent group quarantine-vpn | cut -d: -f3)" && [[ -n "$gid" ]]; then
+    [[ "$gid" == "$VPN_GID" ]] \
+      || die "group quarantine-vpn has GID ${gid}, but the VPN needs ${VPN_GID} (vpn-ui joins it by number); fix it with: groupmod -g ${VPN_GID} quarantine-vpn"
+  else
     groupadd -g "$VPN_GID" quarantine-vpn \
       || die "could not add group quarantine-vpn with GID ${VPN_GID} (is that GID taken?)"
   fi

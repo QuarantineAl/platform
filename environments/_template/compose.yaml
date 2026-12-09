@@ -45,6 +45,10 @@ include:
   # and uncomments this line ------------------------------------------------
   # - path: ../../infra/ci/github-runner/compose.yaml
 
+  # --- infra/vpn: the WireGuard VPN's gateway. Uncomment this line when you
+  # set `vpn: true` in manifest.yaml (see the VPN guide) -------------------
+  # - path: ../../infra/vpn/vpn-gateway/compose.yaml
+
   # --- apps/third-party: profile-gated, one profile per catalog.yaml entry
   - path: ../../apps/third-party/uptime-kuma/compose.yaml
   - path: ../../apps/third-party/portainer/compose.yaml

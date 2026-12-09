@@ -25,7 +25,8 @@ echo "wg $*" >> "$CALLS"
 case "$1" in
   genkey) echo "$PRIV" ;;
   pubkey) if [[ -t 0 ]]; then exit 1; fi
-          k="$(cat)"; if [[ "$k" == "$SERVER_KEY" ]]; then echo "$SERVER_PUB"; else echo "$PUB"; fi ;;
+          k="$(cat)"
+          if [[ "$k" == "$SERVER_KEY" ]]; then [[ "${FAKE_SERVER_PUB_FAIL:-}" == 1 ]] && exit 1; echo "$SERVER_PUB"; else echo "$PUB"; fi ;;
   show) printf 'SERVERPRIV\tSERVERPUB\t51820\toff\n'
         [[ -n "${FAKE_DUMP_PEER:-}" ]] && printf '%s\t(none)\t1.2.3.4:5555\t10.67.0.2/32\t%s\t%s\t%s\t25\n' "$FAKE_DUMP_PEER" "$FAKE_HANDSHAKE" "$FAKE_RX" "$FAKE_TX"
         exit 0 ;;
