@@ -545,11 +545,15 @@ vpn_render_profile() {
 # Inside the CI runner container, WireGuard and iptables would act on the
 # container, not the server. So run the same command on the server: a
 # throwaway container from our own image, in the server's namespaces
-# (nsenter into PID 1). Arguments go as separate words, never re-parsed.
+# (nsenter into PID 1). It runs this core's own quarantine, not
+# /usr/local/bin's: during a deploy the link still points at the old core.
+# /opt/quarantine is mounted at the same path in the runner, so the path
+# exists on the server. --log-driver none keeps a printed profile out of
+# Docker's log. Arguments go as separate words, never re-parsed.
 _vpn_on_host() {
   local image
   image="$(docker inspect --format '{{.Image}}' "$(hostname)" 2>&1)" && [[ -n "$image" ]] \
     || die "could not find this container's image to reach the server: ${image:-no image ID}"
-  docker run --rm --pull never --privileged --pid=host --net=host --entrypoint nsenter "$image" \
-    -t 1 -m -u -i -n -p -- /usr/local/bin/quarantine vpn "$@"
+  docker run --rm --pull never --log-driver none --privileged --pid=host --net=host --entrypoint nsenter "$image" \
+    -t 1 -m -u -i -n -p -- "${QUARANTINE_HOME}/bin/quarantine" vpn "$@"
 }

@@ -2748,7 +2748,8 @@ cmd_vpn_list() {
   now="$(date +%s)"
   while IFS=$'\t' read -r name kind addr created by pub; do
     [[ -n "$name" ]] || continue
-    lh="${hs[$pub]:-0}"; r="${rx[$pub]:-0}"; t="${tx[$pub]:-0}"
+    lh=0; r=0; t=0
+    if [[ -n "$pub" ]]; then lh="${hs[$pub]:-0}"; r="${rx[$pub]:-0}"; t="${tx[$pub]:-0}"; fi
     [[ "$lh" =~ ^[0-9]+$ ]] || lh=0
     [[ "$r" =~ ^[0-9]+$ ]] || r=0
     [[ "$t" =~ ^[0-9]+$ ]] || t=0

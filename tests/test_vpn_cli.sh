@@ -34,15 +34,26 @@ cat > "$fakes/docker" <<'FAKE'
 #!/usr/bin/env bash
 echo "docker $*" >> "$CALLS"
 case "$1" in
-  inspect) echo "sha256:ownimage" ;;
+  inspect) case "$*" in *State.Health*) echo healthy ;; *) echo "sha256:ownimage" ;; esac ;;
 esac
 exit 0
+FAKE
+# sops prints just the platform secrets `start` insists on.
+cat > "$fakes/sops" <<'FAKE'
+#!/usr/bin/env bash
+cat <<'YAML'
+core:
+  traefik: {cloudflare_api_token: t}
+  postgres: {admin_password: p}
+  zitadel: {masterkey: m, admin_password: a, db_password: d}
+  oauth2_proxy: {cookie_secret: c}
+YAML
 FAKE
 cat > "$fakes/qrencode" <<'FAKE'
 #!/usr/bin/env bash
 echo "qrencode $*" >> "$CALLS"
 FAKE
-for c in flock sops age-keygen iptables systemctl; do
+for c in flock age-keygen iptables systemctl; do
   printf '#!/usr/bin/env bash\necho "%s $*" >> "$CALLS"\nexit 0\n' "$c" > "$fakes/$c"
 done
 chmod +x "$fakes"/*
@@ -59,6 +70,7 @@ printf 'repo: %s\nenv: dev\ndomain: example.test\nemail: ops@example.test\n' "$r
 export QUARANTINE_VPN_DIR="$d/vpn"
 export QUARANTINE_IN_CONTAINER=0
 q="$repo/bin/quarantine"
+home="$(cd -P "$repo" && pwd)"
 
 # fresh — an empty, installed VPN state.
 fresh() {
@@ -151,14 +163,14 @@ test_vpn_cli_in_container() {
   fresh
   QUARANTINE_IN_CONTAINER=1 "$q" vpn up >/dev/null 2>&1 || fail "vpn up in a container failed"
   local log; log="$(cat "$CALLS")"
-  assert_contains "$log" "docker run --rm --pull never --privileged --pid=host --net=host --entrypoint nsenter" "runs on the host"
+  assert_contains "$log" "docker run --rm --pull never --log-driver none --privileged --pid=host --net=host --entrypoint nsenter" "runs on the host"
   assert_contains "$log" "sha256:ownimage" "uses its own image"
-  case "$log" in *"vpn up") ;; *) fail "last docker call does not end with 'vpn up': $log" ;; esac
+  case "$log" in *"-- $home/bin/quarantine vpn up") ;; *) fail "last docker call does not end with 'vpn up': $log" ;; esac
   if grep -qE '^(iptables|wg|systemctl) ' "$CALLS"; then fail "a local iptables/wg/systemctl call was made"; fi
   # Arguments are separate words, never re-parsed.
   : > "$CALLS"
   QUARANTINE_IN_CONTAINER=1 "$q" vpn add 'a b;c' --full >/dev/null 2>&1
-  assert_contains "$(cat "$CALLS")" "-- /usr/local/bin/quarantine vpn add a b;c --full" "arguments passed through"
+  assert_contains "$(cat "$CALLS")" "-- $home/bin/quarantine vpn add a b;c --full" "arguments passed through"
 }
 
 test_vpn_start_not_installed() {
@@ -169,6 +181,28 @@ test_vpn_start_not_installed() {
   out="$("$q" start 2>&1)" && fail "start succeeded without the VPN installed"
   assert_contains "$out" "quarantine vpn install" "start says what to run"
   if grep -q "compose up" "$CALLS"; then fail "compose was called before the check"; fi
+}
+
+test_vpn_start_in_container() {
+  fresh
+  printf 'vpn: true\napps: []\n' > "$repo/environments/dev/manifest.yaml"
+  printf 'services: {}\n' > "$repo/environments/dev/compose.yaml"
+  : > "$repo/environments/dev/secrets.sops.yaml"
+  mkdir -p "$d/keys" "$repo/provisioners"
+  : > "$d/keys/age-dev.txt"
+  for c in postgres zitadel; do printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/provisioners/$c.sh"; done
+  chmod +x "$repo"/provisioners/*.sh
+  local out
+  out="$(QUARANTINE_IN_CONTAINER=1 QUARANTINE_SKIP_RUNNER=true QUARANTINE_KEYS_DIR="$d/keys" "$q" start 2>&1)" \
+    || fail "start failed: $out"
+  local log up run
+  log="$(cat "$CALLS")"
+  up="$(grep -n 'compose.* up ' "$CALLS" | tail -n1 | cut -d: -f1)"
+  run="$(grep -n 'docker run .*nsenter' "$CALLS" | tail -n1 | cut -d: -f1)"
+  [[ -n "$up" && -n "$run" ]] || fail "no compose up or helper call in: $log"
+  (( run > up )) || fail "vpn up ran before the apps were up"
+  assert_contains "$log" "-- $home/bin/quarantine vpn up" "start runs vpn up on the server"
+  if grep -qE '^(iptables|wg|systemctl) ' "$CALLS"; then fail "a local iptables/wg call was made"; fi
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_vpn_'); do "$t"; done
