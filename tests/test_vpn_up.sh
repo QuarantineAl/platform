@@ -4,14 +4,14 @@
 #
 # Nothing touches the real host: fake wg, wg-quick, systemctl, iptables, ip
 # and ufw on PATH log their calls, and QUARANTINE_HOST_ROOT points /etc at a
-# scratch folder. The fake iptables keeps its rules in a file, so -C, -S and
-# -D answer like the real one. FAKE_* variables change what the fakes report.
+# scratch folder. The fake iptables and iptables-restore keep their rules in
+# order in a file, so -I, -C, -S and -D answer like the real ones. FAKE_* variables change what the fakes report.
 source "$(dirname "$0")/helpers.sh"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 source "$root/lib/common.sh"
 source "$root/lib/vpn.sh"
 base="$(cd -P "$HARNESS_TMP" && pwd)"
-unset VPN_PORT VPN_SUBNET VPN_SERVICES VPN_GATEWAY_IP
+unset VPN_PORT VPN_SUBNET VPN_SERVICES VPN_GATEWAY_IP TRAEFIK_HTTP_PORT TRAEFIK_HTTPS_PORT
 KEY_A="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 SERVER_KEY="SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS="
 KEY_B="BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
@@ -22,41 +22,81 @@ export CALLS="$base/calls.log"
 
 cat > "$fakes/iptables" <<'EOF'
 #!/usr/bin/env bash
-# Rules are kept as "<table> <chain> <args>" lines in $FAKE_FW/rules, chains
-# as "<table> <chain>" lines in $FAKE_FW/chains. Tests may seed rules with
-# a quoted comment, as -S prints it on some builds.
+# Rules are kept in order as "<table> <chain> <args>" lines in
+# $FAKE_FW/rules, user chains as "<table> <chain>" lines in $FAKE_FW/chains.
+# Tests may seed a rule with a quoted comment, as -S prints it on some
+# builds; quotes are display only, so -C/-D compare without them.
+# FAKE_NO_DOCKER_USER=1: Docker's DOCKER-USER chain does not exist.
 echo "iptables $*" >> "$CALLS"
-mkdir -p "$FAKE_FW"; touch "$FAKE_FW/rules" "$FAKE_FW/chains"
+touch "$FAKE_FW/rules" "$FAKE_FW/chains"
 table=filter
 [[ "$1" == "-t" ]] && { table="$2"; shift 2; }
 op="$1" chain="$2"; shift 2
-[[ "$op" == "-I" && "${1:-}" =~ ^[0-9]+$ ]] && shift
+pos=""
+[[ ("$op" == "-I" || "$op" == "-D") && "${1:-}" =~ ^[0-9]+$ ]] && { pos="$1"; shift; }
 line="$table $chain $*"
-# Quotes around a comment are display only: -C/-D compare without them.
-plain() { sed 's/"//g' "$FAKE_FW/rules"; }
-builtin_chain() { [[ "$1" =~ ^(INPUT|FORWARD|OUTPUT|PREROUTING|POSTROUTING|DOCKER-USER)$ ]]; }
-exists() { builtin_chain "$chain" || grep -qxF "$table $chain" "$FAKE_FW/chains"; }
+builtin_chain() {
+  [[ "$chain" =~ ^(INPUT|FORWARD|OUTPUT|PREROUTING|POSTROUTING)$ ]] \
+    || [[ "$chain" == DOCKER-USER && "${FAKE_NO_DOCKER_USER:-}" != 1 ]]
+}
+exists() { builtin_chain || grep -qxF "$table $chain" "$FAKE_FW/chains"; }
+save() { mv "$FAKE_FW/t" "$FAKE_FW/rules"; }
 case "$op" in
   -N) exists && exit 1; echo "$table $chain" >> "$FAKE_FW/chains" ;;
   -L) exists ;;
-  -F) exists || exit 1; grep -v "^$table $chain " "$FAKE_FW/rules" > "$FAKE_FW/t"; mv "$FAKE_FW/t" "$FAKE_FW/rules" ;;
+  -F) exists || exit 1; grep -v "^$table $chain " "$FAKE_FW/rules" > "$FAKE_FW/t"; save ;;
   -X) exists || exit 1; grep -vxF "$table $chain" "$FAKE_FW/chains" > "$FAKE_FW/t"; mv "$FAKE_FW/t" "$FAKE_FW/chains" ;;
-  -A|-I) exists || exit 1; echo "$line" >> "$FAKE_FW/rules" ;;
-  -C) plain | grep -qxF "$line" ;;
-  -D) plain | grep -qxF "$line" || exit 1
-      awk -v l="$line" '{ p = $0; gsub(/"/, "", p) } !done && p == l { done = 1; next } { print }' "$FAKE_FW/rules" > "$FAKE_FW/t"
-      mv "$FAKE_FW/t" "$FAKE_FW/rules" ;;
-  -S) grep "^$table $chain " "$FAKE_FW/rules" | sed "s/^$table $chain /-A $chain /" ;;
+  -A) exists || exit 1; echo "$line" >> "$FAKE_FW/rules" ;;
+  -I) exists || exit 1
+      awk -v l="$line" -v c="$table $chain " -v p="${pos:-1}" '
+        index($0, c) == 1 { n++; if (n == p) { print l; done = 1 } }
+        { print } END { if (!done) print l }' "$FAKE_FW/rules" > "$FAKE_FW/t"; save ;;
+  -C) sed 's/"//g' "$FAKE_FW/rules" | grep -qxF "$line" ;;
+  -D) exists || exit 1
+      awk -v l="$line" -v c="$table $chain " -v p="$pos" '
+        { q = $0; gsub(/"/, "", q) }
+        index($0, c) == 1 { n++ }
+        !done && ((p != "" && index($0, c) == 1 && n == p) || (p == "" && q == l)) { done = 1; next }
+        { print } END { exit !done }' "$FAKE_FW/rules" > "$FAKE_FW/t" || exit 1
+      save ;;
+  -S) exists || exit 1
+      if builtin_chain; then echo "-P $chain ACCEPT"; else echo "-N $chain"; fi
+      grep "^$table $chain " "$FAKE_FW/rules" | sed "s/^$table $chain /-A $chain /" ;;
   *) exit 2 ;;
 esac
+EOF
+cat > "$fakes/iptables-restore" <<'EOF'
+#!/usr/bin/env bash
+# Loads "*table / :CHAIN / -A CHAIN args / COMMIT" input into the same files
+# as the fake iptables, all at COMMIT. Declaring a chain flushes it.
+# FAKE_RESTORE_FAIL=1 makes it fail without changing anything.
+echo "iptables-restore $*" >> "$CALLS"
+touch "$FAKE_FW/rules" "$FAKE_FW/chains"
+input="$(cat)"
+printf '%s\n' "$input" >> "$FAKE_FW/restore.log"
+[[ "${FAKE_RESTORE_FAIL:-}" == 1 ]] && exit 1
+[[ "$*" == "--noflush" ]] || exit 2
+cp "$FAKE_FW/rules" "$FAKE_FW/r.new"; cp "$FAKE_FW/chains" "$FAKE_FW/c.new"
+while IFS= read -r l; do
+  case "$l" in
+    \**) table="${l#\*}" ;;
+    :*) chain="${l#:}"; chain="${chain%% *}"
+        grep -qxF "$table $chain" "$FAKE_FW/c.new" || echo "$table $chain" >> "$FAKE_FW/c.new"
+        grep -v "^$table $chain " "$FAKE_FW/r.new" > "$FAKE_FW/t"; mv "$FAKE_FW/t" "$FAKE_FW/r.new" ;;
+    "-A "*) rest="${l#-A }"; echo "$table $rest" >> "$FAKE_FW/r.new" ;;
+    COMMIT) mv "$FAKE_FW/r.new" "$FAKE_FW/rules"; mv "$FAKE_FW/c.new" "$FAKE_FW/chains"
+            cp "$FAKE_FW/rules" "$FAKE_FW/r.new"; cp "$FAKE_FW/chains" "$FAKE_FW/c.new" ;;
+    *) exit 2 ;;
+  esac
+done <<< "$input"
 EOF
 cat > "$fakes/systemctl" <<'EOF'
 #!/usr/bin/env bash
 echo "systemctl $*" >> "$CALLS"
 case "$*" in
   "is-active --quiet wg-quick@wg-quarantine") [[ -e "$FAKE_FW/wg-up" ]] ;;
-  "enable --now wg-quick@wg-quarantine") touch "$FAKE_FW/wg-up" ;;
-  "disable --now wg-quick@wg-quarantine") rm -f "$FAKE_FW/wg-up" ;;
+  "start wg-quick@wg-quarantine"|"restart wg-quick@wg-quarantine") touch "$FAKE_FW/wg-up" ;;
+  "stop wg-quick@wg-quarantine") rm -f "$FAKE_FW/wg-up" ;;
 esac
 EOF
 cat > "$fakes/wg" <<'EOF'
@@ -76,6 +116,9 @@ case "$*" in
   "-4 route") printf '%s\n' "default via 65.75.201.1 dev eth0 proto static" \
                 "172.17.0.0/16 dev docker0 proto kernel scope link src 172.17.0.1" \
                 ${FAKE_ROUTE:+"$FAKE_ROUTE"} ;;
+  "-4 -o addr show dev wg-quarantine")
+    [[ -e "$FAKE_FW/wg-up" ]] || exit 1
+    echo "9: wg-quarantine    inet ${FAKE_WG_ADDR:-10.67.0.1/24} scope global wg-quarantine" ;;
   "-4 -o addr show dev eth0") echo "2: eth0    inet 65.75.201.87/32 scope global eth0\\       valid_lft forever" ;;
   *) exit 1 ;;
 esac
@@ -88,13 +131,16 @@ EOF
 chmod +x "$fakes"/*
 PATH="$fakes:$PATH"
 
+# order_of <pattern> — line numbers in the call log matching an ERE.
+order_of() { grep -nE -- "$1" "$CALLS" | cut -d: -f1; }
+
 # fresh — new scratch host root, state dir and fake firewall; two profiles
 # (one of each kind) and a server key.
 fresh() {
   local d
   d="$(mktemp -d "$base/host.XXXXXX")"
   export QUARANTINE_HOST_ROOT="$d/root" VPN_DIR="$d/vpn" FAKE_FW="$d/fw"
-  unset FAKE_ROUTE FAKE_UFW
+  unset FAKE_ROUTE FAKE_UFW FAKE_NO_DOCKER_USER FAKE_RESTORE_FAIL FAKE_WG_ADDR
   mkdir -p "$VPN_DIR" "$QUARANTINE_HOST_ROOT" "$FAKE_FW"
   printf '%s\n' "$SERVER_KEY" > "$VPN_DIR/server.key"
   cat > "$VPN_DIR/peers.json" <<JSON
@@ -158,12 +204,18 @@ test_vpn_rules_internet_only() {
   [[ "$a" -gt 0 && "$b" -gt 0 && "$c" -gt 0 ]] || fail "missing rules: 443=$a drop=$b out=$c"
   (( a < b )) || fail "443 accept ($a) must come before the internet-only drops ($b)"
   local net n
-  for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16; do
+  for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10; do
     n="$(line_of "$rules" "filter QUARANTINE-VPN-FWD -s 10.67.0.128/25 -d $net -j DROP")"
     [[ "$n" -gt 0 ]] || fail "no internet-only drop for $net"
     (( n < c )) || fail "drop for $net ($n) must come before -o eth0 accept ($c)"
   done
+  # Cloud metadata (link-local): dropped for the whole subnet, both kinds.
+  n="$(line_of "$rules" "filter QUARANTINE-VPN-FWD -s 10.67.0.0/24 -d 169.254.0.0/16 -j DROP")"
+  [[ "$n" -gt 0 ]] || fail "no link-local drop for the whole subnet"
+  (( n < c )) || fail "link-local drop ($n) must come before -o eth0 accept ($c)"
   assert_contains "$rules" "filter QUARANTINE-VPN-FWD -s 10.67.0.0/24 -m conntrack --ctorigdst 65.75.201.87 --ctorigdstport 80 -j ACCEPT" "port 80"
+  assert_eq $'filter QUARANTINE-VPN-OUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\nfilter QUARANTINE-VPN-OUT -j DROP' \
+    "$(grep ' QUARANTINE-VPN-OUT ' <<< "$rules")" "OUT: containers only answer peers"
   assert_contains "$rules" "nat QUARANTINE-VPN-NAT -s 10.67.0.0/24 -o eth0 -j MASQUERADE" "masquerade"
   assert_eq "filter QUARANTINE-VPN-FWD -j DROP" "$(grep ' QUARANTINE-VPN-FWD ' <<< "$rules" | tail -1)" "FWD ends in DROP"
   assert_eq $'filter QUARANTINE-VPN-IN -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\nfilter QUARANTINE-VPN-IN -j DROP' \
@@ -184,6 +236,10 @@ test_vpn_rules_full() {
   rules="$(VPN_SUBNET=10.9.9.0/24 VPN_SERVICES=db:15432@n VPN_GATEWAY_IP=172.31.99.2 vpn_firewall_rules ens3 1.2.3.4)"
   assert_contains "$rules" "nat QUARANTINE-VPN-DNAT -i wg-quarantine -s 10.9.9.0/25 -d 10.9.9.1 -p tcp --dport 15432 -j DNAT --to-destination 172.31.99.2:15432" "settings from env"
   assert_contains "$rules" "nat QUARANTINE-VPN-NAT -s 10.9.9.0/24 -o ens3 -j MASQUERADE" "subnet from env"
+  rules="$(TRAEFIK_HTTP_PORT=8080 TRAEFIK_HTTPS_PORT=8443 vpn_firewall_rules eth0 1.2.3.4)"
+  assert_contains "$rules" "--ctorigdst 1.2.3.4 --ctorigdstport 8080 -j ACCEPT" "http port from env"
+  assert_contains "$rules" "--ctorigdst 1.2.3.4 --ctorigdstport 8443 -j ACCEPT" "https port from env"
+  if grep -q 'ctorigdstport 443 ' <<< "$rules"; then fail "443 hardcoded"; fi
 }
 
 test_vpn_up_idempotent() {
@@ -192,17 +248,82 @@ test_vpn_up_idempotent() {
   (vpn_up) >/dev/null 2>&1 || fail "second vpn up failed"
   local jump
   for jump in "-t filter -I DOCKER-USER 1 -i wg-quarantine -m comment --comment quarantine-vpn -j QUARANTINE-VPN-FWD" \
+              "-t filter -I DOCKER-USER 1 -o wg-quarantine -m comment --comment quarantine-vpn -j QUARANTINE-VPN-OUT" \
               "-t filter -I INPUT 1 -i wg-quarantine -m comment --comment quarantine-vpn -j QUARANTINE-VPN-IN" \
               "-t nat -I PREROUTING 1 -i wg-quarantine -m comment --comment quarantine-vpn -j QUARANTINE-VPN-DNAT" \
               "-t nat -I POSTROUTING 1 -s 10.67.0.0/24 -m comment --comment quarantine-vpn -j QUARANTINE-VPN-NAT"; do
     assert_eq "1" "$(grep -cxF -- "iptables $jump" "$CALLS")" "jump added once: $jump"
   done
-  assert_eq "1" "$(grep -c '^systemctl enable --now wg-quick@wg-quarantine$' "$CALLS")" "enabled once"
+  assert_eq "1" "$(grep -c '^systemctl start wg-quick@wg-quarantine$' "$CALLS")" "started once"
+  if grep -q '^systemctl enable' "$CALLS"; then fail "interface enabled at boot"; fi
+  assert_eq "4" "$(grep -c '^iptables-restore --noflush$' "$CALLS")" "one restore per table (filter, nat) per run"
   assert_eq "1" "$(grep -c '^wg syncconf wg-quarantine ' "$CALLS")" "second run syncs"
   assert_eq "600" "$(mode "$(conf_path)")" "conf mode"
-  # The chains hold exactly one copy of the rules after two runs.
-  assert_eq "$(vpn_firewall_rules eth0 65.75.201.87)" \
-    "$(grep ' QUARANTINE-VPN-' "$FAKE_FW/rules" | grep -v 'comment quarantine-vpn')" "chains refilled, not doubled"
+  # Each chain holds exactly one copy of its rules, in order, after two runs.
+  local rules chain
+  rules="$(vpn_firewall_rules eth0 65.75.201.87)"
+  for chain in FWD IN OUT DNAT NAT; do
+    assert_eq "$(grep " QUARANTINE-VPN-$chain " <<< "$rules")" \
+      "$(grep "^[a-z]* QUARANTINE-VPN-$chain " "$FAKE_FW/rules")" "chain $chain refilled, not doubled"
+  done
+  # The restore input declares (so flushes) each of our chains.
+  grep -qx ':QUARANTINE-VPN-FWD - \[0:0\]' "$FAKE_FW/restore.log" || fail "restore does not flush FWD"
+}
+
+# Fail closed: the firewall (chains and every jump) is in place before the
+# interface starts.
+test_vpn_up_order() {
+  fresh
+  (vpn_up) >/dev/null 2>&1 || fail "vpn up failed"
+  local start last_jump last_restore
+  start="$(order_of '^systemctl start wg-quick@wg-quarantine$')"
+  last_jump="$(order_of '^iptables .* -I ' | tail -1)"
+  last_restore="$(order_of '^iptables-restore' | tail -1)"
+  [[ -n "$start" && -n "$last_jump" && -n "$last_restore" ]] || fail "missing calls: start=$start jump=$last_jump restore=$last_restore"
+  (( start > last_jump && start > last_restore )) || fail "interface started ($start) before the firewall (jump $last_jump, restore $last_restore)"
+  # The jump to OUT is in place too.
+  grep -qxF "filter DOCKER-USER -o wg-quarantine -m comment --comment quarantine-vpn -j QUARANTINE-VPN-OUT" "$FAKE_FW/rules" \
+    || fail "no OUT jump: $(cat "$FAKE_FW/rules")"
+}
+
+test_vpn_up_firewall_fails() {
+  local out
+  fresh
+  export FAKE_NO_DOCKER_USER=1
+  out="$( (vpn_up) 2>&1)" && fail "vpn up without DOCKER-USER succeeded"
+  assert_contains "$out" "DOCKER-USER" "names the missing chain"
+  if grep -q '^systemctl start\|^systemctl restart\|^wg syncconf' "$CALLS"; then fail "interface started although the firewall failed"; fi
+  [[ ! -e "$(conf_path)" ]] || fail "conf written although the firewall failed"
+  fresh
+  export FAKE_RESTORE_FAIL=1
+  out="$( (vpn_up) 2>&1)" && fail "vpn up with a failing restore succeeded"
+  if grep -q '^systemctl start' "$CALLS"; then fail "interface started although restore failed"; fi
+  if grep -q '^iptables .* -I ' "$CALLS"; then fail "jumps added although restore failed"; fi
+}
+
+# A jump pushed down by someone else's rule is moved back to the top.
+test_vpn_up_jump_position() {
+  fresh
+  (vpn_up) >/dev/null 2>&1 || fail "vpn up failed"
+  iptables -I INPUT 1 -i eth0 -j ACCEPT
+  iptables -I DOCKER-USER 1 -j RETURN
+  (vpn_up) >/dev/null 2>&1 || fail "second vpn up failed"
+  assert_eq "-A INPUT -i wg-quarantine -m comment --comment quarantine-vpn -j QUARANTINE-VPN-IN" \
+    "$(iptables -S INPUT | sed -n 2p)" "INPUT jump back at the top"
+  assert_eq "1" "$(grep -c 'QUARANTINE-VPN-IN$' "$FAKE_FW/rules")" "one INPUT jump"
+  assert_eq $'-A DOCKER-USER -i wg-quarantine -m comment --comment quarantine-vpn -j QUARANTINE-VPN-FWD\n-A DOCKER-USER -o wg-quarantine -m comment --comment quarantine-vpn -j QUARANTINE-VPN-OUT\n-A DOCKER-USER -j RETURN' \
+    "$(iptables -S DOCKER-USER | tail -n +2)" "DOCKER-USER jumps on top, once each"
+  grep -qxF "filter INPUT -i eth0 -j ACCEPT" "$FAKE_FW/rules" || fail "other rule removed"
+}
+
+# Changing the subnet needs a restart: syncconf can't change the address.
+test_vpn_up_address_change() {
+  fresh
+  (vpn_up) >/dev/null 2>&1 || fail "vpn up failed"
+  export FAKE_WG_ADDR=10.9.9.1/24
+  (vpn_up) >/dev/null 2>&1 || fail "second vpn up failed"
+  grep -qx 'systemctl restart wg-quick@wg-quarantine' "$CALLS" || fail "no restart after an address change"
+  if grep -q '^wg syncconf' "$CALLS"; then fail "syncconf used for an address change"; fi
 }
 
 test_vpn_up_not_installed() {
@@ -221,8 +342,14 @@ test_vpn_up_ufw_closed() {
   out="$( (vpn_up) 2>&1)" && fail "vpn up with closed ufw succeeded"
   assert_contains "$out" "ufw allow 51820/udp" "ufw hint"
   if grep -q '^iptables .*-I ' "$CALLS"; then fail "firewall changed although ufw is closed"; fi
-  export FAKE_UFW=$'Status: active\n\nTo                         Action      From\n--                         ------      ----\n51820/udp                  ALLOW       Anywhere'
-  (vpn_up) >/dev/null 2>&1 || fail "vpn up with the port allowed failed"
+  export FAKE_UFW=$'Status: active\n\nTo                         Action      From\n--                         ------      ----\n51820/tcp                  ALLOW       Anywhere'
+  out="$( (vpn_up) 2>&1)" && fail "vpn up with only tcp allowed succeeded"
+  local rule
+  for rule in "51820/udp                  ALLOW       Anywhere" "51820                      ALLOW       Anywhere"; do
+    fresh
+    export FAKE_UFW=$'Status: active\n\nTo                         Action      From\n--                         ------      ----\n'"$rule"
+    (vpn_up) >/dev/null 2>&1 || fail "vpn up with '$rule' failed"
+  done
 }
 
 test_vpn_up_subnet_clash() {
@@ -246,10 +373,26 @@ test_vpn_down() {
   if grep -q 'quarantine-vpn' "$FAKE_FW/rules"; then fail "jumps left: $(cat "$FAKE_FW/rules")"; fi
   if grep -q 'QUARANTINE-VPN' "$FAKE_FW/chains"; then fail "chains left: $(cat "$FAKE_FW/chains")"; fi
   [[ ! -s "$FAKE_FW/rules" ]] || fail "rules left: $(cat "$FAKE_FW/rules")"
-  grep -qx 'systemctl disable --now wg-quick@wg-quarantine' "$CALLS" || fail "interface not disabled"
+  local stop first_d
+  stop="$(order_of '^systemctl stop wg-quick@wg-quarantine$')"
+  first_d="$(order_of '^iptables .* -[DFX] ' | head -1)"
+  [[ -n "$stop" && -n "$first_d" ]] || fail "missing calls: stop=$stop delete=$first_d"
+  (( stop < first_d )) || fail "rules removed ($first_d) before the interface stopped ($stop)"
+  grep -qx 'systemctl disable wg-quick@wg-quarantine' "$CALLS" || fail "older boot enable not undone"
   [[ -f "$VPN_DIR/peers.json" ]] || fail "peers.json removed"
   [[ -f "$VPN_DIR/server.key" ]] || fail "server.key removed"
   (vpn_down) >/dev/null 2>&1 || fail "second vpn down failed"
+}
+
+test_vpn_down_locked() {
+  fresh
+  local out
+  ( flock 9; sleep 8 ) 9>"$VPN_DIR/.lock" &
+  sleep 0.5
+  out="$( (vpn_down) 2>&1)" && fail "vpn down succeeded while locked"
+  assert_contains "$out" "busy:" "down waits for the lock"
+  if grep -q '^systemctl stop' "$CALLS"; then fail "stopped without the lock"; fi
+  kill %1 2>/dev/null; wait 2>/dev/null
 }
 
 # A jump left from an older VPN_SUBNET is found by its tag (quoted or not).

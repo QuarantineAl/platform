@@ -185,6 +185,8 @@ _vpn_port() { printf '%s' "${VPN_PORT:-51820}"; }
 _vpn_subnet() { printf '%s' "${VPN_SUBNET:-10.67.0.0/24}"; }
 _vpn_services() { printf '%s' "${VPN_SERVICES:-postgres:5432@quarantine-db,garage:3903@quarantine-garage-admin}"; }
 _vpn_gateway_ip() { printf '%s' "${VPN_GATEWAY_IP:-172.31.67.2}"; }
+_vpn_http_port() { printf '%s' "${TRAEFIK_HTTP_PORT:-80}"; }
+_vpn_https_port() { printf '%s' "${TRAEFIK_HTTPS_PORT:-443}"; }
 _vpn_conf_path() { printf '%s' "${QUARANTINE_HOST_ROOT:-}/etc/wireguard/${VPN_IF}.conf"; }
 
 # The server key, peers' public keys and addresses all end up in a config
@@ -219,23 +221,27 @@ vpn_render_server_conf() {
   done < <(vpn_peers_json | yq -p json '.peers[] | [.name, .kind, .public_key, .address] | @tsv')
 }
 
-# Prints one rule per line as "<table> <chain> <iptables args>", in the order
-# they are appended. vpn_up applies each as `iptables -t <table> -A <chain> <args>`.
-# Full profiles are the lower half of the subnet, internet-only the upper.
+# Prints one rule per line as "<table> <chain> <iptables args>", in order.
+# vpn_up loads them per table with iptables-restore (each line becomes
+# `-A <chain> <args>`). Full profiles are the lower half of the subnet,
+# internet-only the upper.
 vpn_firewall_rules() {
-  local wan="$1" public_ip="$2" prefix subnet gw full net ports="" sep="" svc entry container port network
+  local wan="$1" public_ip="$2" prefix subnet gw full net ports="" sep="" svc entry container port network web
   [[ "$wan" =~ ^[A-Za-z0-9_.@-]+$ ]] || die "'${wan}' is not a network interface name"
   vpn_ip_to_int "$public_ip" >/dev/null || exit 1
   subnet="$(_vpn_subnet)"
   prefix="$(vpn_subnet_prefix "$subnet")" || exit 1
   gw="$(_vpn_gateway_ip)"
   vpn_ip_to_int "$gw" >/dev/null || exit 1
+  for web in "$(_vpn_http_port)" "$(_vpn_https_port)"; do
+    [[ "$web" =~ ^[0-9]{1,5}$ ]] || die "TRAEFIK_HTTP_PORT / TRAEFIK_HTTPS_PORT must be port numbers, got '${web}'"
+  done
   full="${prefix}.0/25"
   svc="$(vpn_services_parse "$(_vpn_services)")" || exit 1
   local -a services=()
   mapfile -t services <<< "$svc"
 
-  local dnat="nat QUARANTINE-VPN-DNAT" fwd="filter QUARANTINE-VPN-FWD" in="filter QUARANTINE-VPN-IN"
+  local dnat="nat QUARANTINE-VPN-DNAT" fwd="filter QUARANTINE-VPN-FWD" in="filter QUARANTINE-VPN-IN" out="filter QUARANTINE-VPN-OUT"
   for entry in "${services[@]}"; do
     read -r container port network <<< "$entry"
     echo "$dnat -i ${VPN_IF} -s ${full} -d ${prefix}.1 -p tcp --dport ${port} -j DNAT --to-destination ${gw}:${port}"
@@ -244,11 +250,13 @@ vpn_firewall_rules() {
   echo "nat QUARANTINE-VPN-NAT -s ${subnet} -o ${wan} -j MASQUERADE"
 
   echo "$fwd -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
-  # The org's websites: Docker DNATs the public IP's 80/443 to Traefik, so
-  # these leave on a Docker bridge, not the WAN. Both kinds get them.
-  echo "$fwd -s ${subnet} -m conntrack --ctorigdst ${public_ip} --ctorigdstport 80 -j ACCEPT"
-  echo "$fwd -s ${subnet} -m conntrack --ctorigdst ${public_ip} --ctorigdstport 443 -j ACCEPT"
-  for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16; do
+  # Link-local holds the cloud metadata service: no profile reaches it.
+  echo "$fwd -s ${subnet} -d 169.254.0.0/16 -j DROP"
+  # The org's websites: Docker DNATs the public IP's web ports to Traefik,
+  # so these leave on a Docker bridge, not the WAN. Both kinds get them.
+  echo "$fwd -s ${subnet} -m conntrack --ctorigdst ${public_ip} --ctorigdstport $(_vpn_http_port) -j ACCEPT"
+  echo "$fwd -s ${subnet} -m conntrack --ctorigdst ${public_ip} --ctorigdstport $(_vpn_https_port) -j ACCEPT"
+  for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10; do
     echo "$fwd -s ${prefix}.128/25 -d ${net} -j DROP"
   done
   echo "$fwd -s ${full} -d ${gw} -p tcp -m multiport --dports ${ports} -j ACCEPT"
@@ -258,39 +266,84 @@ vpn_firewall_rules() {
   # Nothing on the host itself (SSH, the Docker API, ...) over the VPN.
   echo "$in -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
   echo "$in -j DROP"
+
+  # Containers may answer peers but never open connections to them.
+  echo "$out -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
+  echo "$out -j DROP"
 }
 
-# Our four jumps from the built-in chains, as "<table> <chain> <args>".
+# Our jumps from the built-in chains, as "<table> <chain> <args>".
 _vpn_jumps() {
   local tag="-m comment --comment quarantine-vpn"
   echo "filter DOCKER-USER -i ${VPN_IF} ${tag} -j QUARANTINE-VPN-FWD"
+  echo "filter DOCKER-USER -o ${VPN_IF} ${tag} -j QUARANTINE-VPN-OUT"
   echo "filter INPUT -i ${VPN_IF} ${tag} -j QUARANTINE-VPN-IN"
   echo "nat PREROUTING -i ${VPN_IF} ${tag} -j QUARANTINE-VPN-DNAT"
   echo "nat POSTROUTING -s $(_vpn_subnet) ${tag} -j QUARANTINE-VPN-NAT"
 }
 
 _vpn_chains() {
-  printf '%s\n' "filter QUARANTINE-VPN-FWD" "filter QUARANTINE-VPN-IN" \
+  printf '%s\n' "filter QUARANTINE-VPN-FWD" "filter QUARANTINE-VPN-IN" "filter QUARANTINE-VPN-OUT" \
     "nat QUARANTINE-VPN-DNAT" "nat QUARANTINE-VPN-NAT"
 }
 
-# _vpn_drop_jumps [keep] — deletes jumps tagged quarantine-vpn from the
-# built-in chains, except the ones listed in <keep> (lines of _vpn_jumps).
-# Found by tag, so a jump from an old VPN_SUBNET goes too.
-_vpn_drop_jumps() {
-  local keep="${1:-}" table_chain table chain rule
-  local -a args
+# _vpn_restore_input <table> <rules> — iptables-restore input for our chains
+# in one table. Declaring a chain flushes it, so with --noflush the chains
+# are swapped in one step and nothing else in the table changes.
+_vpn_restore_input() {
+  local want="$1" rules="$2" table chain rest
+  printf '*%s\n' "$want"
+  while read -r table chain; do
+    [[ "$table" == "$want" ]] && printf ':%s - [0:0]\n' "$chain"
+  done < <(_vpn_chains)
+  while read -r table chain rest; do
+    [[ "$table" == "$want" ]] && printf -- '-A %s %s\n' "$chain" "$rest"
+  done <<< "$rules"
+  printf 'COMMIT\n'
+}
+
+# _vpn_chain_rules <table> <chain> — the chain's rules as args, in order
+# (quotes dropped: some builds print the comment quoted). Fails if no chain.
+_vpn_chain_rules() {
+  local rules
+  rules="$(iptables -t "$1" -S "$2" 2>/dev/null)" || return 1
+  rules="${rules//\"/}"
+  grep "^-A $2 " <<< "$rules" | sed "s/^-A $2 //" || true
+}
+
+_vpn_tagged() { [[ " $1 " == *" --comment quarantine-vpn "* ]]; }
+
+# _vpn_sync_jumps <jumps> — makes our tagged jumps in each built-in chain
+# exactly <jumps> (lines of _vpn_jumps; empty removes them all), at the top
+# of the chain. New ones go in before old ones are deleted (by number,
+# from the bottom), so there is never a moment without them.
+_vpn_sync_jumps() {
+  local jumps="$1" table_chain table chain want have k n rule i
+  local -a args nums
   for table_chain in "filter DOCKER-USER" "filter INPUT" "nat PREROUTING" "nat POSTROUTING"; do
     read -r table chain <<< "$table_chain"
-    iptables -t "$table" -L "$chain" -n >/dev/null 2>&1 || continue
+    want="$(grep "^${table} ${chain} " <<< "$jumps" | sed "s/^${table} ${chain} //" || true)"
+    k=0; [[ -n "$want" ]] && k="$(wc -l <<< "$want")"
+    if ! have="$(_vpn_chain_rules "$table" "$chain")"; then
+      (( k == 0 )) && continue
+      die "firewall: chain ${chain} is missing (is Docker running?)"
+    fi
+    if (( k > 0 )) && [[ "$(head -n "$k" <<< "$have" | sort)" != "$(sort <<< "$want")" ]]; then
+      while IFS= read -r rule; do
+        read -ra args <<< "$rule"
+        iptables -t "$table" -I "$chain" 1 "${args[@]}" || die "firewall: could not add the jump from ${chain}"
+      done < <(awk '{ l[NR] = $0 } END { for (i = NR; i > 0; i--) print l[i] }' <<< "$want")
+      have="$(_vpn_chain_rules "$table" "$chain")" || die "firewall: could not read ${chain}"
+    fi
+    n=0; nums=()
     while IFS= read -r rule; do
-      # Some iptables builds print the comment in quotes.
-      rule="${rule//\"/}"
-      [[ "$rule " == *" --comment quarantine-vpn "* ]] || continue
-      grep -qxF -- "${table} ${chain} ${rule#"-A ${chain} "}" <<< "$keep" && continue
-      read -ra args <<< "${rule#"-A ${chain} "}"
-      iptables -t "$table" -D "$chain" "${args[@]}" || die "firewall: could not remove '${rule}'"
-    done < <(iptables -t "$table" -S "$chain")
+      [[ -n "$rule" ]] || continue
+      n=$((n + 1))
+      (( n > k )) && _vpn_tagged "$rule" && nums+=("$n")
+    done <<< "$have"
+    for (( i = ${#nums[@]} - 1; i >= 0; i-- )); do
+      iptables -t "$table" -D "$chain" "${nums[i]}" || die "firewall: could not remove an old jump from ${chain}"
+    done
   done
 }
 
@@ -329,23 +382,26 @@ _vpn_wan() {
   printf '%s %s' "$wan" "$ip"
 }
 
-# With ufw active, WireGuard's UDP port must be allowed. We never change ufw.
+# With ufw active, WireGuard's UDP port must be allowed ("51820" or
+# "51820/udp"). We never change ufw.
 _vpn_ufw_check() {
   local port status
   port="$(_vpn_port)"
   command -v ufw >/dev/null 2>&1 || return 0
   status="$(ufw status 2>/dev/null)" || return 0
   grep -q '^Status: active' <<< "$status" || return 0
-  grep -Eq "^${port}/udp[[:space:]]+ALLOW" <<< "$status" \
+  grep -Eq "^${port}(/udp)?[[:space:]]+ALLOW" <<< "$status" \
     || die "ufw_closed: ufw blocks the VPN port; run once, as root on this server: ufw allow ${port}/udp"
 }
 
 # Replaced in Task 4 (the vpn-gateway container).
 vpn_gateway_sync() { :; }
 
+# Order matters: the firewall is in place before the interface comes up, so
+# a failure leaves no tunnel without rules. The interface is started, never
+# enabled: at boot it comes up through `vpn up` (after Docker), not before.
 _vpn_up_locked() {
-  local conf conf_text wan public_ip rules table chain rest jumps
-  local -a args
+  local conf conf_text wan public_ip rules prefix table input
   [[ -f "${VPN_DIR}/server.key" ]] \
     || die "not_installed: no server key; run once, as root on this server: quarantine vpn install"
   _vpn_route_clash
@@ -354,40 +410,32 @@ _vpn_up_locked() {
   [[ -n "$public_ip" ]] || exit 1
   rules="$(vpn_firewall_rules "$wan" "$public_ip")" || exit 1
   conf_text="$(vpn_render_server_conf)" || exit 1
+  prefix="$(vpn_subnet_prefix "$(_vpn_subnet)")" || exit 1
 
-  # The config: 0600 from the start (it holds the server's private key).
+  # 1. Our chains, each table swapped in one step. Jumps on -i/-o
+  #    wg-quarantine work even before the interface exists.
+  for table in filter nat; do
+    input="$(_vpn_restore_input "$table" "$rules")"
+    iptables-restore --noflush <<< "$input" || die "firewall: could not load the ${table} rules"
+  done
+  _vpn_sync_jumps "$(_vpn_jumps)"
+
+  # 2. The config: 0600 from the start (it holds the server's private key).
   conf="$(_vpn_conf_path)"
   ( umask 077; mkdir -p "$(dirname "$conf")" ) || die "could not create $(dirname "$conf")"
   if ! { ( umask 077; printf '%s\n' "$conf_text" > "${conf}.tmp" ) && chmod 600 "${conf}.tmp" && mv "${conf}.tmp" "$conf"; }; then
     die "could not write ${conf}"
   fi
 
-  # Running already: swap peers in place, other connections stay up.
-  if systemctl is-active --quiet "wg-quick@${VPN_IF}"; then
-    wg syncconf "$VPN_IF" <(wg-quick strip "$conf") || die "wg syncconf ${VPN_IF} failed"
+  # 3. The interface. Running already: swap peers in place so other
+  #    connections stay up, unless the address changed (syncconf can't).
+  if ! systemctl is-active --quiet "wg-quick@${VPN_IF}"; then
+    systemctl start "wg-quick@${VPN_IF}" || die "could not start wg-quick@${VPN_IF}"
+  elif [[ " $(ip -4 -o addr show dev "$VPN_IF" 2>/dev/null) " != *" inet ${prefix}.1/24 "* ]]; then
+    systemctl restart "wg-quick@${VPN_IF}" || die "could not restart wg-quick@${VPN_IF}"
   else
-    systemctl enable --now "wg-quick@${VPN_IF}" || die "could not start wg-quick@${VPN_IF}"
+    wg syncconf "$VPN_IF" <(wg-quick strip "$conf") || die "wg syncconf ${VPN_IF} failed"
   fi
-
-  # Our chains: create if missing, then flush and refill.
-  while read -r table chain; do
-    iptables -t "$table" -L "$chain" -n >/dev/null 2>&1 || iptables -t "$table" -N "$chain" \
-      || die "firewall: could not create ${chain}"
-    iptables -t "$table" -F "$chain" || die "firewall: could not flush ${chain}"
-  done < <(_vpn_chains)
-  while read -r table chain rest; do
-    read -ra args <<< "$rest"
-    iptables -t "$table" -A "$chain" "${args[@]}" || die "firewall: could not add '${chain} ${rest}'"
-  done <<< "$rules"
-
-  # Jumps into them, each added once; stale tagged jumps are removed.
-  jumps="$(_vpn_jumps)"
-  _vpn_drop_jumps "$jumps"
-  while read -r table chain rest; do
-    read -ra args <<< "$rest"
-    iptables -t "$table" -C "$chain" "${args[@]}" >/dev/null 2>&1 && continue
-    iptables -t "$table" -I "$chain" 1 "${args[@]}" || die "firewall: could not add the jump from ${chain} (is Docker running?)"
-  done <<< "$jumps"
 
   vpn_gateway_sync
   log "VPN up on ${VPN_IF} (UDP $(_vpn_port))"
@@ -398,15 +446,22 @@ vpn_up() {
   ( vpn_lock && _vpn_up_locked ) || exit $?
 }
 
-# Takes the interface and our rules away. Profiles and keys stay in VPN_DIR.
-vpn_down() {
+# The interface goes first, so no tunnel is ever left without rules.
+_vpn_down_locked() {
   local table chain
-  _vpn_drop_jumps
+  systemctl stop "wg-quick@${VPN_IF}" || die "could not stop wg-quick@${VPN_IF}"
+  # Older builds enabled it at boot; harmless when it is not enabled.
+  systemctl disable "wg-quick@${VPN_IF}" >/dev/null 2>&1 || true
+  _vpn_sync_jumps ""
   while read -r table chain; do
     iptables -t "$table" -L "$chain" -n >/dev/null 2>&1 || continue
     iptables -t "$table" -F "$chain" || die "firewall: could not flush ${chain}"
     iptables -t "$table" -X "$chain" || die "firewall: could not remove ${chain}"
   done < <(_vpn_chains)
-  systemctl disable --now "wg-quick@${VPN_IF}" || die "could not stop wg-quick@${VPN_IF}"
   log "VPN down; profiles kept in ${VPN_DIR}"
+}
+
+# Takes the interface and our rules away. Profiles and keys stay in VPN_DIR.
+vpn_down() {
+  ( vpn_lock && _vpn_down_locked ) || exit $?
 }
