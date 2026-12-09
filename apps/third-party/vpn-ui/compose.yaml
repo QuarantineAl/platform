@@ -1,0 +1,85 @@
+# apps/third-party/vpn-ui/compose.yaml — vpn.${DOMAIN} (catalog.yaml: vpn-ui)
+#
+# The web page for `quarantine vpn`. Needs `vpn: true` in the manifest.
+# It talks to the VPN's local API over a unix socket (/run/quarantine-vpn/
+# api.sock); the socket folder is group quarantine-vpn (GID 64700), which
+# the container joins with group_add.
+#
+# The whole host is behind sign-in. There are no public paths, and the app
+# has no router of its own: Traefik only sends traffic to the
+# oauth2-proxy sidecar, which signs people in and then passes the request
+# on to the app. Zitadel only lets in people holding the vpn-ui:admin role
+# ("Who can sign in" in docs/site/guides/apps/add-oidc.md).
+#
+# The app container publishes no ports and is only on the edge network. It
+# must not be reached except through the proxy, so it has no Traefik labels.
+
+services:
+  vpn-ui:
+    image: ghcr.io/quarantineal/vpn-ui:${VPN_UI_VERSION:-0.1.0}
+    container_name: quarantine-vpn-ui
+    restart: unless-stopped
+    # The process can never gain more rights than it started with.
+    security_opt:
+      - no-new-privileges:true
+    profiles: [vpn-ui]
+    read_only: true
+    cap_drop: [ALL]
+    group_add: ["64700"]
+    environment:
+      VPN_API_SOCKET: /run/quarantine-vpn/api.sock
+    volumes:
+      - /run/quarantine-vpn:/run/quarantine-vpn
+    networks:
+      - edge
+
+  oauth2-proxy-vpn-ui:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+    container_name: quarantine-oauth2-proxy-vpn-ui
+    restart: unless-stopped
+    # The process can never gain more rights than it started with.
+    security_opt:
+      - no-new-privileges:true
+    profiles: [vpn-ui]
+    environment:
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_OIDC_ISSUER_URL: https://auth.${DOMAIN}
+      OAUTH2_PROXY_CLIENT_ID: ${OIDC_CLIENT_ID_VPN_UI}
+      OAUTH2_PROXY_CLIENT_SECRET: ${OIDC_CLIENT_SECRET_VPN_UI}
+      OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
+      # "*" is safe only because Zitadel already refused anyone without a
+      # role in this app's project: see "Who can sign in" in docs/site/guides/apps/add-oidc.md.
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      # Zitadel only checks at login, and this proxy never asks it again
+      # during a session. A short session means a revoked role or deleted
+      # user is locked out within 12h instead of the 168h default.
+      OAUTH2_PROXY_COOKIE_EXPIRE: 12h
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      # Every request that passes sign-in goes on to the app.
+      OAUTH2_PROXY_UPSTREAMS: http://vpn-ui:8080
+      OAUTH2_PROXY_REDIRECT_URL: https://vpn.${DOMAIN}/oauth2/callback
+      # Sends the signed-in email to the app as X-Forwarded-Email, so the
+      # VPN audit log can say who did what.
+      OAUTH2_PROXY_PASS_USER_HEADERS: "true"
+      OAUTH2_PROXY_SET_XAUTHREQUEST: "true"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      # Pure access control, like the other sidecars: no offline_access or
+      # token refresh (see oauth2-proxy-uptime-kuma).
+      OAUTH2_PROXY_SCOPE: "openid email profile"
+    networks:
+      - edge
+    # No healthcheck: static distroless binary with no shell or curl, same as
+    # oauth2-proxy-uptime-kuma.
+    labels:
+      - traefik.enable=true
+      - traefik.http.services.oauth2-proxy-vpn-ui.loadbalancer.server.port=4180
+      # The one router for this host: everything goes through the proxy.
+      - traefik.http.routers.oauth2-proxy-vpn-ui.rule=Host(`vpn.${DOMAIN}`)
+      - traefik.http.routers.oauth2-proxy-vpn-ui.entrypoints=websecure
+      - traefik.http.routers.oauth2-proxy-vpn-ui.tls=true
+      - traefik.http.routers.oauth2-proxy-vpn-ui.service=oauth2-proxy-vpn-ui
+
+networks:
+  edge:
+    external: true

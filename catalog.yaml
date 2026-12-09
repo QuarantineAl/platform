@@ -290,6 +290,23 @@ apps:
       garage-ui:admin`. App buckets still come from needs_bucket: keys made
       in the UI are not saved in secrets.sops.yaml.
 
+  - name: vpn-ui
+    kind: app
+    compose_path: apps/third-party/vpn-ui/compose.yaml
+    subdomain: vpn
+    needs_db: false
+    needs_oidc: true
+    zitadel_roles:
+      - "vpn-ui:admin"
+    oidc_redirect_uris:
+      - "https://vpn.${DOMAIN}/oauth2/callback"
+    notes: >-
+      Web page for `quarantine vpn`: list, add and remove VPN peers. Needs
+      `vpn: true` in the same manifest. It talks to the VPN's local API
+      socket, and sits behind an oauth2-proxy sidecar that guards the whole
+      host. Grant access with `quarantine user grant <email> vpn-ui
+      vpn-ui:admin`.
+
   - name: searxng
     kind: app
     compose_path: apps/third-party/searxng/compose.yaml

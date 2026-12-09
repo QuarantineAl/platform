@@ -35,10 +35,9 @@ printf 'apps: []\n' > "$m"; ! vpn_enabled "$m" || fail "no vpn key is not enable
 # --- fixture org ------------------------------------------------------------
 org="$base/org"
 dev="$org/environments/dev"
-mkdir -p "$dev" "$org/apps/first-party/vpn-ui"
+# vpn-ui comes from the core catalog.
+mkdir -p "$dev"
 printf 'schema: 1\n' > "$org/quarantine.yaml"
-printf 'apps:\n  - name: vpn-ui\n    compose_path: apps/first-party/vpn-ui/compose.yaml\n' > "$org/catalog.org.yaml"
-printf 'services:\n  vpn-ui:\n    image: busybox\n    profiles: [vpn-ui]\n' > "$org/apps/first-party/vpn-ui/compose.yaml"
 printf 'apps:\n  - name: vpn-ui\n' > "$dev/manifest.yaml"
 : > "$dev/settings.env"
 

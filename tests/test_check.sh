@@ -121,6 +121,23 @@ printf 'services:\n  x:\n    image: busybox\n    ports: "not-a-list"\n' > "$org/
 check --org "$org" --env old
 assert_eq "1" "$rc" "a compose.yaml that does not render is an error"
 
+# --- vpn-ui renders, and publishes no ports --------------------------------
+# The core's own vpn-ui entry, with vpn: true.
+vorg="$base/vorg"
+mkdir -p "$vorg/environments/dev"
+printf 'schema: 1\n' > "$vorg/quarantine.yaml"
+printf 'vpn: true\napps:\n  - name: vpn-ui\n' > "$vorg/environments/dev/manifest.yaml"
+: > "$vorg/environments/dev/settings.env"
+check --org "$vorg" --env dev
+assert_eq "0" "$rc" "vpn: true with vpn-ui passes: $out"
+rendered="$(cd "$root" && source lib/common.sh && source lib/catalog.sh && source lib/envfile.sh && source lib/assemble.sh \
+  && unset QUARANTINE_CATALOG_FILE && catalog_init "$root" "$vorg" >/dev/null \
+  && assemble_compose "$root" "$vorg" dev "$base/vui.yaml" >/dev/null \
+  && env_files=() && while IFS= read -r f; do env_files+=(--env-file "$f"); done < <(compose_env_files "$root" "$vorg") \
+  && docker compose -p vui -f "$base/vui.yaml" "${env_files[@]}" --profile '*' config --format json)"
+assert_eq "2" "$(jq '[.services | to_entries[] | select(.key | test("vpn-ui"))] | length' <<< "$rendered")" "vpn-ui and its proxy are rendered"
+assert_eq "0" "$(jq '[.services | to_entries[] | select(.key | test("vpn-ui")) | select(.value.ports != null)] | length' <<< "$rendered")" "neither vpn-ui service publishes ports"
+
 # --- one list of env files --------------------------------------------------
 # compose-snapshot.sh and test_assemble.sh render with the same env files as
 # check, from one helper, so the lists cannot drift apart.

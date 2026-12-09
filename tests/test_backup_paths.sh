@@ -44,3 +44,20 @@ mkdir -p "$repo/extensions/hooks"
 echo 'exit 3' > "$repo/extensions/hooks/backup-paths.sh"
 assert_fails "a failing hook makes backup_extra_paths fail" \
   bash -c 'source "$1/provisioners/backup.sh" && backup_extra_paths "$2" dev /nonexistent' _ "$root" "$repo"
+
+# backup_vpn_path: the VPN folder is included only when the manifest has
+# `vpn: true` and the folder exists.
+vpn_path() {
+  ( export QUARANTINE_VPN_DIR="$2"; source "$root/provisioners/backup.sh" && backup_vpn_path "$1" dev ) 2>/dev/null
+}
+repo="$(mk_repo)"
+mkdir -p "$HARNESS_TMP/vpn"
+printf 'apps: []\nvpn: true\n' > "$repo/environments/dev/manifest.yaml"
+assert_eq "$HARNESS_TMP/vpn" "$(vpn_path "$repo" "$HARNESS_TMP/vpn")" "vpn: true and a folder: it is backed up"
+assert_eq "" "$(vpn_path "$repo" "$HARNESS_TMP/no-such-vpn")" "vpn: true but no folder: nothing"
+printf 'apps: []\n' > "$repo/environments/dev/manifest.yaml"
+assert_eq "" "$(vpn_path "$repo" "$HARNESS_TMP/vpn")" "no vpn: true: not backed up"
+printf 'apps: []\nvpn: false\n' > "$repo/environments/dev/manifest.yaml"
+assert_eq "" "$(vpn_path "$repo" "$HARNESS_TMP/vpn")" "vpn: false: not backed up"
+rm "$repo/environments/dev/manifest.yaml"
+assert_eq "" "$(vpn_path "$repo" "$HARNESS_TMP/vpn")" "no manifest: nothing"
