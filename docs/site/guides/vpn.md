@@ -29,7 +29,9 @@ device does not widen it.
 
 ## Turn it on
 
-1. Set `vpn: true` in `environments/<env>/manifest.yaml`.
+1. Set `vpn: true` in `environments/<env>/manifest.yaml`. If the
+   environment has its own `compose.yaml`, also uncomment its
+   `infra/vpn/vpn-gateway/compose.yaml` line.
 2. If you want to change a setting, put it in `environments/<env>/settings.env`:
 
    | Setting | Default | What |
@@ -39,8 +41,8 @@ device does not widen it.
    | `VPN_DNS` | `1.1.1.1,9.9.9.9` | DNS servers written into profiles. |
    | `VPN_ENDPOINT` | `vpn.<domain>` | Name or IP devices connect to. |
    | `VPN_SERVICES` | `postgres:5432@quarantine-db,garage:3903@quarantine-garage-admin` | What `full` profiles can reach, as `container:port@network`, comma separated. |
-   | `VPN_GATEWAY_SUBNET` | `172.31.67.0/29` | Private network between the VPN and its gateway container. |
-   | `VPN_GATEWAY_IP` | `172.31.67.2` | The gateway container's address in that network. |
+   | `VPN_GATEWAY_SUBNET` | `10.67.255.0/29` | Private network between the VPN and its gateway container. It must not overlap `VPN_SUBNET` or another Docker network. |
+   | `VPN_GATEWAY_IP` | `10.67.255.2` | The gateway container's address in that network (not the first address: Docker uses it). |
 
 3. Make `vpn.<domain>` point at the server (a DNS record that is not
    proxied), or set `VPN_ENDPOINT` to the server's IP.
@@ -67,6 +69,10 @@ device does not widen it.
 
 A VPN that is running is never stopped by `start`, even if you later remove
 `vpn: true`. Stop it with `quarantine vpn down`.
+
+The other way round, while `vpn: true` is set, the next `quarantine start`
+(or deploy) brings a VPN you stopped with `vpn down` back up. To keep it
+off, set `vpn: false` first.
 
 ## Make a profile
 
@@ -96,7 +102,8 @@ quarantine vpn down
 
 `up` is what `start` runs. After a reboot the VPN comes back by itself, but
 only on a server where `vpn up` has worked: it turns the boot unit on, and
-`vpn down` turns it off.
+`vpn down` turns it off. `down` also stops the gateway container. With
+`vpn: true` still set, the next `start` brings both back.
 
 ## The web page
 
@@ -133,10 +140,15 @@ With `vpn: true`, `quarantine backup` also saves the VPN folder,
 `/opt/quarantine/vpn`, which holds the server key and the profile list
 (public keys only). See [Backups and restore](backups.md).
 
-To bring the VPN back on a new server, after the platform is running there:
+On a rebuilt server, put the VPN back **before the first
+`quarantine start`**: with `vpn: true`, `start` refuses to run until the
+VPN is installed, and a fresh install would make a new server key, which
+no old profile knows. The order, all as root on the server:
 
-1. Get the folder out of the backup and put it in place (see
-   [Restore](backups.md#restore)):
+1. Install the platform, run `quarantine init`, and connect the backup
+   repository with `quarantine backup init` (steps 1 and 2 of
+   [A whole VM](backups.md#a-whole-vm)).
+2. Get the folder out of the backup and put it in place:
 
    ```bash title="On the server, as root"
    quarantine backup restore latest /root/restore
@@ -144,13 +156,20 @@ To bring the VPN back on a new server, after the platform is running there:
    cp -a /root/restore/host/vpn/. /opt/quarantine/vpn/
    chown -R root:root /opt/quarantine/vpn
    chmod 700 /opt/quarantine/vpn
+   ```
+
+3. Run `quarantine vpn install`. It keeps the restored key.
+4. If `ufw` is on, open the port: `ufw allow 51820/udp` (or your `VPN_PORT`).
+5. Go on with the rest of [A whole VM](backups.md#a-whole-vm) (Postgres
+   first, then `quarantine start`). The same `/root/restore` holds the
+   Postgres dump. `start` brings the VPN up.
+6. Delete the restore folder when you are done:
+
+   ```bash title="On the server, as root"
    rm -rf /root/restore
    ```
 
-   The last line matters: `/root/restore` holds the server's private key.
-
-2. Run `quarantine vpn install` as root. It keeps the restored key.
-3. Run `quarantine vpn up`.
+   This matters: `/root/restore` holds the server's private key.
 
 Old profiles connect again, with no need to send new ones, once
 `vpn.<domain>` (or `VPN_ENDPOINT`) points at the new server.
