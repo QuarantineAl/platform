@@ -89,17 +89,34 @@ test_vpn_install() {
   done
   assert_contains "$log" "systemctl daemon-reload" "daemon-reload"
   assert_contains "$log" "systemctl enable --now quarantine-vpn-api.socket" "socket enabled and started"
-  assert_contains "$log" "systemctl enable quarantine-vpn-boot.service" "boot unit enabled"
+  # Installed, not enabled: `vpn up` enables it (only with vpn: true).
+  if grep -q "enable.*quarantine-vpn-boot" "$CALLS"; then fail "install enabled the boot unit"; fi
   if grep -q "wg-quick" "$CALLS"; then fail "install touched wg-quick"; fi
 
-  # Again: the key is kept byte for byte, the group is not added twice.
+  # Again: the key is kept byte for byte (but made 0600), the group is not
+  # added twice, unchanged units do not restart the socket.
   printf 'restoredkeyRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=\n' > "$QUARANTINE_VPN_DIR/server.key"
+  chmod 644 "$QUARANTINE_VPN_DIR/server.key"
   cp "$QUARANTINE_VPN_DIR/server.key" "$base/key.before"
   : > "$CALLS"
   out="$("$q" vpn install 2>&1)" || fail "second vpn install failed: $out"
   cmp -s "$base/key.before" "$QUARANTINE_VPN_DIR/server.key" || fail "second install changed server.key"
   if grep -q '^groupadd' "$CALLS"; then fail "second install ran groupadd again"; fi
   if grep -q 'wg genkey' "$CALLS"; then fail "second install ran wg genkey"; fi
+  assert_eq "600" "$(stat -c %a "$QUARANTINE_VPN_DIR/server.key" 2>/dev/null || stat -f %Lp "$QUARANTINE_VPN_DIR/server.key")" "restored server.key made 0600"
+  assert_contains "$(cat "$CALLS")" "systemctl daemon-reload" "second install reloads units"
+  if grep -q "restart quarantine-vpn-api.socket" "$CALLS"; then fail "unchanged socket unit restarted"; fi
+
+  # An older socket unit on the host: a running socket is restarted to pick it up.
+  echo "# old" >> "$HOSTR/etc/systemd/system/quarantine-vpn-api.socket"
+  : > "$CALLS"
+  out="$("$q" vpn install 2>&1)" || fail "third vpn install failed: $out"
+  cmp -s "$units/quarantine-vpn-api.socket" "$HOSTR/etc/systemd/system/quarantine-vpn-api.socket" || fail "socket unit not updated"
+  local reload restart
+  reload="$(grep -n '^systemctl daemon-reload' "$CALLS" | cut -d: -f1)"
+  restart="$(grep -n '^systemctl restart quarantine-vpn-api.socket' "$CALLS" | cut -d: -f1)"
+  [[ -n "$restart" ]] || fail "changed socket unit not restarted"
+  [[ -n "$reload" && -n "$restart" ]] && (( reload < restart )) || fail "socket restarted before daemon-reload"
 }
 
 test_vpn_install_refusals() {

@@ -97,6 +97,9 @@ case "$*" in
   "is-active --quiet wg-quick@wg-quarantine") [[ -e "$FAKE_FW/wg-up" ]] ;;
   "start wg-quick@wg-quarantine"|"restart wg-quick@wg-quarantine") touch "$FAKE_FW/wg-up" ;;
   "stop wg-quick@wg-quarantine") rm -f "$FAKE_FW/wg-up" ;;
+  "is-enabled --quiet quarantine-vpn-boot.service") [[ -e "$FAKE_FW/boot-on" ]] ;;
+  "enable --quiet quarantine-vpn-boot.service") touch "$FAKE_FW/boot-on" ;;
+  "disable --quiet quarantine-vpn-boot.service") rm -f "$FAKE_FW/boot-on" ;;
 esac
 EOF
 cat > "$fakes/wg" <<'EOF'
@@ -261,7 +264,14 @@ test_vpn_up_idempotent() {
     assert_eq "1" "$(grep -cxF -- "iptables $jump" "$CALLS")" "jump added once: $jump"
   done
   assert_eq "1" "$(grep -c '^systemctl start wg-quick@wg-quarantine$' "$CALLS")" "started once"
-  if grep -q '^systemctl enable' "$CALLS"; then fail "interface enabled at boot"; fi
+  if grep -q '^systemctl enable.*wg-quick' "$CALLS"; then fail "interface enabled at boot"; fi
+  # The boot unit is turned on by the first successful up, once.
+  [[ -e "$FAKE_FW/boot-on" ]] || fail "vpn up did not enable the boot unit"
+  assert_eq "1" "$(grep -c '^systemctl enable --quiet quarantine-vpn-boot.service$' "$CALLS")" "boot unit enabled once"
+  local en start
+  en="$(order_of '^systemctl enable --quiet quarantine-vpn-boot.service$')"
+  start="$(order_of '^systemctl start wg-quick@wg-quarantine$')"
+  (( en > start )) || fail "boot unit enabled ($en) before the interface came up ($start)"
   assert_eq "4" "$(grep -c '^iptables-restore --noflush$' "$CALLS")" "one restore per table (filter, nat) per run"
   assert_eq "1" "$(grep -c '^wg syncconf wg-quarantine ' "$CALLS")" "second run syncs"
   assert_eq "600" "$(mode "$(conf_path)")" "conf mode"
@@ -299,12 +309,14 @@ test_vpn_up_firewall_fails() {
   out="$( (vpn_up) 2>&1)" && fail "vpn up without DOCKER-USER succeeded"
   assert_contains "$out" "DOCKER-USER" "names the missing chain"
   if grep -q '^systemctl start\|^systemctl restart\|^wg syncconf' "$CALLS"; then fail "interface started although the firewall failed"; fi
+  [[ ! -e "$FAKE_FW/boot-on" ]] || fail "boot unit enabled although the firewall failed"
   [[ ! -e "$(conf_path)" ]] || fail "conf written although the firewall failed"
   fresh
   export FAKE_RESTORE_FAIL=1
   out="$( (vpn_up) 2>&1)" && fail "vpn up with a failing restore succeeded"
   if grep -q '^systemctl start' "$CALLS"; then fail "interface started although restore failed"; fi
   if grep -q '^iptables .* -I ' "$CALLS"; then fail "jumps added although restore failed"; fi
+  [[ ! -e "$FAKE_FW/boot-on" ]] || fail "boot unit enabled although restore failed"
 }
 
 # A jump pushed down by someone else's rule is moved back to the top.
@@ -385,6 +397,10 @@ test_vpn_down() {
   [[ -n "$stop" && -n "$first_d" ]] || fail "missing calls: stop=$stop delete=$first_d"
   (( stop < first_d )) || fail "rules removed ($first_d) before the interface stopped ($stop)"
   grep -qx 'systemctl disable wg-quick@wg-quarantine' "$CALLS" || fail "older boot enable not undone"
+  [[ ! -e "$FAKE_FW/boot-on" ]] || fail "vpn down left the boot unit enabled"
+  local dis
+  dis="$(order_of '^systemctl disable --quiet quarantine-vpn-boot.service$')"
+  [[ -n "$dis" ]] && (( dis < stop )) || fail "boot unit not disabled before the interface stopped ($dis, $stop)"
   [[ -f "$VPN_DIR/peers.json" ]] || fail "peers.json removed"
   [[ -f "$VPN_DIR/server.key" ]] || fail "server.key removed"
   (vpn_down) >/dev/null 2>&1 || fail "second vpn down failed"

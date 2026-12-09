@@ -501,6 +501,13 @@ _vpn_up_locked() {
   fi
 
   vpn_gateway_sync
+
+  # 4. Bring it back after a reboot. Only `vpn up` turns this on (and `start`
+  #    runs `vpn up` only with `vpn: true`), so the VPN stays off elsewhere.
+  if ! systemctl is-enabled --quiet quarantine-vpn-boot.service 2>/dev/null; then
+    systemctl enable --quiet quarantine-vpn-boot.service \
+      || warn "could not enable quarantine-vpn-boot.service; the VPN will not come back after a reboot (run: quarantine vpn install)"
+  fi
   log "VPN up on ${VPN_IF} (UDP $(_vpn_port))"
 }
 
@@ -512,6 +519,9 @@ vpn_up() {
 # The interface goes first, so no tunnel is ever left without rules.
 _vpn_down_locked() {
   local table chain
+  # First, so a reboot cannot bring it back even if a later step fails.
+  systemctl disable --quiet quarantine-vpn-boot.service 2>/dev/null \
+    || warn "could not disable quarantine-vpn-boot.service"
   systemctl stop "wg-quick@${VPN_IF}" || die "could not stop wg-quick@${VPN_IF}"
   # Older builds enabled it at boot; harmless when it is not enabled.
   systemctl disable "wg-quick@${VPN_IF}" >/dev/null 2>&1 || true
@@ -598,33 +608,21 @@ vpn_profile_remove() {
 vpn_profiles_json() {
   vpn_peers_check
   # wg dump: a header line, then "pubkey psk endpoint ips handshake rx tx keepalive".
-  local dump=""
+  # Each value is checked, then they go to yq as one JSON object by public key.
+  local dump="" stats="" p _psk _ep _ips h r t _ka
   dump="$(wg show "$VPN_IF" dump 2>/dev/null | tail -n +2)" || dump=""
-  local -A hs=() rx=() tx=()
-  local p _psk _ep _ips h r t _ka
   while IFS=$'\t' read -r p _psk _ep _ips h r t _ka; do
-    [[ -n "$p" ]] || continue
-    hs[$p]="$h"; rx[$p]="$r"; tx[$p]="$t"
+    [[ "$p" =~ ^[A-Za-z0-9+/]{43}=$ && "$h" =~ ^[0-9]+$ && "$r" =~ ^[0-9]+$ && "$t" =~ ^[0-9]+$ ]] || continue
+    (( 10#$h > 0 )) && h=$((10#$h)) || h=null
+    stats+="${stats:+,}\"${p}\":{\"h\":${h},\"r\":$((10#$r)),\"t\":$((10#$t))}"
   done <<< "$dump"
-
-  local name kind addr created by pub lh jsonl=""
-  while IFS=$'\t' read -r name kind addr created by pub; do
-    [[ -n "$name" ]] || continue
-    lh=0; r=0; t=0
-    if [[ -n "$pub" ]]; then lh="${hs[$pub]:-0}"; r="${rx[$pub]:-0}"; t="${tx[$pub]:-0}"; fi
-    [[ "$lh" =~ ^[0-9]+$ ]] || lh=0
-    [[ "$r" =~ ^[0-9]+$ ]] || r=0
-    [[ "$t" =~ ^[0-9]+$ ]] || t=0
-    jsonl+="$(NAME="$name" KIND="$kind" ADDR="$addr" AT="$created" BY="$by" \
-      HS="$( (( lh > 0 )) && echo "$lh" || echo null)" RX="$r" TX="$t" \
-      yq -n -o json -I0 '{"name": strenv(NAME), "kind": strenv(KIND), "address": strenv(ADDR), "created_at": strenv(AT), "created_by": strenv(BY), "last_handshake": env(HS), "rx_bytes": env(RX), "tx_bytes": env(TX)}')"$'\n'
-  done < <(vpn_peers_json | yq -p json '.peers[] | [.name, .kind, .address, .created_at, .created_by, .public_key] | @tsv')
-
-  if [[ -n "$jsonl" ]]; then
-    printf '%s' "$jsonl" | yq ea -p json -o json '[.]'
-  else
-    echo '[]'
-  fi
+  # Built in yq from peers.json itself, so names and "by" values with
+  # spaces or quotes come out exactly as stored.
+  vpn_peers_json | STATS="{${stats}}" yq -p json -o json '(strenv(STATS) | @jsond) as $s | [.peers[] | {
+      "name": (.name // ""), "kind": (.kind // ""), "address": (.address // ""),
+      "created_at": (.created_at // ""), "created_by": (.created_by // ""),
+      "last_handshake": ($s[.public_key // ""].h // null),
+      "rx_bytes": ($s[.public_key // ""].r // 0), "tx_bytes": ($s[.public_key // ""].t // 0)}]'
 }
 
 # Inside the CI runner container, WireGuard and iptables would act on the
@@ -680,12 +678,19 @@ vpn_install() {
 
   log "installing the systemd units"
   mkdir -p "${etc}/systemd/system" || die "could not create ${etc}/systemd/system"
+  local socket_changed=0
+  cmp -s "${src}/quarantine-vpn-api.socket" "${etc}/systemd/system/quarantine-vpn-api.socket" || socket_changed=1
   for unit in quarantine-vpn-api.socket quarantine-vpn-api@.service quarantine-vpn-boot.service; do
     install -m 0644 "${src}/${unit}" "${etc}/systemd/system/${unit}" || die "could not install ${unit}"
   done
   systemctl daemon-reload || die "systemctl daemon-reload failed"
+  # A running socket keeps its old settings until it is restarted.
+  if (( socket_changed )) && systemctl is-active --quiet quarantine-vpn-api.socket; then
+    systemctl restart quarantine-vpn-api.socket || die "could not restart quarantine-vpn-api.socket"
+  fi
   systemctl enable --now quarantine-vpn-api.socket || die "could not start quarantine-vpn-api.socket"
-  systemctl enable quarantine-vpn-boot.service || die "could not enable quarantine-vpn-boot.service"
+  # The boot unit is installed, not enabled: `vpn up` enables it, `vpn down`
+  # disables it, so only environments with the VPN on start it at boot.
 
   key="$(wg pubkey < "${VPN_DIR}/server.key")" || die "could not read the server key"
   log "VPN installed; server public key: ${key}"
@@ -694,6 +699,7 @@ vpn_install() {
 
 _vpn_install_key_locked() {
   if [[ -s "${VPN_DIR}/server.key" ]]; then
+    chmod 600 "${VPN_DIR}/server.key" || die "could not chmod ${VPN_DIR}/server.key"
     log "keeping the existing server key"
     return 0
   fi
@@ -773,8 +779,8 @@ _vpn_api_handle() {
     status|list) ;;
     add|remove)
       name="$(_vpn_api_field "$req" name)" || { _vpn_api_error bad_request "name must be a string"; return; }
-      by="$(_vpn_api_field "$req" by)" && [[ -n "$by" && ${#by} -le 254 ]] \
-        || { _vpn_api_error bad_request "by must be a non-empty string of at most 254 characters"; return; }
+      by="$(_vpn_api_field "$req" by)" && [[ "$by" =~ [^[:space:]] && ${#by} -le 254 ]] \
+        || { _vpn_api_error bad_request "by must be a non-blank string of at most 254 characters"; return; }
       if [[ "$op" == add ]]; then
         kind="$(_vpn_api_field "$req" kind)" || { _vpn_api_error bad_request "kind must be a string"; return; }
       fi

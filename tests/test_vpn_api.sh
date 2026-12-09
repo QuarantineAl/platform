@@ -83,6 +83,7 @@ test_vpn_api_bad_input() {
   big="{\"op\":\"list\",\"x\":\"$(head -c 70000 /dev/zero | tr '\0' a)\"}"
   for req in 'not json' '' '{"op":"nope"}' '{"op":"add","name":"a","kind":"full"}' \
       '{"op":"add","name":"a","kind":"full","by":""}' \
+      '{"op":"add","name":"a","kind":"full","by":"   "}' \
       "{\"op\":\"add\",\"name\":\"a\",\"kind\":\"full\",\"by\":\"$(printf 'a%.0s' {1..255})\"}" \
       '{"op":"add","name":"a","kind":"full","by":"me\nx"}' \
       '{"op":"add","name":"a\n","kind":"full","by":"me"}' \
@@ -128,6 +129,16 @@ test_vpn_api_codes() {
   mv "$fakes/flock" "$fakes/flock.ok"; mv "$fakes/flock.busy" "$fakes/flock"
   assert_eq "busy" "$(err_code "$(api '{"op":"add","name":"anna","kind":"full","by":"me"}')")" "lock busy"
   mv "$fakes/flock" "$fakes/flock.busy"; mv "$fakes/flock.ok" "$fakes/flock"
+}
+
+# A "by" with spaces and quotes comes back exactly as sent.
+test_vpn_api_by_kept_exactly() {
+  fresh
+  local out want=' Anna "A" O'"'"'Neil, x'
+  out="$(api "$(BY="$want" yq -n -o json -I0 '{"op":"add","name":"anna","kind":"full","by":strenv(BY)}')")"
+  assert_eq "$want" "$(field "$out" '.profile.created_by')" "add: created_by exact"
+  out="$(api '{"op":"list"}')"
+  assert_eq "$want" "$(field "$out" '.profiles[0].created_by')" "list: created_by exact"
 }
 
 # Only the reply goes back on the socket; log lines go to the journal.
