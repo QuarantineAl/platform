@@ -251,6 +251,42 @@ _check_overrides() {
   done
 }
 
+# _check_vpn <env_dir> <merged_env_file> <env> — the VPN rules.
+# Only runs when the manifest has `vpn: true` or lists vpn-ui. Dies on the
+# first error; run it in a subshell.
+_check_vpn() {
+  local env_dir="$1" merged="$2" env="$3"
+  local manifest="${env_dir}/manifest.yaml" has_ui=0 flag=0
+  [[ -f "$manifest" ]] || return 0
+  [[ "$(yq '[(.apps // [])[] | select(.name == "vpn-ui")] | length' "$manifest")" != "0" ]] && has_ui=1
+  vpn_enabled "$manifest" && flag=1
+  (( has_ui || flag )) || return 0
+  (( flag )) || die "environments/${env}: vpn-ui needs vpn: true in manifest.yaml"
+
+  # Values as `quarantine start` would see them (defaults.env, then settings.env).
+  local port subnet gw_subnet gw_ip services
+  port="$(grep '^VPN_PORT=' "$merged" | tail -n1 | cut -d= -f2-)"
+  subnet="$(grep '^VPN_SUBNET=' "$merged" | tail -n1 | cut -d= -f2-)"
+  gw_subnet="$(grep '^VPN_GATEWAY_SUBNET=' "$merged" | tail -n1 | cut -d= -f2-)"
+  gw_ip="$(grep '^VPN_GATEWAY_IP=' "$merged" | tail -n1 | cut -d= -f2-)"
+  services="$(grep '^VPN_SERVICES=' "$merged" | tail -n1 | cut -d= -f2-)"
+
+  if ! [[ "$port" =~ ^[0-9]+$ ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
+    die "environments/${env}: VPN_PORT must be a number from 1 to 65535, got '${port}'"
+  fi
+  vpn_subnet_prefix "$subnet" >/dev/null || exit 1
+  vpn_services_parse "$services" >/dev/null || exit 1
+
+  local s_first s_last g_first g_last ip_n
+  read -r s_first s_last <<< "$(vpn_cidr_range "$subnet")" || exit 1
+  read -r g_first g_last <<< "$(vpn_cidr_range "$gw_subnet")" || exit 1
+  (( s_last < g_first || g_last < s_first )) \
+    || die "environments/${env}: VPN_SUBNET (${subnet}) and VPN_GATEWAY_SUBNET (${gw_subnet}) overlap"
+  ip_n="$(vpn_ip_to_int "$gw_ip")" || exit 1
+  (( ip_n > g_first && ip_n < g_last )) \
+    || die "environments/${env}: VPN_GATEWAY_IP (${gw_ip}) must be inside VPN_GATEWAY_SUBNET (${gw_subnet})"
+}
+
 # _check_env <core_root> <org_root> <env> <tmp_dir> — one environment.
 # Dies on the first error; run it in a subshell.
 _check_env() {
@@ -263,6 +299,8 @@ _check_env() {
   catalog="$(catalog_file "$core_root" "$org_root")" || exit 1
   settings_check "${core_root}/defaults.env" "${env_dir}/settings.env" "environments/${env}/settings.env" \
     "$catalog" "${env_dir}/manifest.yaml" "${tmp}/${env}.env"
+
+  _check_vpn "$env_dir" "${tmp}/${env}.env" "$env"
 
   # The compose file: compose.yaml as it is, or assembled into the temp
   # folder (the org's own compose.generated.yaml is left alone).

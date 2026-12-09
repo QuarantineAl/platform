@@ -57,6 +57,8 @@ source "${QUARANTINE_HOME}/lib/assemble.sh"
 source "${QUARANTINE_HOME}/lib/orgfile.sh"
 # shellcheck source=../lib/coreinstall.sh
 source "${QUARANTINE_HOME}/lib/coreinstall.sh"
+# shellcheck source=../lib/vpn.sh
+source "${QUARANTINE_HOME}/lib/vpn.sh"
 
 require_bash4
 
