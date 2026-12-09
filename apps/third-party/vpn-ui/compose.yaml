@@ -11,8 +11,9 @@
 # on to the app. Zitadel only lets in people holding the vpn-ui:admin role
 # ("Who can sign in" in docs/site/guides/apps/add-oidc.md).
 #
-# The app container publishes no ports and is only on the edge network. It
-# must not be reached except through the proxy, so it has no Traefik labels.
+# The app container publishes no ports and is only on a private network
+# shared with the proxy, so nothing else on edge can call it directly. It
+# has no Traefik labels.
 
 services:
   vpn-ui:
@@ -30,8 +31,10 @@ services:
       VPN_API_SOCKET: /run/quarantine-vpn/api.sock
     volumes:
       - /run/quarantine-vpn:/run/quarantine-vpn
+    # Private network only: the app trusts X-Forwarded-Email, so only the
+    # proxy may reach it.
     networks:
-      - edge
+      - vpn-ui-internal
 
   oauth2-proxy-vpn-ui:
     image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
@@ -67,8 +70,10 @@ services:
       # Pure access control, like the other sidecars: no offline_access or
       # token refresh (see oauth2-proxy-uptime-kuma).
       OAUTH2_PROXY_SCOPE: "openid email profile"
+    # edge for Traefik, the private network for the app.
     networks:
       - edge
+      - vpn-ui-internal
     # No healthcheck: static distroless binary with no shell or curl, same as
     # oauth2-proxy-uptime-kuma.
     labels:
@@ -83,3 +88,6 @@ services:
 networks:
   edge:
     external: true
+  vpn-ui-internal:
+    name: quarantine-vpn-ui
+    internal: true

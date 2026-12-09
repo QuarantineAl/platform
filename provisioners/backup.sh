@@ -81,8 +81,12 @@ backup_vpn_path() {
   local manifest="$1/environments/$2/manifest.yaml"
   [[ -f "$manifest" ]] || return 0
   vpn_enabled "$manifest" || return 0
-  [[ -d "$VPN_DIR" ]] && printf '%s\n' "$VPN_DIR"
-  return 0
+  [[ -d "$VPN_DIR" ]] || return 0
+  if [[ "$VPN_DIR" == *:* ]]; then
+    warn "VPN folder '${VPN_DIR}' is NOT in this backup (Docker cannot mount a path with ':')"
+    return 0
+  fi
+  printf '%s\n' "$VPN_DIR"
 }
 
 # Sourced (by the tests): stop here, with the functions above defined.

@@ -137,6 +137,8 @@ rendered="$(cd "$root" && source lib/common.sh && source lib/catalog.sh && sourc
   && docker compose -p vui -f "$base/vui.yaml" "${env_files[@]}" --profile '*' config --format json)"
 assert_eq "2" "$(jq '[.services | to_entries[] | select(.key | test("vpn-ui"))] | length' <<< "$rendered")" "vpn-ui and its proxy are rendered"
 assert_eq "0" "$(jq '[.services | to_entries[] | select(.key | test("vpn-ui")) | select(.value.ports != null)] | length' <<< "$rendered")" "neither vpn-ui service publishes ports"
+assert_eq "edge,vpn-ui-internal" "$(jq -r '.services["oauth2-proxy-vpn-ui"].networks | keys | join(",")' <<< "$rendered")" "the proxy is on edge and the private network"
+assert_eq "vpn-ui-internal" "$(jq -r '.services["vpn-ui"].networks | keys | join(",")' <<< "$rendered")" "vpn-ui is not on edge"
 
 # --- one list of env files --------------------------------------------------
 # compose-snapshot.sh and test_assemble.sh render with the same env files as

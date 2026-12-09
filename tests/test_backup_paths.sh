@@ -61,3 +61,8 @@ printf 'apps: []\nvpn: false\n' > "$repo/environments/dev/manifest.yaml"
 assert_eq "" "$(vpn_path "$repo" "$HARNESS_TMP/vpn")" "vpn: false: not backed up"
 rm "$repo/environments/dev/manifest.yaml"
 assert_eq "" "$(vpn_path "$repo" "$HARNESS_TMP/vpn")" "no manifest: nothing"
+
+# A VPN folder with ':' is skipped with a warning (Docker cannot mount it).
+mkdir -p "$HARNESS_TMP/v:pn"
+printf 'apps: []\nvpn: true\n' > "$repo/environments/dev/manifest.yaml"
+assert_eq "" "$(vpn_path "$repo" "$HARNESS_TMP/v:pn")" "a VPN folder with ':' is skipped"
