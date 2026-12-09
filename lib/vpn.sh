@@ -398,7 +398,8 @@ _vpn_ufw_check() {
 # entry. Container names are looked up through Docker's DNS, so a recreated
 # container's new address is picked up without restarting the gateway.
 vpn_gateway_render() {
-  local name port net
+  local name port net svc
+  svc="$(vpn_services_parse "$(_vpn_services)")" || exit 1
   cat <<'CFG'
 global
     maxconn 256
@@ -416,17 +417,19 @@ CFG
   while read -r name port net; do
     printf '\nlisten %s-%s\n    bind *:%s\n    server s %s:%s resolvers docker init-addr none\n' \
       "$name" "$port" "$port" "$net" "$port"
-  done < <(vpn_services_parse "$(_vpn_services)")
+  done <<< "$svc"
 }
 
 # Writes the gateway's config, joins the container to each service's network
-# and restarts it only when the config changed (a new network needs no restart). A network join is lost when the
-# container is recreated; that is fine, `quarantine start` runs `vpn up` (and
-# so this) after the apps are up.
+# and restarts it only when the config changed (a new network needs no
+# restart). A network join is lost when the container is recreated; that is
+# fine, `quarantine start` runs `vpn up` (and so this) after the apps are up.
+# The gateway folder is 0755 and the config 0644: haproxy runs as a non-root
+# user and the config holds no secrets. $VPN_DIR itself stays 0700.
 vpn_gateway_sync() {
   local gw=quarantine-vpn-gateway cfg_dir="${VPN_DIR}/gateway" new changed=0 joined name port net
   new="$(vpn_gateway_render)" || exit 1
-  ( umask 077; mkdir -p "$cfg_dir" ) || die "could not create ${cfg_dir}"
+  { mkdir -p "$cfg_dir" && chmod 755 "$cfg_dir"; } || die "could not create ${cfg_dir}"
   if [[ ! -f "${cfg_dir}/haproxy.cfg" ]] || [[ "$(cat "${cfg_dir}/haproxy.cfg")" != "$new" ]]; then
     printf '%s\n' "$new" > "${cfg_dir}/haproxy.cfg.tmp" && chmod 644 "${cfg_dir}/haproxy.cfg.tmp" \
       && mv "${cfg_dir}/haproxy.cfg.tmp" "${cfg_dir}/haproxy.cfg" || die "could not write ${cfg_dir}/haproxy.cfg"

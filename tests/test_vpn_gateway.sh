@@ -79,10 +79,18 @@ EOF
   assert_contains "$(cat "$CALLS")" "docker network connect quarantine-db quarantine-vpn-gateway" "connects the db network"
   if grep -q "network connect quarantine-garage-admin" "$CALLS"; then fail "connected a missing network"; fi
   assert_contains "$(cat "$VPN_DIR/gateway/haproxy.cfg")" "listen postgres-5432" "cfg written"
+  assert_eq "755" "$(stat -c %a "$VPN_DIR/gateway" 2>/dev/null || stat -f %Lp "$VPN_DIR/gateway")" "gateway dir mode"
+  assert_eq "644" "$(stat -c %a "$VPN_DIR/gateway/haproxy.cfg" 2>/dev/null || stat -f %Lp "$VPN_DIR/gateway/haproxy.cfg")" "cfg mode"
   assert_contains "$(cat "$CALLS")" "docker restart quarantine-vpn-gateway" "first run restarts"
   : > "$CALLS"
   (PATH="$fakes:$PATH"; vpn_gateway_sync >/dev/null 2>&1) || fail "second sync failed"
   if grep -qE "restart|network connect" "$CALLS"; then fail "second run changed things: $(cat "$CALLS")"; fi
+  # A bad VPN_SERVICES fails the sync and leaves the cfg and container alone.
+  cp "$VPN_DIR/gateway/haproxy.cfg" "$d/before.cfg"
+  : > "$CALLS"
+  if (PATH="$fakes:$PATH"; VPN_SERVICES="bogus" vpn_gateway_sync) >/dev/null 2>&1; then fail "sync succeeded with bad VPN_SERVICES"; fi
+  assert_eq "$(cat "$d/before.cfg")" "$(cat "$VPN_DIR/gateway/haproxy.cfg")" "cfg unchanged after bad services"
+  if grep -q restart "$CALLS"; then fail "restarted after bad services"; fi
   # No container yet: warns and does not fail.
   out="$(PATH="$fakes:$PATH"; FAKE_NO_GATEWAY=1 vpn_gateway_sync 2>&1)" || fail "sync failed without container"
   assert_contains "$out" "vpn-gateway" "warns when the container is missing"

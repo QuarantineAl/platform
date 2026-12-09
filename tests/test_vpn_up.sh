@@ -128,6 +128,12 @@ cat > "$fakes/ufw" <<'EOF'
 echo "ufw $*" >> "$CALLS"
 printf '%s\n' "${FAKE_UFW:-Status: inactive}"
 EOF
+# vpn up also syncs the gateway; no gateway container exists here.
+cat > "$fakes/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "docker $*" >> "$CALLS"
+exit 1
+EOF
 chmod +x "$fakes"/*
 PATH="$fakes:$PATH"
 
