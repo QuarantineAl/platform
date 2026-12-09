@@ -21,6 +21,8 @@ Each device gets a profile (a small WireGuard config). There are two kinds:
 | `full` | The internet, the internal services (on `10.67.0.1:<port>`, for example `10.67.0.1:5432` for Postgres), and the organization's websites |
 | `internet-only` | The internet and the organization's websites (ports 80 and 443 of the server's public IP) |
 
+The website ports follow `TRAEFIK_HTTP_PORT` and `TRAEFIK_HTTPS_PORT` if you changed them.
+
 Nothing on the server itself is reachable over the VPN, SSH included. The
 server decides what a profile may do, so editing the profile file on a
 device does not widen it.
@@ -33,7 +35,7 @@ device does not widen it.
    | Setting | Default | What |
    |---|---|---|
    | `VPN_PORT` | `51820` | UDP port WireGuard listens on. A server that already has another WireGuard on 51820 must pick another port. |
-   | `VPN_SUBNET` | `10.67.0.0/24` | Private /24 for the VPN. The server is the first address. Changing it later means `quarantine vpn down` and new profiles. |
+   | `VPN_SUBNET` | `10.67.0.0/24` | Private /24 for the VPN. The server is the first address. To change it later, see [Change the subnet](#change-the-subnet). |
    | `VPN_DNS` | `1.1.1.1,9.9.9.9` | DNS servers written into profiles. |
    | `VPN_ENDPOINT` | `vpn.<domain>` | Name or IP devices connect to. |
    | `VPN_SERVICES` | `postgres:5432@quarantine-db,garage:3903@quarantine-garage-admin` | What `full` profiles can reach, as `container:port@network`, comma separated. |
@@ -82,8 +84,8 @@ quarantine vpn list
 quarantine vpn remove guest
 ```
 
-`list` shows each profile's kind, address and when it last connected. Add
-`--json` for scripts.
+`list` shows each profile's kind, address, created date, when it last
+connected and how much traffic it has moved. Add `--json` for scripts.
 
 ## Start and stop
 
@@ -110,17 +112,45 @@ quarantine user grant ada@qualisoft.example vpn-ui vpn-ui:admin
 The page is at `https://vpn.<domain>`, behind sign-in. Only people with
 the `vpn-ui:admin` role get in.
 
+## Change the subnet
+
+Profiles carry addresses from the old subnet, so they all have to go.
+`remove` does not depend on the subnet setting, but do it first, while the
+VPN is still up, so each device is dropped at once:
+
+```bash
+quarantine vpn remove laptop
+quarantine vpn remove guest
+quarantine vpn down
+```
+
+Then change `VPN_SUBNET` in `settings.env`, run `quarantine start`, and make
+new profiles with `quarantine vpn add`.
+
 ## Backups and restore
 
 With `vpn: true`, `quarantine backup` also saves the VPN folder,
 `/opt/quarantine/vpn`, which holds the server key and the profile list
 (public keys only). See [Backups and restore](backups.md).
 
-To bring the VPN back on a new server, after restoring the data:
+To bring the VPN back on a new server, after the platform is running there:
 
-1. Restore the folder from the backup (it is stored as `host/vpn`) to
-   `/opt/quarantine/vpn`.
+1. Get the folder out of the backup and put it in place (see
+   [Restore](backups.md#restore)):
+
+   ```bash title="On the server, as root"
+   quarantine backup restore latest /root/restore
+   mkdir -p /opt/quarantine/vpn
+   cp -a /root/restore/host/vpn/. /opt/quarantine/vpn/
+   chown -R root:root /opt/quarantine/vpn
+   chmod 700 /opt/quarantine/vpn
+   rm -rf /root/restore
+   ```
+
+   The last line matters: `/root/restore` holds the server's private key.
+
 2. Run `quarantine vpn install` as root. It keeps the restored key.
 3. Run `quarantine vpn up`.
 
-Old profiles connect again, with no need to send new ones.
+Old profiles connect again, with no need to send new ones, once
+`vpn.<domain>` (or `VPN_ENDPOINT`) points at the new server.
