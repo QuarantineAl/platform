@@ -519,3 +519,37 @@ _vpn_down_locked() {
 vpn_down() {
   ( vpn_lock && _vpn_down_locked ) || exit $?
 }
+
+# --- client profiles and running on the host --------------------------------
+#
+#   vpn_render_profile <client_private_key> <address>
+#                         prints the WireGuard client config. Uses VPN_DNS,
+#                         VPN_ENDPOINT (else vpn.$DOMAIN) and VPN_PORT.
+#   _vpn_on_host <args...>
+#                         runs `quarantine vpn <args>` on the server, from a
+#                         container (the CI runner). Returns its status.
+
+vpn_render_profile() {
+  local priv="$1" addr="$2" server_pub dns endpoint
+  [[ -f "${VPN_DIR}/server.key" ]] \
+    || die "not_installed: no server key; run once, as root on this server: quarantine vpn install"
+  server_pub="$(wg pubkey < "${VPN_DIR}/server.key")" || die "could not read the server key"
+  dns="${VPN_DNS:-1.1.1.1,9.9.9.9}"
+  dns="${dns// /}"; dns="${dns//,/, }"
+  endpoint="${VPN_ENDPOINT:-vpn.${DOMAIN}}"
+  printf '[Interface]\nPrivateKey = %s\nAddress = %s/32\nDNS = %s\n\n' "$priv" "$addr" "$dns"
+  printf '[Peer]\nPublicKey = %s\nEndpoint = %s:%s\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n' \
+    "$server_pub" "$endpoint" "$(_vpn_port)"
+}
+
+# Inside the CI runner container, WireGuard and iptables would act on the
+# container, not the server. So run the same command on the server: a
+# throwaway container from our own image, in the server's namespaces
+# (nsenter into PID 1). Arguments go as separate words, never re-parsed.
+_vpn_on_host() {
+  local image
+  image="$(docker inspect --format '{{.Image}}' "$(hostname)" 2>&1)" && [[ -n "$image" ]] \
+    || die "could not find this container's image to reach the server: ${image:-no image ID}"
+  docker run --rm --pull never --privileged --pid=host --net=host --entrypoint nsenter "$image" \
+    -t 1 -m -u -i -n -p -- /usr/local/bin/quarantine vpn "$@"
+}
