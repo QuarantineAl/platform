@@ -2686,22 +2686,9 @@ cmd_vpn_add() {
   done
   [[ -n "$name" && -n "$kind" ]] || die "usage: quarantine vpn add <name> --full|--internet-only"
   vpn_validate_name "$name"
-  require_cmd wg
   _vpn_load_settings
-  [[ -f "${VPN_DIR}/server.key" ]] \
-    || die "not_installed: no server key; run once, as root on this server: quarantine vpn install"
-
-  # The private key lives only in this shell and the output below.
-  local priv pub addr profile
-  priv="$(wg genkey)" && [[ -n "$priv" ]] || die "wg genkey failed"
-  pub="$(printf '%s\n' "$priv" | wg pubkey)" && [[ -n "$pub" ]] || die "wg pubkey failed"
-  addr="$(vpn_peer_add "$name" "$kind" "$pub" "$(_vpn_by)")" || exit 1
-  profile="$(vpn_render_profile "$priv" "$addr")" || exit 1
-
-  # Live add, no restart. If the VPN is not running, `vpn up` loads it later.
-  wg set wg-quarantine peer "$pub" allowed-ips "${addr}/32" \
-    || warn "profile saved, but could not add it to the running VPN; run: quarantine vpn up"
-
+  local profile
+  profile="$(vpn_profile_make "$name" "$kind" "$(_vpn_by)")" || exit 1
   printf '%s\n' "$profile"
   if [[ -t 1 ]] && command -v qrencode >/dev/null 2>&1; then
     printf '%s\n' "$profile" | qrencode -t ansiutf8
@@ -2711,16 +2698,9 @@ cmd_vpn_add() {
 
 cmd_vpn_remove() {
   [[ $# -eq 1 && "$1" != -* ]] || die "usage: quarantine vpn remove <name>"
-  local name="$1" pub
   _vpn_load_settings
-  pub="$(vpn_peers_json | NAME="$name" yq -p json '.peers[] | select(.name == strenv(NAME)) | .public_key')"
-  vpn_peer_remove "$name" "$(_vpn_by)" || exit 1
-  if [[ -n "$pub" ]]; then
-    require_cmd wg
-    wg set wg-quarantine peer "$pub" remove \
-      || warn "profile removed, but could not drop it from the running VPN; run: quarantine vpn up"
-  fi
-  log "removed profile '${name}'"
+  vpn_profile_remove "$1" "$(_vpn_by)" || exit 1
+  log "removed profile '${1}'"
 }
 
 cmd_vpn_list() {
@@ -2732,58 +2712,48 @@ cmd_vpn_list() {
   esac
   [[ $# -le 1 ]] || die "usage: quarantine vpn list [--json]"
   _vpn_load_settings
-  vpn_peers_check
-
-  # wg dump: a header line, then "pubkey psk endpoint ips handshake rx tx keepalive".
-  local dump=""
-  dump="$(wg show wg-quarantine dump 2>/dev/null | tail -n +2)" || dump=""
-  local -A hs=() rx=() tx=()
-  local p _psk _ep _ips h r t _ka
-  while IFS=$'\t' read -r p _psk _ep _ips h r t _ka; do
-    [[ -n "$p" ]] || continue
-    hs[$p]="$h"; rx[$p]="$r"; tx[$p]="$t"
-  done <<< "$dump"
-
-  local name kind addr created by pub lh jsonl="" now rows="" seen
-  now="$(date +%s)"
-  while IFS=$'\t' read -r name kind addr created by pub; do
-    [[ -n "$name" ]] || continue
-    lh=0; r=0; t=0
-    if [[ -n "$pub" ]]; then lh="${hs[$pub]:-0}"; r="${rx[$pub]:-0}"; t="${tx[$pub]:-0}"; fi
-    [[ "$lh" =~ ^[0-9]+$ ]] || lh=0
-    [[ "$r" =~ ^[0-9]+$ ]] || r=0
-    [[ "$t" =~ ^[0-9]+$ ]] || t=0
-    if (( json )); then
-      jsonl+="$(NAME="$name" KIND="$kind" ADDR="$addr" AT="$created" BY="$by" \
-        HS="$( (( lh > 0 )) && echo "$lh" || echo null)" RX="$r" TX="$t" \
-        yq -n -o json -I0 '{"name": strenv(NAME), "kind": strenv(KIND), "address": strenv(ADDR), "created_at": strenv(AT), "created_by": strenv(BY), "last_handshake": env(HS), "rx_bytes": env(RX), "tx_bytes": env(TX)}')"$'\n'
-    else
-      seen=never
-      (( lh > 0 )) && seen="$(_vpn_human_age $(( now - lh )))"
-      rows+="${name}"$'\t'"${kind}"$'\t'"${addr}"$'\t'"${created:0:10}"$'\t'"${seen}"$'\t'"$(_vpn_human_bytes "$r")"$'\t'"$(_vpn_human_bytes "$t")"$'\n'
-    fi
-  done < <(vpn_peers_json | yq -p json '.peers[] | [.name, .kind, .address, .created_at, .created_by, .public_key] | @tsv')
-
+  local profiles
+  profiles="$(vpn_profiles_json)" || exit 1
   if (( json )); then
-    if [[ -n "$jsonl" ]]; then
-      printf '%s' "$jsonl" | yq ea -p json -o json '[.]'
-    else
-      echo '[]'
-    fi
-  else
-    printf 'NAME\tKIND\tADDRESS\tCREATED\tLAST-SEEN\tIN\tOUT\n%s' "$rows" | column -t -s $'\t'
+    printf '%s\n' "$profiles"
+    return
   fi
+  local name kind addr created lh r t rows="" seen now
+  now="$(date +%s)"
+  while IFS=$'\t' read -r name kind addr created lh r t; do
+    [[ -n "$name" ]] || continue
+    seen=never
+    [[ "$lh" =~ ^[0-9]+$ ]] && seen="$(_vpn_human_age $(( now - lh )))"
+    rows+="${name}"$'\t'"${kind}"$'\t'"${addr}"$'\t'"${created:0:10}"$'\t'"${seen}"$'\t'"$(_vpn_human_bytes "$r")"$'\t'"$(_vpn_human_bytes "$t")"$'\n'
+  done < <(printf '%s' "$profiles" | yq -p json '.[] | [.name, .kind, .address, .created_at, .last_handshake, .rx_bytes, .tx_bytes] | @tsv')
+  printf 'NAME\tKIND\tADDRESS\tCREATED\tLAST-SEEN\tIN\tOUT\n%s' "$rows" | column -t -s $'\t'
+}
+
+# The API is socket-activated by systemd on the server (quarantine-vpn-api.socket).
+cmd_vpn_api() {
+  [[ $# -eq 0 ]] || die "usage: quarantine vpn api"
+  # Settings that cannot load still get a reply, not a closed connection.
+  if ! ( _vpn_load_settings ) >/dev/null 2>&1; then
+    printf '%s\n' '{"ok":false,"code":"internal","error":"could not load the VPN settings"}'
+    exit 1
+  fi
+  _vpn_load_settings >&2
+  vpn_api
 }
 
 cmd_vpn() {
   local sub="${1:-}"
   [[ $# -gt 0 ]] && shift
   case "$sub" in
-    add|remove|list|up|down) ;;
+    add|remove|list|up|down|install|api) ;;
     *) usage >&2; die "unknown 'vpn' subcommand: ${sub}" ;;
   esac
-  # In a container these act on the server through Docker, not here.
   if _in_container; then
+    # install and api are for the server itself (root, systemd), never relayed.
+    case "$sub" in
+      install|api) die "quarantine vpn ${sub}: run it on the server, not in a container" ;;
+    esac
+    # The others act on the server through Docker, not here.
     _vpn_on_host "$sub" "$@"
     exit $?
   fi
@@ -2793,6 +2763,8 @@ cmd_vpn() {
     list) cmd_vpn_list "$@" ;;
     up) [[ $# -eq 0 ]] || die "usage: quarantine vpn up"; _vpn_load_settings; vpn_up ;;
     down) [[ $# -eq 0 ]] || die "usage: quarantine vpn down"; _vpn_load_settings; vpn_down ;;
+    install) [[ $# -eq 0 ]] || die "usage: quarantine vpn install"; _vpn_load_settings; vpn_install ;;
+    api) cmd_vpn_api "$@" ;;
   esac
 }
 
@@ -2924,6 +2896,11 @@ Commands:
   vpn list [--json]       Profiles, last connection and traffic.
   vpn up | vpn down       Start or stop the VPN (interface and firewall).
                           Profiles are kept.
+  vpn install             One-time server setup, as root on the server:
+                          packages, server key, systemd units. Safe to
+                          run again; an existing server key is kept.
+  vpn api                 The VPN web page's JSON API (one request line
+                          on stdin, one reply line). systemd runs it.
   status                  Show container status for this environment.
   version                 Print the version of the repo checkout on disk.
   upgrade                 Fetch + fast-forward-only merge origin/main, then start.

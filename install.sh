@@ -138,8 +138,8 @@ install_deps() {
   log "updating apt package index"
   apt-get update -qq
 
-  log "installing base packages: git curl age ca-certificates"
-  apt-get install -y -qq git curl age ca-certificates >/dev/null
+  log "installing base packages: git curl age ca-certificates wireguard-tools qrencode"
+  apt-get install -y -qq git curl age ca-certificates wireguard-tools qrencode >/dev/null
   if [[ -n "$QUARANTINE_DEPLOY_KEY" ]] && ! command -v ssh >/dev/null 2>&1; then
     log "installing openssh-client (for the deploy key)"
     apt-get install -y -qq openssh-client >/dev/null

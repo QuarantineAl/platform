@@ -420,6 +420,21 @@ CFG
   done <<< "$svc"
 }
 
+# vpn_gateway_write — writes gateway/haproxy.cfg if it differs; prints 1
+# when it changed, else 0.
+vpn_gateway_write() {
+  local cfg_dir="${VPN_DIR}/gateway" new
+  new="$(vpn_gateway_render)" || exit 1
+  { mkdir -p "$cfg_dir" && chmod 755 "$cfg_dir"; } || die "could not create ${cfg_dir}"
+  if [[ ! -f "${cfg_dir}/haproxy.cfg" ]] || [[ "$(cat "${cfg_dir}/haproxy.cfg")" != "$new" ]]; then
+    printf '%s\n' "$new" > "${cfg_dir}/haproxy.cfg.tmp" && chmod 644 "${cfg_dir}/haproxy.cfg.tmp" \
+      && mv "${cfg_dir}/haproxy.cfg.tmp" "${cfg_dir}/haproxy.cfg" || die "could not write ${cfg_dir}/haproxy.cfg"
+    echo 1
+  else
+    echo 0
+  fi
+}
+
 # Writes the gateway's config, joins the container to each service's network
 # and restarts it only when the config changed (a new network needs no
 # restart). A network join is lost when the container is recreated; that is
@@ -427,14 +442,8 @@ CFG
 # The gateway folder is 0755 and the config 0644: haproxy runs as a non-root
 # user and the config holds no secrets. $VPN_DIR itself stays 0700.
 vpn_gateway_sync() {
-  local gw=quarantine-vpn-gateway cfg_dir="${VPN_DIR}/gateway" new changed=0 joined name port net
-  new="$(vpn_gateway_render)" || exit 1
-  { mkdir -p "$cfg_dir" && chmod 755 "$cfg_dir"; } || die "could not create ${cfg_dir}"
-  if [[ ! -f "${cfg_dir}/haproxy.cfg" ]] || [[ "$(cat "${cfg_dir}/haproxy.cfg")" != "$new" ]]; then
-    printf '%s\n' "$new" > "${cfg_dir}/haproxy.cfg.tmp" && chmod 644 "${cfg_dir}/haproxy.cfg.tmp" \
-      && mv "${cfg_dir}/haproxy.cfg.tmp" "${cfg_dir}/haproxy.cfg" || die "could not write ${cfg_dir}/haproxy.cfg"
-    changed=1
-  fi
+  local gw=quarantine-vpn-gateway changed joined name port net
+  changed="$(vpn_gateway_write)" || exit 1
   if ! joined="$(docker container inspect --format '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}' "$gw" 2>/dev/null)"; then
     warn "${gw} is not running (is vpn: true set and the environment started?); the VPN cannot reach internal services yet"
     return 0
@@ -525,21 +534,97 @@ vpn_down() {
 #   vpn_render_profile <client_private_key> <address>
 #                         prints the WireGuard client config. Uses VPN_DNS,
 #                         VPN_ENDPOINT (else vpn.$DOMAIN) and VPN_PORT.
+#   vpn_profile_make <name> <kind> <by>
+#                         makes a profile, prints its client config.
+#   vpn_profile_remove <name> <by>
+#   vpn_profiles_json     the profiles with traffic, as a JSON array.
 #   _vpn_on_host <args...>
 #                         runs `quarantine vpn <args>` on the server, from a
 #                         container (the CI runner). Returns its status.
 
 vpn_render_profile() {
   local priv="$1" addr="$2" server_pub dns endpoint
-  [[ -f "${VPN_DIR}/server.key" ]] \
-    || die "not_installed: no server key; run once, as root on this server: quarantine vpn install"
+  _vpn_need_key
   server_pub="$(wg pubkey < "${VPN_DIR}/server.key")" || die "could not read the server key"
   dns="${VPN_DNS:-1.1.1.1,9.9.9.9}"
   dns="${dns// /}"; dns="${dns//,/, }"
-  endpoint="${VPN_ENDPOINT:-vpn.${DOMAIN}}"
+  endpoint="$(_vpn_endpoint)"
   printf '[Interface]\nPrivateKey = %s\nAddress = %s/32\nDNS = %s\n\n' "$priv" "$addr" "$dns"
-  printf '[Peer]\nPublicKey = %s\nEndpoint = %s:%s\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n' \
-    "$server_pub" "$endpoint" "$(_vpn_port)"
+  printf '[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n' \
+    "$server_pub" "$endpoint"
+}
+
+# "host:port" devices connect to.
+_vpn_endpoint() { printf '%s:%s' "${VPN_ENDPOINT:-vpn.${DOMAIN}}" "$(_vpn_port)"; }
+
+_vpn_need_key() {
+  [[ -f "${VPN_DIR}/server.key" ]] \
+    || die "not_installed: no server key; run once, as root on this server: quarantine vpn install"
+}
+
+# vpn_profile_make <name> <kind> <by> — makes a profile and prints its
+# WireGuard config. The client's private key exists only in this shell and
+# the output, never on disk. The peer is added to the running VPN at once;
+# if the VPN is not running, `vpn up` loads it later.
+vpn_profile_make() {
+  local name="$1" kind="$2" by="$3" priv pub addr profile
+  vpn_validate_name "$name"
+  require_cmd wg
+  _vpn_need_key
+  priv="$(wg genkey)" && [[ -n "$priv" ]] || die "wg genkey failed"
+  pub="$(printf '%s\n' "$priv" | wg pubkey)" && [[ -n "$pub" ]] || die "wg pubkey failed"
+  addr="$(vpn_peer_add "$name" "$kind" "$pub" "$by")" || exit 1
+  profile="$(vpn_render_profile "$priv" "$addr")" || exit 1
+  wg set "$VPN_IF" peer "$pub" allowed-ips "${addr}/32" \
+    || warn "profile saved, but could not add it to the running VPN; run: quarantine vpn up"
+  printf '%s\n' "$profile"
+}
+
+# vpn_profile_remove <name> <by> — removes a profile and cuts its device off.
+vpn_profile_remove() {
+  local name="$1" by="$2" pub
+  pub="$(vpn_peers_json | NAME="$name" yq -p json '.peers[] | select(.name == strenv(NAME)) | .public_key')"
+  vpn_peer_remove "$name" "$by" || exit 1
+  if [[ -n "$pub" ]]; then
+    require_cmd wg
+    wg set "$VPN_IF" peer "$pub" remove \
+      || warn "profile removed, but could not drop it from the running VPN; run: quarantine vpn up"
+  fi
+}
+
+# vpn_profiles_json — prints a JSON array of the profiles with
+# name, kind, address, created_at, created_by, and from the running VPN
+# last_handshake (epoch seconds, null if never), rx_bytes and tx_bytes.
+vpn_profiles_json() {
+  vpn_peers_check
+  # wg dump: a header line, then "pubkey psk endpoint ips handshake rx tx keepalive".
+  local dump=""
+  dump="$(wg show "$VPN_IF" dump 2>/dev/null | tail -n +2)" || dump=""
+  local -A hs=() rx=() tx=()
+  local p _psk _ep _ips h r t _ka
+  while IFS=$'\t' read -r p _psk _ep _ips h r t _ka; do
+    [[ -n "$p" ]] || continue
+    hs[$p]="$h"; rx[$p]="$r"; tx[$p]="$t"
+  done <<< "$dump"
+
+  local name kind addr created by pub lh jsonl=""
+  while IFS=$'\t' read -r name kind addr created by pub; do
+    [[ -n "$name" ]] || continue
+    lh=0; r=0; t=0
+    if [[ -n "$pub" ]]; then lh="${hs[$pub]:-0}"; r="${rx[$pub]:-0}"; t="${tx[$pub]:-0}"; fi
+    [[ "$lh" =~ ^[0-9]+$ ]] || lh=0
+    [[ "$r" =~ ^[0-9]+$ ]] || r=0
+    [[ "$t" =~ ^[0-9]+$ ]] || t=0
+    jsonl+="$(NAME="$name" KIND="$kind" ADDR="$addr" AT="$created" BY="$by" \
+      HS="$( (( lh > 0 )) && echo "$lh" || echo null)" RX="$r" TX="$t" \
+      yq -n -o json -I0 '{"name": strenv(NAME), "kind": strenv(KIND), "address": strenv(ADDR), "created_at": strenv(AT), "created_by": strenv(BY), "last_handshake": env(HS), "rx_bytes": env(RX), "tx_bytes": env(TX)}')"$'\n'
+  done < <(vpn_peers_json | yq -p json '.peers[] | [.name, .kind, .address, .created_at, .created_by, .public_key] | @tsv')
+
+  if [[ -n "$jsonl" ]]; then
+    printf '%s' "$jsonl" | yq ea -p json -o json '[.]'
+  else
+    echo '[]'
+  fi
 }
 
 # Inside the CI runner container, WireGuard and iptables would act on the
@@ -556,4 +641,207 @@ _vpn_on_host() {
     || die "could not find this container's image to reach the server: ${image:-no image ID}"
   docker run --rm --pull never --log-driver none --privileged --pid=host --net=host --entrypoint nsenter "$image" \
     -t 1 -m -u -i -n -p -- "${QUARANTINE_HOME}/bin/quarantine" vpn "$@"
+}
+
+# --- one-time setup: vpn install --------------------------------------------
+# Run once, as root on the server (never in a container). Safe to run again:
+# an existing server key (for example a restored one) is always kept.
+# QUARANTINE_HOST_ROOT prefixes the /etc paths (tests point it at a scratch dir).
+
+VPN_GID=64700
+
+vpn_install() {
+  local etc="${QUARANTINE_HOST_ROOT:-}/etc" src="${QUARANTINE_CORE}/infra/vpn/systemd" unit key
+  [[ "$(id -u)" == 0 ]] || die "vpn install must run as root (try: sudo quarantine vpn install)"
+  [[ -d "$src" ]] || die "no systemd units in ${src}"
+
+  log "installing wireguard-tools and qrencode"
+  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard-tools qrencode; then
+    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard-tools qrencode \
+      || die "could not install wireguard-tools and qrencode"
+  fi
+
+  # The vpn-ui container joins this group (by number) to reach the API socket.
+  if ! getent group quarantine-vpn >/dev/null; then
+    groupadd -g "$VPN_GID" quarantine-vpn \
+      || die "could not add group quarantine-vpn with GID ${VPN_GID} (is that GID taken?)"
+  fi
+
+  # The state folder, the gateway's first config and the server key.
+  ( umask 077; mkdir -p "$VPN_DIR" ) && chmod 700 "$VPN_DIR" || die "could not create ${VPN_DIR}"
+  vpn_gateway_write >/dev/null || exit 1
+  ( vpn_lock && _vpn_install_key_locked ) || exit $?
+
+  log "turning on IPv4 forwarding"
+  mkdir -p "${etc}/sysctl.d" \
+    && printf 'net.ipv4.ip_forward=1\n' > "${etc}/sysctl.d/99-quarantine-vpn.conf" \
+    || die "could not write ${etc}/sysctl.d/99-quarantine-vpn.conf"
+  sysctl -q -p "${etc}/sysctl.d/99-quarantine-vpn.conf" >/dev/null || die "could not turn on IPv4 forwarding"
+
+  log "installing the systemd units"
+  mkdir -p "${etc}/systemd/system" || die "could not create ${etc}/systemd/system"
+  for unit in quarantine-vpn-api.socket quarantine-vpn-api@.service quarantine-vpn-boot.service; do
+    install -m 0644 "${src}/${unit}" "${etc}/systemd/system/${unit}" || die "could not install ${unit}"
+  done
+  systemctl daemon-reload || die "systemctl daemon-reload failed"
+  systemctl enable --now quarantine-vpn-api.socket || die "could not start quarantine-vpn-api.socket"
+  systemctl enable quarantine-vpn-boot.service || die "could not enable quarantine-vpn-boot.service"
+
+  key="$(wg pubkey < "${VPN_DIR}/server.key")" || die "could not read the server key"
+  log "VPN installed; server public key: ${key}"
+  log "next: set 'vpn: true' in the environment's manifest.yaml and deploy (or run: quarantine start)"
+}
+
+_vpn_install_key_locked() {
+  if [[ -s "${VPN_DIR}/server.key" ]]; then
+    log "keeping the existing server key"
+    return 0
+  fi
+  local key
+  key="$(wg genkey)" && [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "wg genkey failed"
+  ( umask 077; printf '%s\n' "$key" > "${VPN_DIR}/server.key.tmp" ) \
+    && chmod 600 "${VPN_DIR}/server.key.tmp" && mv "${VPN_DIR}/server.key.tmp" "${VPN_DIR}/server.key" \
+    || die "could not write ${VPN_DIR}/server.key"
+  log "made a new server key"
+}
+
+# --- the local API: vpn api -------------------------------------------------
+# Runs as root behind quarantine-vpn-api.socket, one process per connection.
+# Reads one request line of JSON (at most 65536 bytes) from stdin and writes
+# one reply line of JSON to stdout:
+#
+#   {"op":"status"}  -> {"ok":true,"interface":..,"up":..,"endpoint":..,"public_key":..}
+#   {"op":"list"}    -> {"ok":true,"profiles":[<as vpn_profiles_json>]}
+#   {"op":"add","name":..,"kind":..,"by":..}  -> {"ok":true,"profile":{..},"config":".."}
+#   {"op":"remove","name":..,"by":..}         -> {"ok":true}
+#   failure          -> {"ok":false,"code":"<code>","error":"<message>"}
+#
+# The input comes from a web page, so it is checked before use and its
+# values reach commands only through environment variables, never as code.
+
+VPN_API_MAX=65536
+
+# _vpn_api_error <code> <message> — prints an error reply.
+_vpn_api_error() {
+  CODE="$1" MSG="$2" yq -n -o json -I0 '{"ok": false, "code": strenv(CODE), "error": strenv(MSG)}'
+}
+
+# _vpn_api_field <request> <key> — prints the string value of <key>. Fails
+# when it is missing, not a string, or has control characters (a newline
+# could sneak past later checks).
+_vpn_api_field() {
+  printf '%s' "$1" | K="$2" yq -p json -e \
+    '.[strenv(K)] | select(type == "!!str") | select(test("[[:cntrl:]]") | not)' 2>/dev/null
+}
+
+# _vpn_api_run <errfile> <function> <args...> — runs a lib function in a
+# subshell, its errors in <errfile>. On failure prints the error reply: the
+# codes the page knows pass through, anything else is "internal".
+_vpn_api_run() {
+  local errf="$1" out msg code
+  shift
+  : > "$errf"
+  if out="$( ("$@") 2>"$errf")"; then
+    cat "$errf" >&2
+    printf '%s' "$out"
+    return 0
+  fi
+  cat "$errf" >&2
+  msg="$(grep '^\[quarantine\] ERROR: ' "$errf" | tail -n 1)"
+  msg="${msg#\[quarantine\] ERROR: }"
+  [[ -n "$msg" ]] || msg="unexpected error"
+  code="${msg%%:*}"
+  case "$code" in
+    invalid_name|invalid_kind|exists|not_found|full|busy) msg="${msg#*: }" ;;
+    *) code=internal ;;
+  esac
+  _vpn_api_error "$code" "$msg"
+  return 1
+}
+
+# _vpn_api_handle <request line> — prints the reply.
+_vpn_api_handle() {
+  local req="$1" op name kind by errf out up pub profile
+  if [[ -z "$req" ]] || ! printf '%s' "$req" | yq ea -p json -e \
+      '[.] | ((length == 1) and (.[0] | type == "!!map") and ((.[0] | keys | length) == (.[0] | keys | unique | length)))' \
+      >/dev/null 2>&1; then
+    _vpn_api_error bad_request "the request must be one JSON object"
+    return
+  fi
+  op="$(_vpn_api_field "$req" op)" || { _vpn_api_error bad_request "op must be a string"; return; }
+  case "$op" in
+    status|list) ;;
+    add|remove)
+      name="$(_vpn_api_field "$req" name)" || { _vpn_api_error bad_request "name must be a string"; return; }
+      by="$(_vpn_api_field "$req" by)" && [[ -n "$by" && ${#by} -le 254 ]] \
+        || { _vpn_api_error bad_request "by must be a non-empty string of at most 254 characters"; return; }
+      if [[ "$op" == add ]]; then
+        kind="$(_vpn_api_field "$req" kind)" || { _vpn_api_error bad_request "kind must be a string"; return; }
+      fi
+      ;;
+    *) _vpn_api_error bad_request "unknown op"; return ;;
+  esac
+
+  errf="$(mktemp)" || { _vpn_api_error internal "could not make a temp file"; return; }
+  case "$op" in
+    status)
+      if systemctl is-active --quiet "wg-quick@${VPN_IF}"; then up=true; else up=false; fi
+      if pub="$(_vpn_api_run "$errf" _vpn_server_pub)"; then
+        UP="$up" IF="$VPN_IF" EP="$(_vpn_endpoint)" PUB="$pub" yq -n -o json -I0 \
+          '{"ok": true, "interface": strenv(IF), "up": (strenv(UP) == "true"), "endpoint": strenv(EP), "public_key": strenv(PUB)}'
+      else
+        printf '%s' "$pub"
+      fi
+      ;;
+    list)
+      if out="$(_vpn_api_run "$errf" vpn_profiles_json)"; then
+        printf '%s' "$out" | yq -p json -o json -I0 '{"ok": true, "profiles": .}'
+      else
+        printf '%s' "$out"
+      fi
+      ;;
+    add)
+      if out="$(_vpn_api_run "$errf" vpn_profile_make "$name" "$kind" "$by")"; then
+        profile="$(vpn_profiles_json 2>/dev/null | NAME="$name" yq -p json -o json -I0 '.[] | select(.name == strenv(NAME))')"
+        if [[ -n "$profile" ]]; then
+          printf '%s' "$profile" | CONFIG="$out" yq -p json -o json -I0 '{"ok": true, "profile": ., "config": strenv(CONFIG)}'
+        else
+          _vpn_api_error internal "profile '${name}' was made but could not be read back"
+        fi
+      else
+        printf '%s' "$out"
+      fi
+      ;;
+    remove)
+      if out="$(_vpn_api_run "$errf" vpn_profile_remove "$name" "$by")"; then
+        printf '{"ok":true}'
+      else
+        printf '%s' "$out"
+      fi
+      ;;
+  esac
+  rm -f "$errf"
+}
+
+_vpn_server_pub() {
+  _vpn_need_key
+  wg pubkey < "${VPN_DIR}/server.key" || die "could not read the server key"
+}
+
+# vpn_api — reads one request from stdin, writes one reply line to stdout.
+# Anything else that would go to stdout goes to stderr (the journal), so
+# the page only ever sees the reply.
+vpn_api() {
+  # C locale: lengths and read -n count bytes, not characters.
+  local LC_ALL=C line="" reply
+  exec 3>&1 1>&2
+  # Up to the first newline, at most one byte past the limit, for 10 s.
+  IFS= read -r -t 10 -n $((VPN_API_MAX + 1)) line || true
+  if (( ${#line} > VPN_API_MAX )); then
+    reply="$(_vpn_api_error bad_request "the request is longer than ${VPN_API_MAX} bytes")"
+  else
+    reply="$(_vpn_api_handle "$line")"
+  fi
+  [[ -n "$reply" ]] || reply='{"ok":false,"code":"internal","error":"no reply"}'
+  printf '%s\n' "$reply" >&3
 }
