@@ -58,3 +58,98 @@ vpn_services_parse() {
     printf '%s %s %s\n' "$container" "$((10#$port))" "$network"
   done < <(printf '%s\n' "${list//,/$'\n'}")
 }
+
+# --- profiles: state, addresses, lock, audit --------------------------------
+# State lives in $VPN_DIR (mode 0700): peers.json (public keys only; client
+# private keys are never stored), audit.log (one JSON line per add/remove)
+# and .lock. Errors are `die "<code>: <message>"` so the API can split them.
+#
+#   vpn_lock                         take the VPN lock (waits 5 s, else "busy").
+#   vpn_validate_name <name>         dies unless a valid profile name.
+#   vpn_peer_add <name> <kind> <pubkey> <by>   prints the assigned address.
+#   vpn_peer_remove <name> <by>
+#   vpn_peers_json                   prints peers.json ({"peers":[]} if absent).
+
+# The lock fd closes when the shell that took it exits, so callers take it
+# inside a subshell.
+vpn_lock() {
+  ( umask 077; mkdir -p "$VPN_DIR" ) && chmod 700 "$VPN_DIR"
+  exec 9>"${VPN_DIR}/.lock"
+  flock -w 5 9 || die "busy: the VPN is busy (another change is running); try again"
+}
+
+vpn_validate_name() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "invalid_name: invalid profile name (use a-z, 0-9 and -, up to 32 characters)"
+}
+
+vpn_peers_json() {
+  if [[ -f "${VPN_DIR}/peers.json" ]]; then
+    cat "${VPN_DIR}/peers.json"
+  else
+    printf '{"peers":[]}\n'
+  fi
+}
+
+# vpn_audit <op> <name> <kind> <by> — appends one JSON line. Caller holds the lock.
+vpn_audit() {
+  OP="$1" NAME="$2" KIND="$3" BY="$4" AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    yq -n -o json -I0 '{"at": strenv(AT), "op": strenv(OP), "name": strenv(NAME), "kind": strenv(KIND), "by": strenv(BY)}' \
+    >> "${VPN_DIR}/audit.log"
+  chmod 600 "${VPN_DIR}/audit.log"
+}
+
+# vpn_peers_write — reads new peers.json on stdin; temp file then rename.
+vpn_peers_write() {
+  local tmp
+  tmp="$(mktemp "${VPN_DIR}/.peers.XXXXXX")"
+  cat > "$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" "${VPN_DIR}/peers.json"
+}
+
+_vpn_peer_add_locked() {
+  local name="$1" kind="$2" key="$3" by="$4" prefix lo hi i addr
+  prefix="$(vpn_subnet_prefix "${VPN_SUBNET:-10.67.0.0/24}")"
+  case "$kind" in
+    full) lo=2; hi=127 ;;
+    internet-only) lo=128; hi=254 ;;
+  esac
+  [[ "$(vpn_peers_json | NAME="$name" yq -p json '.peers[] | select(.name == strenv(NAME)) | .name')" == "" ]] \
+    || die "exists: a profile named '${name}' already exists"
+  local used
+  used="$(vpn_peers_json | yq -p json '.peers[].address')"
+  addr=""
+  for (( i = lo; i <= hi; i++ )); do
+    if ! grep -qxF "${prefix}.${i}" <<< "$used"; then addr="${prefix}.${i}"; break; fi
+  done
+  [[ -n "$addr" ]] || die "full: no free ${kind} addresses left"
+  vpn_peers_json | NAME="$name" KIND="$kind" KEY="$key" ADDR="$addr" BY="$by" AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    yq -p json -o json '.peers += [{"name": strenv(NAME), "kind": strenv(KIND), "public_key": strenv(KEY), "address": strenv(ADDR), "created_at": strenv(AT), "created_by": strenv(BY)}]' \
+    | vpn_peers_write
+  vpn_audit add "$name" "$kind" "$by"
+  printf '%s\n' "$addr"
+}
+
+vpn_peer_add() {
+  local name="$1" kind="$2" key="$3" by="$4"
+  vpn_validate_name "$name"
+  case "$kind" in
+    full|internet-only) ;;
+    *) die "invalid_kind: kind must be 'full' or 'internet-only'" ;;
+  esac
+  [[ -n "$key" ]] || die "invalid_key: a public key is required"
+  ( vpn_lock && _vpn_peer_add_locked "$name" "$kind" "$key" "$by" ) || exit $?
+}
+
+_vpn_peer_remove_locked() {
+  local name="$1" by="$2" kind
+  kind="$(vpn_peers_json | NAME="$name" yq -p json '.peers[] | select(.name == strenv(NAME)) | .kind')"
+  [[ -n "$kind" ]] || die "not_found: no profile named '${name}'"
+  vpn_peers_json | NAME="$name" yq -p json -o json '.peers |= map(select(.name != strenv(NAME)))' | vpn_peers_write
+  vpn_audit remove "$name" "$kind" "$by"
+}
+
+vpn_peer_remove() {
+  local name="$1" by="$2"
+  ( vpn_lock && _vpn_peer_remove_locked "$name" "$by" ) || exit $?
+}
