@@ -3,7 +3,8 @@
 # line, relative to the core folder. The component's name is the folder the
 # file is in (traefik, zitadel, ...): use it for overrides/<name>.yaml and in
 # `disable:` in quarantine.yaml. github-runner is only included when the
-# environment's manifest.yaml has `runner: true`.
+# environment's manifest.yaml has `runner: true`, and vpn-gateway only with
+# `vpn: true`.
 infra/edge/traefik/compose.yaml
 infra/identity/zitadel/compose.yaml
 infra/data/postgres/compose.yaml
@@ -11,3 +12,4 @@ infra/data/redis/compose.yaml
 infra/observability/otel-collector/compose.yaml
 infra/observability/signoz/compose.yaml
 infra/ci/github-runner/compose.yaml
+infra/vpn/vpn-gateway/compose.yaml

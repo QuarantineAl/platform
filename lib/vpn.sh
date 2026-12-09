@@ -394,8 +394,59 @@ _vpn_ufw_check() {
     || die "ufw_closed: ufw blocks the VPN port; run once, as root on this server: ufw allow ${port}/udp"
 }
 
-# Replaced in Task 4 (the vpn-gateway container).
-vpn_gateway_sync() { :; }
+# haproxy.cfg for the vpn-gateway: one plain TCP forward per VPN_SERVICES
+# entry. Container names are looked up through Docker's DNS, so a recreated
+# container's new address is picked up without restarting the gateway.
+vpn_gateway_render() {
+  local name port net
+  cat <<'CFG'
+global
+    maxconn 256
+
+defaults
+    mode tcp
+    timeout connect 5s
+    timeout client 1h
+    timeout server 1h
+
+resolvers docker
+    nameserver d 127.0.0.11:53
+    hold valid 10s
+CFG
+  while read -r name port net; do
+    printf '\nlisten %s-%s\n    bind *:%s\n    server s %s:%s resolvers docker init-addr none\n' \
+      "$name" "$port" "$port" "$net" "$port"
+  done < <(vpn_services_parse "$(_vpn_services)")
+}
+
+# Writes the gateway's config, joins the container to each service's network
+# and restarts it only when the config changed (a new network needs no restart). A network join is lost when the
+# container is recreated; that is fine, `quarantine start` runs `vpn up` (and
+# so this) after the apps are up.
+vpn_gateway_sync() {
+  local gw=quarantine-vpn-gateway cfg_dir="${VPN_DIR}/gateway" new changed=0 joined name port net
+  new="$(vpn_gateway_render)" || exit 1
+  ( umask 077; mkdir -p "$cfg_dir" ) || die "could not create ${cfg_dir}"
+  if [[ ! -f "${cfg_dir}/haproxy.cfg" ]] || [[ "$(cat "${cfg_dir}/haproxy.cfg")" != "$new" ]]; then
+    printf '%s\n' "$new" > "${cfg_dir}/haproxy.cfg.tmp" && chmod 644 "${cfg_dir}/haproxy.cfg.tmp" \
+      && mv "${cfg_dir}/haproxy.cfg.tmp" "${cfg_dir}/haproxy.cfg" || die "could not write ${cfg_dir}/haproxy.cfg"
+    changed=1
+  fi
+  if ! joined="$(docker container inspect --format '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}' "$gw" 2>/dev/null)"; then
+    warn "${gw} is not running (is vpn: true set and the environment started?); the VPN cannot reach internal services yet"
+    return 0
+  fi
+  while read -r name port net; do
+    if ! docker network inspect "$net" >/dev/null 2>&1; then
+      warn "${net} does not exist; ${name} is not reachable over the VPN"
+    elif [[ " ${joined} " != *" ${net} "* ]]; then
+      docker network connect "$net" "$gw" >/dev/null || die "could not connect ${gw} to ${net}"
+      joined+=" ${net}"
+    fi
+  done < <(vpn_services_parse "$(_vpn_services)")
+  (( changed )) && { docker restart "$gw" >/dev/null || die "could not restart ${gw}"; }
+  return 0
+}
 
 # Order matters: the firewall is in place before the interface comes up, so
 # a failure leaves no tunnel without rules. The interface is started, never

@@ -6,7 +6,8 @@
 # environments/<env>/compose.generated.yaml (git-ignored) from:
 #   - infra/components.txt in the core: the infra compose files, in order,
 #     minus any named in `disable:` in the org's quarantine.yaml, and minus
-#     github-runner unless the manifest has `runner: true`;
+#     github-runner unless the manifest has `runner: true`, and vpn-gateway
+#     unless it has `vpn: true`;
 #   - then every app in the manifest, in manifest order.
 # A file environments/<env>/overrides/<name>.yaml is layered on top of the
 # component or app called <name>.
@@ -105,6 +106,9 @@ assemble_compose() {
   local runner
   runner="$(yq '.runner // false' "$manifest")" || die "failed to read ${manifest} — check for syntax errors"
 
+  local vpn
+  vpn="$(yq '.vpn // false' "$manifest")" || die "failed to read ${manifest} — check for syntax errors"
+
   # Apps: each manifest app's compose file.
   local catalog app_list all_apps
   catalog="$(catalog_file "$core_root" "$org_root")" || exit 1
@@ -147,6 +151,7 @@ assemble_compose() {
       name="${comp_names[$i]}"
       _assemble_in "$name" "${disabled[@]}" && continue
       [[ "$name" == "github-runner" && "$runner" != "true" ]] && continue
+      [[ "$name" == "vpn-gateway" && "$vpn" != "true" ]] && continue
       _assemble_entry "$overrides" "$name" "${comp_files[$i]}"
     done
     for i in "${!app_names[@]}"; do
@@ -198,19 +203,20 @@ _check_quarantine_yaml() {
 # overrides/<name>.yaml sets should exist in <name>'s own compose file.
 # One that does not is most likely a typo: a warning, not an error.
 # An override that is not used (its component is in `disable:`, the runner
-# is off, or its app is not in the manifest) is a warning too.
+# or the VPN is off, or its app is not in the manifest) is a warning too.
 _check_overrides() {
   local core_root="$1" org_root="$2" env="$3"
   local dir="${org_root}/environments/${env}/overrides"
   local manifest="${org_root}/environments/${env}/manifest.yaml"
   [[ -d "$dir" ]] || return 0
-  local catalog f name target line svc ours theirs is_comp off_list="" apps runner shown org_catalog
+  local catalog f name target line svc ours theirs is_comp off_list="" apps runner vpn shown org_catalog
   catalog="$(catalog_file "$core_root" "$org_root")" || exit 1
   org_catalog="$(catalog_org_path "$org_root")"
   # assemble_compose has already checked both files, so these reads work.
   [[ -f "${org_root}/quarantine.yaml" ]] && off_list="$(yq '(.disable // [])[]' "${org_root}/quarantine.yaml")"
   apps="$(yq '(.apps // [])[].name' "$manifest")"
   runner="$(yq '.runner // false' "$manifest")"
+  vpn="$(yq '.vpn // false' "$manifest")"
   for f in "$dir"/*.yaml; do
     [[ -e "$f" ]] || continue
     name="$(basename "$f" .yaml)"
@@ -227,6 +233,10 @@ _check_overrides() {
     fi
     if (( is_comp )) && [[ "$name" == "github-runner" && "$runner" != "true" ]]; then
       printf 'warn: %s: overrides/%s.yaml is not used, because the manifest does not have runner: true\n' "$env" "$name"
+      continue
+    fi
+    if (( is_comp )) && [[ "$name" == "vpn-gateway" && "$vpn" != "true" ]]; then
+      printf 'warn: %s: overrides/%s.yaml is not used, because the manifest does not have vpn: true\n' "$env" "$name"
       continue
     fi
     if (( ! is_comp )) && ! grep -qxF -- "$name" <<< "$apps"; then
