@@ -95,6 +95,28 @@ test_vpn_peers_json_empty() {
   assert_eq '{"peers":[]}' "$(vpn_peers_json | yq -p json -o json -I0 '.')" "absent file reads empty"
 }
 
+test_vpn_corrupt_peers() {
+  fresh
+  mkdir -p "$VPN_DIR"
+  printf '{not json' > "$VPN_DIR/peers.json"
+  local before out
+  before="$(cat "$VPN_DIR/peers.json")"
+  out="$( (vpn_peer_add ann full "$KEY" me) 2>&1)" && fail "add succeeded on corrupt peers.json"
+  assert_contains "$out" "corrupt:" "add reports corrupt"
+  out="$( (vpn_peer_remove ann me) 2>&1)" && fail "remove succeeded on corrupt peers.json"
+  assert_eq "$before" "$(cat "$VPN_DIR/peers.json")" "corrupt file untouched"
+  [[ ! -e "$VPN_DIR/audit.log" ]] || fail "audit line written for a failed change"
+}
+
+test_vpn_bad_key() {
+  fresh
+  local out bad
+  for bad in "" short "${KEY%=}A" "${KEY:0:43}!" "${KEY}A"; do
+    out="$( (vpn_peer_add ann full "$bad" me) 2>&1)" && fail "key '$bad' accepted"
+    assert_contains "$out" "invalid_key:" "key '$bad'"
+  done
+}
+
 test_vpn_busy() {
   fresh
   mkdir -p "$VPN_DIR"

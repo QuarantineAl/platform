@@ -98,17 +98,27 @@ vpn_audit() {
   chmod 600 "${VPN_DIR}/audit.log"
 }
 
-# vpn_peers_write — reads new peers.json on stdin; temp file then rename.
+# vpn_peers_check — dies unless peers.json is readable JSON with a peers list.
+vpn_peers_check() {
+  vpn_peers_json | yq -p json -e '.peers | type == "!!seq"' >/dev/null 2>&1 \
+    || die "corrupt: ${VPN_DIR}/peers.json is not valid; fix or restore it first"
+}
+
+# vpn_peers_write <json> — checks the text parses, then temp file + rename.
 vpn_peers_write() {
   local tmp
+  if [[ -z "$1" ]] || ! printf '%s' "$1" | yq -p json -e '.peers | type == "!!seq"' >/dev/null 2>&1; then
+    die "corrupt: refusing to write an invalid peers.json"
+  fi
   tmp="$(mktemp "${VPN_DIR}/.peers.XXXXXX")"
-  cat > "$tmp"
+  printf '%s\n' "$1" > "$tmp"
   chmod 600 "$tmp"
   mv "$tmp" "${VPN_DIR}/peers.json"
 }
 
 _vpn_peer_add_locked() {
-  local name="$1" kind="$2" key="$3" by="$4" prefix lo hi i addr
+  local name="$1" kind="$2" key="$3" by="$4" prefix lo hi i addr new
+  vpn_peers_check
   prefix="$(vpn_subnet_prefix "${VPN_SUBNET:-10.67.0.0/24}")"
   case "$kind" in
     full) lo=2; hi=127 ;;
@@ -123,9 +133,10 @@ _vpn_peer_add_locked() {
     if ! grep -qxF "${prefix}.${i}" <<< "$used"; then addr="${prefix}.${i}"; break; fi
   done
   [[ -n "$addr" ]] || die "full: no free ${kind} addresses left"
-  vpn_peers_json | NAME="$name" KIND="$kind" KEY="$key" ADDR="$addr" BY="$by" AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    yq -p json -o json '.peers += [{"name": strenv(NAME), "kind": strenv(KIND), "public_key": strenv(KEY), "address": strenv(ADDR), "created_at": strenv(AT), "created_by": strenv(BY)}]' \
-    | vpn_peers_write
+  new="$(vpn_peers_json | NAME="$name" KIND="$kind" KEY="$key" ADDR="$addr" BY="$by" AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    yq -p json -o json '.peers += [{"name": strenv(NAME), "kind": strenv(KIND), "public_key": strenv(KEY), "address": strenv(ADDR), "created_at": strenv(AT), "created_by": strenv(BY)}]')" \
+    || die "corrupt: could not update peers.json"
+  vpn_peers_write "$new"
   vpn_audit add "$name" "$kind" "$by"
   printf '%s\n' "$addr"
 }
@@ -137,15 +148,18 @@ vpn_peer_add() {
     full|internet-only) ;;
     *) die "invalid_kind: kind must be 'full' or 'internet-only'" ;;
   esac
-  [[ -n "$key" ]] || die "invalid_key: a public key is required"
+  [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "invalid_key: public key must be 44-character base64 ending in ="
   ( vpn_lock && _vpn_peer_add_locked "$name" "$kind" "$key" "$by" ) || exit $?
 }
 
 _vpn_peer_remove_locked() {
-  local name="$1" by="$2" kind
+  local name="$1" by="$2" kind new
+  vpn_peers_check
   kind="$(vpn_peers_json | NAME="$name" yq -p json '.peers[] | select(.name == strenv(NAME)) | .kind')"
   [[ -n "$kind" ]] || die "not_found: no profile named '${name}'"
-  vpn_peers_json | NAME="$name" yq -p json -o json '.peers |= map(select(.name != strenv(NAME)))' | vpn_peers_write
+  new="$(vpn_peers_json | NAME="$name" yq -p json -o json '.peers |= map(select(.name != strenv(NAME)))')" \
+    || die "corrupt: could not update peers.json"
+  vpn_peers_write "$new"
   vpn_audit remove "$name" "$kind" "$by"
 }
 
