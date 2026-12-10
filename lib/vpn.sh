@@ -273,10 +273,13 @@ vpn_firewall_rules() {
   # so these leave on a Docker bridge, not the WAN. Both kinds get them.
   echo "$fwd -s ${subnet} -m conntrack --ctorigdst ${public_ip} --ctorigdstport $(_vpn_http_port) -j ACCEPT"
   echo "$fwd -s ${subnet} -m conntrack --ctorigdst ${public_ip} --ctorigdstport $(_vpn_https_port) -j ACCEPT"
-  for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10; do
-    echo "$fwd -s ${prefix}.128/25 -d ${net} -j DROP"
-  done
   echo "$fwd -s ${full} -d ${gw} -p tcp -m multiport --dports ${ports} -j ACCEPT"
+  # No profile reaches the server's own network or other private ones: on a
+  # server at home that is the home network. The services above come first,
+  # since the gateway has a private address too.
+  for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10; do
+    echo "$fwd -s ${subnet} -d ${net} -j DROP"
+  done
   echo "$fwd -s ${subnet} -o ${wan} -j ACCEPT"
   echo "$fwd -j DROP"
 

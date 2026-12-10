@@ -27,9 +27,10 @@ Nothing on the server itself is reachable over the VPN, SSH included. The
 server decides what a profile may do, so editing the profile file on a
 device does not widen it.
 
-A `full` profile also reaches the network the server sits on, the same way
-the server does: on a server at home, that is your home network. Give
-`full` only to people you would let onto that network.
+No profile reaches the network the server sits on, or any other private
+network (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`):
+on a server at home, your home network stays closed. A `full` profile gets
+only the internal services listed in `VPN_SERVICES`.
 
 The VPN needs Docker's default `iptables` firewall backend. With
 `"firewall-backend": "nftables"` in `/etc/docker/daemon.json`, Docker's own
