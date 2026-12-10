@@ -215,14 +215,15 @@ test_vpn_rules_internet_only() {
   local rules a b c
   rules="$(vpn_firewall_rules eth0 65.75.201.87)"
   a="$(line_of "$rules" "-s 10.67.0.0/24 -m conntrack --ctorigdst 65.75.201.87 --ctorigdstport 443 -j ACCEPT")"
-  b="$(line_of "$rules" "-s 10.67.0.128/25 -d 172.16.0.0/12 -j DROP")"
+  b="$(line_of "$rules" "-s 10.67.0.0/24 -d 172.16.0.0/12 -j DROP")"
   c="$(line_of "$rules" "-o eth0 -j ACCEPT")"
   [[ "$a" -gt 0 && "$b" -gt 0 && "$c" -gt 0 ]] || fail "missing rules: 443=$a drop=$b out=$c"
-  (( a < b )) || fail "443 accept ($a) must come before the internet-only drops ($b)"
+  (( a < b )) || fail "443 accept ($a) must come before the private-network drops ($b)"
   local net n
   for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10; do
-    n="$(line_of "$rules" "filter QUARANTINE-VPN-FWD -s 10.67.0.128/25 -d $net -j DROP")"
-    [[ "$n" -gt 0 ]] || fail "no internet-only drop for $net"
+    # Both kinds: no profile reaches the server's own network (a home LAN).
+    n="$(line_of "$rules" "filter QUARANTINE-VPN-FWD -s 10.67.0.0/24 -d $net -j DROP")"
+    [[ "$n" -gt 0 ]] || fail "no private-network drop for $net"
     (( n < c )) || fail "drop for $net ($n) must come before -o eth0 accept ($c)"
   done
   # Cloud metadata (link-local): dropped for the whole subnet, both kinds.
@@ -248,6 +249,16 @@ test_vpn_rules_full() {
   assert_contains "$rules" "nat QUARANTINE-VPN-DNAT -i wg-quarantine -s 10.67.0.0/25 -d 10.67.0.1 -p tcp --dport 5432 -j DNAT --to-destination 10.67.255.2:5432" "dnat postgres"
   assert_contains "$rules" "nat QUARANTINE-VPN-DNAT -i wg-quarantine -s 10.67.0.0/25 -d 10.67.0.1 -p tcp --dport 3903 -j DNAT --to-destination 10.67.255.2:3903" "dnat garage"
   if grep -q '10.67.0.128/25.*ACCEPT' <<< "$rules"; then fail "internet-only half has an accept rule"; fi
+  # Full profiles reach the services on the gateway, but not the server's
+  # own network: the gateway accept comes before the private-network drops,
+  # and those come before the WAN accept.
+  local g d w
+  g="$(line_of "$rules" "-s 10.67.0.0/25 -d 10.67.255.2 -p tcp")"
+  d="$(line_of "$rules" "filter QUARANTINE-VPN-FWD -s 10.67.0.0/24 -d 192.168.0.0/16 -j DROP")"
+  w="$(line_of "$rules" "-o eth0 -j ACCEPT")"
+  [[ "$g" -gt 0 && "$d" -gt 0 && "$w" -gt 0 ]] || fail "missing rules: gateway=$g drop=$d out=$w"
+  (( g < d && d < w )) || fail "order must be gateway accept ($g) < private drops ($d) < WAN accept ($w)"
+  if grep -q -- '-s 10.67.0.128/25 -d' <<< "$rules"; then fail "internet-only-only drops left over"; fi
   # Settings come from the environment.
   rules="$(VPN_SUBNET=10.9.9.0/24 VPN_SERVICES=db:15432@n VPN_GATEWAY_IP=172.31.99.2 vpn_firewall_rules ens3 1.2.3.4)"
   assert_contains "$rules" "nat QUARANTINE-VPN-DNAT -i wg-quarantine -s 10.9.9.0/25 -d 10.9.9.1 -p tcp --dport 15432 -j DNAT --to-destination 172.31.99.2:15432" "settings from env"
