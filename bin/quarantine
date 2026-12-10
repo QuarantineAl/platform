@@ -57,6 +57,8 @@ source "${QUARANTINE_HOME}/lib/assemble.sh"
 source "${QUARANTINE_HOME}/lib/orgfile.sh"
 # shellcheck source=../lib/coreinstall.sh
 source "${QUARANTINE_HOME}/lib/coreinstall.sh"
+# shellcheck source=../lib/vpn.sh
+source "${QUARANTINE_HOME}/lib/vpn.sh"
 
 require_bash4
 
@@ -579,6 +581,12 @@ cmd_start() {
 
   [[ -f "$manifest" ]] || die "no manifest.yaml for environment '${env}': ${manifest}"
 
+  # Fail before anything starts. In the runner container VPN_DIR is the same
+  # path: /opt/quarantine is mounted into it.
+  if vpn_enabled "$manifest" && [[ ! -f "${VPN_DIR}/server.key" ]]; then
+    die "vpn: true is set for '${env}', but the VPN is not installed; run once, as root on this server: quarantine vpn install"
+  fi
+
   acquire_lock "$org_root" "$env"
 
   # compose.yaml if the environment has one, else write compose.generated.yaml.
@@ -683,6 +691,19 @@ cmd_start() {
   reconcile_apps "$org_root" "$env" "$manifest" "$plaintext"
 
   restart_stale_configs "$org_root" "$env" "$QUARANTINE_CORE"
+
+  # Like observability: off only skips; a running VPN is never stopped here.
+  if vpn_enabled "$manifest"; then
+    log "starting the VPN"
+    if _in_container; then
+      _vpn_on_host up || die "quarantine vpn up failed on the server"
+    else
+      cmd_vpn up
+    fi
+  else
+    log "vpn not enabled for '${env}' — skipping (set 'vpn: true' in environments/${env}/manifest.yaml to enable)"
+    log "note: this never stops a VPN that is already running — 'quarantine vpn down' stops it"
+  fi
 
   _start_hook post-start "$org_root" "$env" "$plaintext"
 
@@ -2610,6 +2631,144 @@ cmd_repo_use_deploy_key() {
 }
 
 # ---------------------------------------------------------------------------
+# vpn
+# ---------------------------------------------------------------------------
+
+# _vpn_load_settings — the VPN settings as `start` sees them (defaults.env,
+# then the environment's settings.env), exported for lib/vpn.sh.
+_vpn_load_settings() {
+  [[ -n "${QUARANTINE_REPO:-}" ]] || load_config
+  local merged key val
+  merged="$(mktemp)"
+  trap_add "rm -f '${merged}'"
+  envfile_defaults "${QUARANTINE_CORE}/defaults.env" "$merged"
+  envfile_append "${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/settings.env" "$merged" \
+    "environments/${QUARANTINE_ENV}/settings.env" "${QUARANTINE_CORE}/defaults.env"
+  for key in VPN_PORT VPN_SUBNET VPN_DNS VPN_ENDPOINT VPN_SERVICES VPN_GATEWAY_IP TRAEFIK_HTTP_PORT TRAEFIK_HTTPS_PORT; do
+    if grep -q "^${key}=" "$merged"; then
+      val="$(grep "^${key}=" "$merged" | tail -n1 | cut -d= -f2-)"
+      export "${key}=${val}"
+    fi
+  done
+}
+
+_vpn_by() { printf '%s@%s' "${SUDO_USER:-root}" "$(hostname)"; }
+
+# _vpn_human_bytes <n> — 15360 -> 15KiB.
+_vpn_human_bytes() {
+  local n="$1" unit=B i=0
+  local -a units=(KiB MiB GiB TiB)
+  while (( n >= 1024 * 10 && i < 4 )); do n=$(( n / 1024 )); unit="${units[i]}"; i=$((i + 1)); done
+  printf '%s%s' "$n" "$unit"
+}
+
+_vpn_human_age() {
+  local s="$1"
+  (( s < 0 )) && s=0
+  if (( s < 60 )); then printf '%ss ago' "$s"
+  elif (( s < 3600 )); then printf '%sm ago' $(( s / 60 ))
+  elif (( s < 86400 )); then printf '%sh ago' $(( s / 3600 ))
+  else printf '%sd ago' $(( s / 86400 )); fi
+}
+
+cmd_vpn_add() {
+  local name="" kind="" arg
+  for arg in "$@"; do
+    case "$arg" in
+      --full|--internet-only)
+        [[ -z "$kind" ]] || die "use only one of --full and --internet-only"
+        kind="${arg#--}" ;;
+      -*) die "unknown option for 'vpn add': ${arg}" ;;
+      *)
+        [[ -z "$name" ]] || die "usage: quarantine vpn add <name> --full|--internet-only"
+        name="$arg" ;;
+    esac
+  done
+  [[ -n "$name" && -n "$kind" ]] || die "usage: quarantine vpn add <name> --full|--internet-only"
+  vpn_validate_name "$name"
+  _vpn_load_settings
+  local profile
+  profile="$(vpn_profile_make "$name" "$kind" "$(_vpn_by)")" || exit 1
+  printf '%s\n' "$profile"
+  if [[ -t 1 ]] && command -v qrencode >/dev/null 2>&1; then
+    printf '%s\n' "$profile" | qrencode -t ansiutf8
+  fi
+  echo "This is the only time this profile is shown."
+}
+
+cmd_vpn_remove() {
+  [[ $# -eq 1 && "$1" != -* ]] || die "usage: quarantine vpn remove <name>"
+  _vpn_load_settings
+  vpn_profile_remove "$1" "$(_vpn_by)" || exit 1
+  log "removed profile '${1}'"
+}
+
+cmd_vpn_list() {
+  local json=0
+  case "${1:-}" in
+    "") ;;
+    --json) json=1 ;;
+    *) die "usage: quarantine vpn list [--json]" ;;
+  esac
+  [[ $# -le 1 ]] || die "usage: quarantine vpn list [--json]"
+  _vpn_load_settings
+  local profiles
+  profiles="$(vpn_profiles_json)" || exit 1
+  if (( json )); then
+    printf '%s\n' "$profiles"
+    return
+  fi
+  local name kind addr created lh r t rows="" seen now
+  now="$(date +%s)"
+  while IFS=$'\t' read -r name kind addr created lh r t; do
+    [[ -n "$name" ]] || continue
+    seen=never
+    [[ "$lh" =~ ^[0-9]+$ ]] && seen="$(_vpn_human_age $(( now - lh )))"
+    rows+="${name}"$'\t'"${kind}"$'\t'"${addr}"$'\t'"${created:0:10}"$'\t'"${seen}"$'\t'"$(_vpn_human_bytes "$r")"$'\t'"$(_vpn_human_bytes "$t")"$'\n'
+  done < <(printf '%s' "$profiles" | yq -p json '.[] | [.name, .kind, .address, .created_at, .last_handshake, .rx_bytes, .tx_bytes] | @tsv')
+  printf 'NAME\tKIND\tADDRESS\tCREATED\tLAST-SEEN\tIN\tOUT\n%s' "$rows" | column -t -s $'\t'
+}
+
+# The API is socket-activated by systemd on the server (quarantine-vpn-api.socket).
+cmd_vpn_api() {
+  [[ $# -eq 0 ]] || die "usage: quarantine vpn api"
+  # Settings that cannot load still get a reply, not a closed connection.
+  if ! ( _vpn_load_settings ) >/dev/null 2>&1; then
+    printf '%s\n' '{"ok":false,"code":"internal","error":"could not load the VPN settings"}'
+    exit 1
+  fi
+  _vpn_load_settings >&2
+  vpn_api
+}
+
+cmd_vpn() {
+  local sub="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  case "$sub" in
+    add|remove|list|up|down|install|api) ;;
+    *) usage >&2; die "unknown 'vpn' subcommand: ${sub}" ;;
+  esac
+  if _in_container; then
+    # install and api are for the server itself (root, systemd), never relayed.
+    case "$sub" in
+      install|api) die "quarantine vpn ${sub}: run it on the server, not in a container" ;;
+    esac
+    # The others act on the server through Docker, not here.
+    _vpn_on_host "$sub" "$@"
+    exit $?
+  fi
+  case "$sub" in
+    add) cmd_vpn_add "$@" ;;
+    remove) cmd_vpn_remove "$@" ;;
+    list) cmd_vpn_list "$@" ;;
+    up) [[ $# -eq 0 ]] || die "usage: quarantine vpn up"; _vpn_load_settings; vpn_up ;;
+    down) [[ $# -eq 0 ]] || die "usage: quarantine vpn down"; _vpn_load_settings; vpn_down ;;
+    install) [[ $# -eq 0 ]] || die "usage: quarantine vpn install"; _vpn_load_settings; vpn_install ;;
+    api) cmd_vpn_api "$@" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
 # dispatch
 # ---------------------------------------------------------------------------
 
@@ -2730,6 +2889,18 @@ Commands:
                           to add on GitHub. Second run tests it and only then
                           switches origin to the SSH address.
 
+  vpn add <name> --full|--internet-only
+                          Make a VPN profile. Prints it and a QR code once;
+                          the private key is never stored.
+  vpn remove <name>       Remove a profile; its device is cut off at once.
+  vpn list [--json]       Profiles, last connection and traffic.
+  vpn up | vpn down       Start or stop the VPN (interface and firewall).
+                          Profiles are kept.
+  vpn install             One-time server setup, as root on the server:
+                          packages, server key, systemd units. Safe to
+                          run again; an existing server key is kept.
+  vpn api                 The VPN web page's JSON API (one request line
+                          on stdin, one reply line). systemd runs it.
   status                  Show container status for this environment.
   version                 Print the version of the repo checkout on disk.
   upgrade                 Fetch + fast-forward-only merge origin/main, then start.
@@ -2778,7 +2949,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo core check help)
+_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo vpn core check help)
 
 _is_core_command() {
   local c
@@ -2828,6 +2999,7 @@ main() {
     destroy) cmd_destroy "$@" ;;
     runner) cmd_runner "$@" ;;
     repo) cmd_repo "$@" ;;
+    vpn) cmd_vpn "$@" ;;
     # Handled before the server checks at the top; listed here so the
     # command list and this case stay the same.
     core) cmd_core "$@" ;;

@@ -166,6 +166,8 @@ to adapt it.
 2. `quarantine backup init <the same repository>`. The password comes from
    `secrets.sops.yaml` in git, so the existing repository opens. Over SFTP
    the new VM gets a new SSH key: add it on the backup server first.
+   With `vpn: true`, put the VPN folder back now, before any `start`
+   (see [VPN: Backups and restore](vpn.md#backups-and-restore)).
 3. Start only Postgres, restore the dump into it (see above), then run
    `quarantine start`. Restoring Postgres first matters: `secrets.sops.yaml`
    holds a Zitadel token that only the old Zitadel database knows, so a
