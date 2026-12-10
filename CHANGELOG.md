@@ -5,6 +5,39 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.12.1
+
+### Added
+
+- The VPN web page is ready to use. `vpn-ui` 0.1.1 is published, and its
+  image `ghcr.io/quarantineal/vpn-ui` is public, so a server pulls it
+  without a GitHub login. It shows the VPN's status and who is connected
+  now, makes a profile (shown once, as a QR code, a file and copyable
+  text, with setup steps) and revokes one. It follows the browser's light
+  or dark setting. Add it with `quarantine app add vpn-ui`. See
+  [VPN](docs/site/guides/vpn.md#the-web-page).
+- A `vpn` page in the CLI reference, and the VPN on the docs start page
+  and in the README.
+
+### Changed
+
+- `quarantine app add vpn-ui` without `--version` installs 0.1.1 (it was
+  0.1.0, which was never usable from the catalog because its image was not
+  published).
+
+### Fixed
+
+- With `vpn: true` and an environment's own `compose.yaml`, `quarantine
+  check` and `start` now refuse while the
+  `infra/vpn/vpn-gateway/compose.yaml` line is missing or still commented,
+  and name the line. Before, `full` profiles quietly reached none of the
+  internal services.
+
+### Do this by hand
+
+Nothing. If `check` now refuses with the gateway message, uncomment that
+line in `environments/<env>/compose.yaml`.
+
 ## 1.12.0
 
 ### Added
