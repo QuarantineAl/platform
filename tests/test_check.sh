@@ -140,6 +140,16 @@ assert_eq "0" "$(jq '[.services | to_entries[] | select(.key | test("vpn-ui")) |
 assert_eq "edge,vpn-ui-internal" "$(jq -r '.services["oauth2-proxy-vpn-ui"].networks | keys | join(",")' <<< "$rendered")" "the proxy is on edge and the private network"
 assert_eq "vpn-ui-internal" "$(jq -r '.services["vpn-ui"].networks | keys | join(",")' <<< "$rendered")" "vpn-ui is not on edge"
 
+# --- vpn: true with a hand-written compose.yaml needs the gateway line -------
+printf 'include:\n  # - path: ../../infra/vpn/vpn-gateway/compose.yaml\nservices:\n  x:\n    image: busybox\n' > "$vorg/environments/dev/compose.yaml"
+check --org "$vorg" --env dev
+assert_eq "1" "$rc" "vpn: true with the gateway line still commented is an error"
+assert_contains "$out" "uncomment (or add) the line: - path: ../../infra/vpn/vpn-gateway/compose.yaml" "the error says which line"
+printf 'include:\n  - path: %s/infra/vpn/vpn-gateway/compose.yaml\n' "$root" > "$vorg/environments/dev/compose.yaml"
+check --org "$vorg" --env dev
+assert_eq "0" "$rc" "vpn: true with the gateway line passes: $out"
+rm -f "$vorg/environments/dev/compose.yaml"
+
 # --- one list of env files --------------------------------------------------
 # compose-snapshot.sh and test_assemble.sh render with the same env files as
 # check, from one helper, so the lists cannot drift apart.

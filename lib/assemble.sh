@@ -273,6 +273,14 @@ _check_vpn() {
   (( has_ui || flag )) || return 0
   (( flag )) || die "environments/${env}: vpn-ui needs vpn: true in manifest.yaml"
 
+  # An environment with its own compose.yaml lists the components itself
+  # (otherwise start writes the list and adds the gateway). Without the
+  # gateway, full profiles reach none of the internal services.
+  if [[ -f "${env_dir}/compose.yaml" ]] \
+    && ! grep -Eq '^[^#]*infra/vpn/vpn-gateway/compose\.yaml' "${env_dir}/compose.yaml"; then
+    die "environments/${env}: vpn: true needs the VPN gateway in compose.yaml; uncomment (or add) the line: - path: ../../infra/vpn/vpn-gateway/compose.yaml"
+  fi
+
   # Values as `quarantine start` would see them (defaults.env, then settings.env).
   local port subnet gw_subnet gw_ip services
   port="$(grep '^VPN_PORT=' "$merged" | tail -n1 | cut -d= -f2-)"

@@ -53,6 +53,7 @@ Which apps an environment runs, and at which version, is in its
 | Understand how a merge reaches a VM | [Deploys](guides/apps/deploy.md) |
 | Get a preview URL for a pull request | [PR sandboxes](guides/pr-sandboxes.md) |
 | Read or change a secret | [Secrets](guides/secrets.md) |
+| Connect a laptop or phone to the server's private services | [VPN](guides/vpn.md) |
 | Call the Zitadel API directly | [Zitadel API cookbook](api/zitadel.md) |
 | Stand up a new environment | [Stand up a new environment](guides/environments/new-environment.md) |
 | Size or grow a VM | [VM sizing](guides/environments/vm-sizing.md) |
