@@ -82,10 +82,13 @@ jobs:
 ```
 
 `pr-sandbox-up.yml` builds and pushes the images with the tags `pr-<n>` and
-`<ref>`, runs `quarantine sandbox up`, and comments the preview's address
-on the pull request (it updates its own comment on later pushes).
-`pr-sandbox-down.yml` runs `quarantine sandbox down`; the images stay in
-the registry.
+`<ref>`, runs `quarantine sandbox up`, and keeps one comment on the pull
+request up to date: building, then ready (the preview's address, the commit
+and the time) or failed (a link to the logs). Later pushes edit the same
+comment. `pr-sandbox-down.yml` runs `quarantine sandbox down` and marks the
+comment as removed; the images stay in the registry. Without
+`pull-requests: write` the preview still comes up and goes away, only
+without the comment.
 
 | Input | Workflow | Default | Meaning |
 |---|---|---|---|
