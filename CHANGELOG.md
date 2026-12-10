@@ -5,6 +5,28 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.12.2
+
+### Changed
+
+- VPN: `full` profiles no longer reach the network the server sits on, or
+  any other private network (`10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`, `100.64.0.0/10`). Before, only `internet-only`
+  profiles were kept out; on a server at home a `full` profile reached the
+  whole home network. `full` still gets the internet, the services in
+  `VPN_SERVICES` and the organization's websites. See
+  [VPN](docs/site/guides/vpn.md).
+
+### Fixed
+
+- Nothing.
+
+### Do this by hand
+
+Nothing. The next deploy (`quarantine start`) loads the new rules. Anyone
+who used a `full` profile to reach machines on the server's network loses
+that access.
+
 ## 1.12.1
 
 ### Added
