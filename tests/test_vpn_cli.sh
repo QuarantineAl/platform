@@ -100,7 +100,12 @@ test_vpn_cli_list_json() {
   assert_eq "1234" "$(printf '%s' "$out" | yq -p json '.[0].rx_bytes')" "rx from wg dump"
   assert_eq "5678" "$(printf '%s' "$out" | yq -p json '.[0].tx_bytes')" "tx from wg dump"
   assert_eq "laptop" "$(printf '%s' "$out" | yq -p json '.[0].name')" "name"
-  out="$("$q" vpn list 2>&1)"
+  # Stock Ubuntu has no `column`; the table must not need it.
+  printf '#!/usr/bin/env bash\necho "column: command not found" >&2; exit 127\n' > "$fakes/column"
+  chmod +x "$fakes/column"
+  out="$("$q" vpn list 2>&1)" || fail "vpn list failed without column: $out"
+  rm "$fakes/column"
+  case "$out" in *"not found"*) fail "vpn list calls column: $out" ;; esac
   assert_contains "$out" "NAME" "table header"
   assert_contains "$out" "LAST-SEEN" "table header last-seen"
   assert_contains "$out" "10.67.0.128" "table row"
@@ -110,6 +115,15 @@ test_vpn_cli_list_json() {
   assert_eq "null" "$(printf '%s' "$out" | yq -p json '.[0].last_handshake')" "no handshake is null"
   rm "$QUARANTINE_VPN_DIR/peers.json"
   assert_eq "[]" "$("$q" vpn list --json 2>&1)" "no profiles"
+}
+
+test_vpn_cli_add_stdout_is_the_profile() {
+  # `vpn add x > x.conf` must give a file wg-quick accepts: the note goes to stderr.
+  fresh
+  local stdout
+  stdout="$("$q" vpn add laptop --full 2>/dev/null)" || fail "vpn add failed"
+  case "$stdout" in *"only time"*) fail "the note is on stdout, so it ends up in a saved profile" ;; esac
+  assert_contains "$stdout" "PrivateKey = $PRIV" "profile on stdout"
 }
 
 test_vpn_cli_in_container() {

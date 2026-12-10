@@ -2693,7 +2693,8 @@ cmd_vpn_add() {
   if [[ -t 1 ]] && command -v qrencode >/dev/null 2>&1; then
     printf '%s\n' "$profile" | qrencode -t ansiutf8
   fi
-  echo "This is the only time this profile is shown."
+  # stderr, so `quarantine vpn add x > x.conf` saves only the profile.
+  echo "This is the only time this profile is shown." >&2
 }
 
 cmd_vpn_remove() {
@@ -2726,7 +2727,13 @@ cmd_vpn_list() {
     [[ "$lh" =~ ^[0-9]+$ ]] && seen="$(_vpn_human_age $(( now - lh )))"
     rows+="${name}"$'\t'"${kind}"$'\t'"${addr}"$'\t'"${created:0:10}"$'\t'"${seen}"$'\t'"$(_vpn_human_bytes "$r")"$'\t'"$(_vpn_human_bytes "$t")"$'\n'
   done < <(printf '%s' "$profiles" | yq -p json '.[] | [.name, .kind, .address, .created_at, .last_handshake, .rx_bytes, .tx_bytes] | @tsv')
-  printf 'NAME\tKIND\tADDRESS\tCREATED\tLAST-SEEN\tIN\tOUT\n%s' "$rows" | column -t -s $'\t'
+  # Line the columns up with awk: `column` isn't installed on a stock Ubuntu server.
+  printf 'NAME\tKIND\tADDRESS\tCREATED\tLAST-SEEN\tIN\tOUT\n%s' "$rows" | awk -F'\t' '
+    { for (i = 1; i <= NF; i++) { cell[NR, i] = $i; if (length($i) > width[i]) width[i] = length($i) }
+      if (NF > cols) cols = NF }
+    END { for (r = 1; r <= NR; r++) { line = ""
+            for (i = 1; i <= cols; i++) line = line (i < cols ? sprintf("%-" width[i] "s  ", cell[r, i]) : cell[r, i])
+            print line } }'
 }
 
 # The API is socket-activated by systemd on the server (quarantine-vpn-api.socket).
