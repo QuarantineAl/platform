@@ -17,7 +17,7 @@
 
 services:
   vpn-ui:
-    image: ghcr.io/quarantineal/vpn-ui:${VPN_UI_VERSION:-0.1.0}
+    image: ghcr.io/quarantineal/vpn-ui:${VPN_UI_VERSION:-0.1.1}
     container_name: quarantine-vpn-ui
     restart: unless-stopped
     # The process can never gain more rights than it started with.

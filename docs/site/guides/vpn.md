@@ -133,7 +133,15 @@ quarantine user grant ada@qualisoft.example vpn-ui vpn-ui:admin
 ```
 
 The page is at `https://vpn.<domain>`, behind sign-in. Only people with
-the `vpn-ui:admin` role get in.
+the `vpn-ui:admin` role get in. On it you can see whether the VPN is on and
+who is connected, make a profile (shown once, as a QR code and a file) and
+revoke one. It follows the browser's light or dark setting.
+
+Without `--version`, `app add` takes the vpn-ui version this core release
+was tested with. The image is public at `ghcr.io/quarantineal/vpn-ui`, so
+the server needs no GitHub login to pull it. To take a newer one, see the
+[vpn-ui releases](https://github.com/QuarantineAl/vpn-ui/releases) and run
+`quarantine app add vpn-ui --version <version>`, then `quarantine start`.
 
 ## Change the subnet
 
