@@ -197,7 +197,7 @@ services:
         done
 
   signoz-signoz-0:
-    image: signoz/signoz:v0.152.0
+    image: signoz/signoz:v0.153.0
     container_name: quarantine-signoz
     restart: unless-stopped
     profiles: [observability]
