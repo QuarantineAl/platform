@@ -27,6 +27,15 @@ Nothing on the server itself is reachable over the VPN, SSH included. The
 server decides what a profile may do, so editing the profile file on a
 device does not widen it.
 
+A `full` profile also reaches the network the server sits on, the same way
+the server does: on a server at home, that is your home network. Give
+`full` only to people you would let onto that network.
+
+The VPN needs Docker's default `iptables` firewall backend. With
+`"firewall-backend": "nftables"` in `/etc/docker/daemon.json`, Docker's own
+rules block `full` profiles from the internal services. Nothing is exposed,
+but `10.67.0.1:<port>` stops answering.
+
 ## Turn it on
 
 1. Set `vpn: true` in `environments/<env>/manifest.yaml`. If the
@@ -84,6 +93,13 @@ quarantine vpn add guest --internet-only
 The profile is printed once (with a QR code when run in a terminal, for
 phones). The server does not keep the device's private key, so it cannot
 show the profile again: if it is lost, remove it and make a new one.
+
+To save it as a file instead, redirect it; the note about it being shown
+once goes to the terminal, not the file:
+
+```bash
+quarantine vpn add laptop --full > laptop.conf
+```
 
 ```bash
 quarantine vpn list
