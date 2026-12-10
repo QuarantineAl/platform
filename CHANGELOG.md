@@ -5,6 +5,50 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.12.0
+
+### Added
+
+- A WireGuard VPN, off unless `vpn: true` is in the manifest. `quarantine
+  vpn add <name> --full|--internet-only`, `remove`, `list [--json]`, `up`
+  and `down` manage it. A `full` profile reaches the internet, the internal
+  services in `VPN_SERVICES` (Postgres and Garage's admin API by default),
+  the organization's websites and the network the server sits on; an
+  `internet-only` profile reaches the internet and the websites only.
+  Nothing on the server itself is reachable over it. Settings: `VPN_PORT`,
+  `VPN_SUBNET`, `VPN_DNS`, `VPN_ENDPOINT`, `VPN_SERVICES`,
+  `VPN_GATEWAY_SUBNET`, `VPN_GATEWAY_IP`. With `vpn: true`, `quarantine
+  backup` also saves `/opt/quarantine/vpn` (the server key and the profile
+  list). It needs Docker's default `iptables` firewall backend. See
+  [VPN](docs/site/guides/vpn.md).
+- `vpn-ui` in the catalog: a web page at `vpn.<domain>` to list, add and
+  remove profiles. It needs `vpn: true`. Its image,
+  `ghcr.io/quarantineal/vpn-ui`, is not published yet, so don't add the app
+  until a vpn-ui release says so.
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing, unless you turn the VPN on (`vpn: true`). Then, once per server,
+as root on that server:
+
+```bash
+quarantine vpn install
+ufw allow 51820/udp   # only if ufw is on; use your VPN_PORT
+```
+
+Until `install` has run, `quarantine start` refuses with `vpn: true`. If the
+server already has another WireGuard on port 51820, set a different
+`VPN_PORT` first. If the environment has its own `compose.yaml`, also
+uncomment its `infra/vpn/vpn-gateway/compose.yaml` line.
+
 ## 1.11.0
 
 ### Added

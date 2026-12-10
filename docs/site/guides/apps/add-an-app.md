@@ -51,7 +51,7 @@ a copy of the release you pin (put your `core.version` in the `--branch`
 tag), then move what it wrote into your repository:
 
 ```bash title="Laptop, in qualisoft-platform, on a branch"
-git clone --depth 1 --branch v1.11.0 https://github.com/QuarantineAl/platform.git ../platform-core
+git clone --depth 1 --branch v1.12.0 https://github.com/QuarantineAl/platform.git ../platform-core
 ../platform-core/scripts/new-app.sh billing first-party --image ghcr.io/qualisoft/billing
 mkdir -p apps/first-party
 mv ../platform-core/apps/first-party/billing apps/first-party/
