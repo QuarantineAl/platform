@@ -40,7 +40,9 @@ but `10.67.0.1:<port>` stops answering.
 
 1. Set `vpn: true` in `environments/<env>/manifest.yaml`. If the
    environment has its own `compose.yaml`, also uncomment its
-   `infra/vpn/vpn-gateway/compose.yaml` line.
+   `infra/vpn/vpn-gateway/compose.yaml` line; `quarantine check` and
+   `start` refuse until it is there. Without a `compose.yaml`, `start`
+   adds the gateway itself.
 2. If you want to change a setting, put it in `environments/<env>/settings.env`:
 
    | Setting | Default | What |
