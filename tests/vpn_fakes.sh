@@ -74,7 +74,9 @@ export QUARANTINE_CONFIG_FILE="$d/quarantine.yaml"
 printf 'repo: %s\nenv: dev\ndomain: example.test\nemail: ops@example.test\n' "$repo" > "$QUARANTINE_CONFIG_FILE"
 export QUARANTINE_VPN_DIR="$d/vpn"
 export QUARANTINE_IN_CONTAINER=0
+# shellcheck disable=SC2034  # q and home are read by the tests that source this file
 q="$repo/bin/quarantine"
+# shellcheck disable=SC2034
 home="$(cd -P "$repo" && pwd)"
 
 # fresh — an empty, installed VPN state.

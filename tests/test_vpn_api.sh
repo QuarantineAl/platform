@@ -2,6 +2,7 @@
 # Tests for `quarantine vpn api`: the JSON API behind the VPN web page.
 # One request line in, one reply line out. The fakes and the temp repo come
 # from tests/vpn_fakes.sh.
+# shellcheck source=tests/vpn_fakes.sh
 source "$(dirname "$0")/vpn_fakes.sh"
 
 # api <request> — sends one line to the API and prints its reply.

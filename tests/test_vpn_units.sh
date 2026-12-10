@@ -3,6 +3,7 @@
 # Install runs against a scratch folder (QUARANTINE_HOST_ROOT) with fake
 # apt-get, getent, groupadd, sysctl, systemctl and id that log their calls.
 # The rest of the fakes and the temp repo come from tests/vpn_fakes.sh.
+# shellcheck source=tests/vpn_fakes.sh
 source "$(dirname "$0")/vpn_fakes.sh"
 
 units="$root/infra/vpn/systemd"

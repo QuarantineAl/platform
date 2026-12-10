@@ -3,6 +3,7 @@
 # part of `start`, through a copy of bin/quarantine in a temp repo.
 #
 # The fakes and the temp repo come from tests/vpn_fakes.sh.
+# shellcheck source=tests/vpn_fakes.sh
 source "$(dirname "$0")/vpn_fakes.sh"
 
 test_vpn_cli_add() {
