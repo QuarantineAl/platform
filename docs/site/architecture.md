@@ -251,6 +251,27 @@ to the database, and which step was slow. Elsewhere Traefik traces nothing.
   `{redacted}`. Short ids such as `/users/42` stay readable; long slugs are
   hidden too. A secret shorter than 20 characters is not caught, so keep
   those out of paths.
+
+### Traefik's logs
+
+Traefik's own log and its access log (one line per request: method, path,
+status, duration, router) go to the container's output by default. Where the
+manifest has both `observability: true` and `traefik_logs: true`, they go to
+the collector instead, and SigNoz shows them under `service.name = traefik`.
+
+- The switch is `TRAEFIK_OTLP_LOGS` in the generated `.env`, written from
+  the manifest: you do not set it yourself. Without `observability: true` it
+  stays `false`, so the access log is never sent to a collector that is not
+  there.
+- Traefik sends each log to one place: once they go to SigNoz,
+  `docker logs quarantine-traefik` shows nothing new.
+- The collector hides what an access line should not keep: a token in the
+  path (the same rule as for traces), everything after `?`, and the
+  visitor's address (`ClientAddr`, `ClientHost`, `ClientPort`,
+  `ClientUsername`, and the first field of the line).
+- It is one line per request, so it is the largest source of logs on a busy
+  server. SigNoz deletes logs by age; check its disk after turning it on.
+- OpenTelemetry logs are still marked experimental in Traefik 3.x.
 - A request that arrives with its own `traceparent` is filed under that
   trace id. Traefik cannot be told to ignore it.
 - Traefik's Docker client also traces its calls to the Docker socket. The

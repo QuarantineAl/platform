@@ -66,7 +66,7 @@ source "$root/lib/extensions.sh"
 source "$root/lib/catalog.sh"
 # shellcheck disable=SC2034 # read by the code cut out of bin/quarantine
 QUARANTINE_HOME="$root"
-eval "$(sed -n '/^QUARANTINE_CORE=/,/^export QUARANTINE_CORE/p; /^req_secret() {/,/^}/p; /^traefik_tracing() {/,/^}/p; /^generate_env_file() {/,/^}/p' "$root/bin/quarantine")"
+eval "$(sed -n '/^QUARANTINE_CORE=/,/^export QUARANTINE_CORE/p; /^req_secret() {/,/^}/p; /^traefik_tracing() {/,/^}/p; /^traefik_otlp_logs() {/,/^}/p; /^generate_env_file() {/,/^}/p' "$root/bin/quarantine")"
 declare -F generate_env_file >/dev/null || fail "generate_env_file not found in bin/quarantine"
 
 org="$(mk_repo)"
@@ -211,6 +211,7 @@ OAUTH2_PROXY_COOKIE_SECRET=c
 GH_RUNNER_PAT=gh
 RUNNER_LABELS=self-hosted,quarantine-dev
 TRAEFIK_TRACING=false
+TRAEFIK_OTLP_LOGS=false
 OIDC_CLIENT_ID_DEMO_APP=oid
 OIDC_CLIENT_SECRET_DEMO_APP=osec
 ZITADEL_PROJECT_ID_DEMO_APP=zp
