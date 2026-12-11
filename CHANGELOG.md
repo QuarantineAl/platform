@@ -5,6 +5,43 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.13.0
+
+### Added
+
+- Host metrics. Where `observability: true`, the collector reports the
+  server itself every minute: CPU and load, memory, disk I/O, filesystem use
+  per mount point (also as a share, for alerts), network and paging. SigNoz
+  shows them under Infrastructure, Hosts, with `host.name` set to the
+  server's domain. See
+  [Host metrics](docs/site/architecture.md#host-metrics) (#61).
+- Traefik's logs in SigNoz. A new manifest key, `traefik_logs: true`, sends
+  Traefik's own log and its access log (one line per request) to the
+  collector, where the manifest also has `observability: true`. The
+  collector hides tokens in the path, query strings and the visitor's
+  address in those lines. With it on, `docker logs quarantine-traefik` no
+  longer shows them: Traefik sends each log to one place. Off by default.
+  See [Traefik's logs](docs/site/architecture.md#traefiks-logs) (#60).
+
+### Changed
+
+- The collector (`quarantine-signoz-ingester`) mounts the host's `/`
+  read-only at `/hostfs`, for the host metrics. It runs as uid 10001, so
+  files only root may read (keys, `quarantine.yaml`, Docker volumes) stay
+  closed to it (#61).
+- The generated `.env` has a new line, `TRAEFIK_OTLP_LOGS`, written from the
+  manifest like `TRAEFIK_TRACING`. Do not set it yourself (#60).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing. The next deploy recreates the collector with the host metrics.
+To send Traefik's logs to SigNoz, add `traefik_logs: true` to
+`environments/<env>/manifest.yaml` next to `observability: true`.
+
 ## 1.12.2
 
 ### Changed
