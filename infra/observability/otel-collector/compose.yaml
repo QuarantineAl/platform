@@ -45,6 +45,10 @@ services:
     environment:
       SIGNOZ_OTEL_COLLECTOR_CLICKHOUSE_DSN: tcp://signoz-telemetrystore-clickhouse-0-0:9000
       SIGNOZ_OTEL_COLLECTOR_TIMEOUT: 10m
+      # Who the host metrics are about (resource/host in ingester.yaml):
+      # the server's domain, since the container's own name is its id.
+      HOST_NAME: ${DOMAIN:-unknown}
+      DEPLOYMENT_ENVIRONMENT: ${QUARANTINE_ENV:-unknown}
     networks:
       observability:
         aliases:
@@ -59,6 +63,11 @@ services:
     volumes:
       - ./config/ingester.yaml:/etc/otel-collector-config.yaml:ro
       - ./config/opamp.yaml:/etc/opamp-config.yaml:ro
+      # The host's filesystem, read-only, for the host metrics (disk use
+      # needs the real mount points). The collector runs as uid 10001:
+      # files only root may read (keys, secrets.sops.yaml's age key,
+      # quarantine.yaml, Docker volumes) stay closed to it.
+      - /:/hostfs:ro
 
 networks:
   edge:

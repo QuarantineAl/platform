@@ -212,6 +212,24 @@ been run on the host (see [Backups and restore](guides/backups.md)).
 that is already running. `quarantine status` and `quarantine destroy` always
 include it.
 
+### Host metrics
+
+Where `observability: true`, the collector also reports the server itself
+every minute: CPU (`system.cpu.utilization`, load), memory
+(`system.memory.utilization`), disks (`system.disk.*`), filesystems
+(`system.filesystem.usage` and `.utilization` per mount point), network and
+paging. In SigNoz: **Infrastructure → Hosts**, or Metrics, filtered by
+`host.name`, which is the server's domain.
+
+- The collector reads the host's `/`, mounted read-only at `/hostfs`. It
+  runs as uid 10001, so files only root may read (the age key,
+  `quarantine.yaml`, Docker volumes) stay closed to it. It is in the root
+  group, so a file readable by group root would be open to it.
+- Mount points of the kernel (`/proc`, `/sys`, `/dev`, `/run`), Docker and
+  snaps are not reported: they are not disks.
+- These are the machine's numbers. Each app's own, like its memory, come
+  from the app (an app with OpenTelemetry sends its runtime metrics).
+
 ### Traces
 
 Where `observability: true`, Traefik also starts a trace for every HTTPS
