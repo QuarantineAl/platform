@@ -768,6 +768,18 @@ traefik_tracing() {
   fi
 }
 
+# traefik_otlp_logs <manifest> — prints "true" when the manifest has both
+# `observability: true` and `traefik_logs: true`, else "false". Both,
+# because the logs go to the collector that observability starts: without
+# it Traefik's access log would go nowhere at all.
+traefik_otlp_logs() {
+  if [[ "$(yq_get "$1" '.observability')" == "true" && "$(yq_get "$1" '.traefik_logs')" == "true" ]]; then
+    printf 'true'
+  else
+    printf 'false'
+  fi
+}
+
 # generate_env_file <org_root> <env> <plaintext_secrets_file> <manifest>
 # Writes environments/<env>/.env from the core's defaults.env, then
 # decrypted secrets + manifest versions + host config (DOMAIN/ACME_EMAIL),
@@ -848,6 +860,7 @@ generate_env_file() {
     # this label (see docs/runners-and-sandboxing.md).
     printf 'RUNNER_LABELS=self-hosted,quarantine-%s\n' "$env"
     printf 'TRAEFIK_TRACING=%s\n' "$(traefik_tracing "$manifest")"
+    printf 'TRAEFIK_OTLP_LOGS=%s\n' "$(traefik_otlp_logs "$manifest")"
   } >> "$tmp"
 
   # OIDC_CLIENT_ID_<APP>/OIDC_CLIENT_SECRET_<APP> pairs are computed from
