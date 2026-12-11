@@ -83,9 +83,9 @@ Off unless you turn them on:
   app for a web page to make and revoke profiles. See the
   [VPN guide](docs/site/guides/vpn.md).
 - **Shared apps** from [`catalog.yaml`](catalog.yaml), each added with
-  `quarantine app add <name>`: Uptime Kuma, Vaultwarden, n8n, Portainer,
-  SearXNG, Garage (S3 file storage) and its web UI, Garage UI, and VPN UI
-  (the VPN's web page).
+  `quarantine app add <name>`: Uptime Kuma, Vaultwarden, n8n, Listmonk
+  (newsletters and campaigns), Portainer, SearXNG, Garage (S3 file storage)
+  and its web UI, Garage UI, and VPN UI (the VPN's web page).
 - **Your own apps**, listed in your repository's `catalog.org.yaml`; see
   [Add an app](docs/site/guides/apps/add-an-app.md).
 

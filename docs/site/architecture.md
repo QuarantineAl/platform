@@ -143,6 +143,9 @@ Not every app uses this pattern:
   no sign-in at all: every request is signed with an app's own access key.
 - **Vaultwarden** talks OIDC to Zitadel itself (its native clients cannot
   carry a proxy cookie). Your own apps can do the same.
+- **Listmonk** talks OIDC to Zitadel itself, and leaves its whole host
+  public: unsubscribe links, tracking and the SES bounce webhook must work
+  without a session. It guards `/admin` and `/api` with its own login.
 - A public static site needs no sign-in at all.
 - **Portainer** uses its own local admin login.
 - **SearXNG** has no route at all; only containers on the `edge` network reach it.
