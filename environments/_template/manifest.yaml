@@ -29,5 +29,10 @@
 # yourself, so that a routine `quarantine start` can't tear down a stack
 # somebody brought up by hand to debug something. `quarantine status` still
 # lists it and `quarantine destroy` still removes it either way.
+#
+# traefik_logs: true also sends Traefik's own log and its access log (one
+# line per request) to SigNoz instead of the container's output. Only with
+# observability: true; the collector hides tokens, query strings and the
+# visitor's address (docs/site/architecture.md, "Traefik's logs").
 apps: []
 observability: false
