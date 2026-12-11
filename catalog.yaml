@@ -336,3 +336,41 @@ apps:
       rule. One shared instance serves the app and every per-tenant
       instance of it: search is stateless and SearXNG logs no queries
       by default, so there is nothing tenant-specific to keep apart.
+
+  - name: listmonk
+    kind: app
+    compose_path: apps/third-party/listmonk/compose.yaml
+    subdomain: campaigns
+    needs_db: true
+    needs_oidc: true
+    # One role: Listmonk gives people their permissions itself, from the
+    # default role set in its OIDC settings. This one only decides who
+    # Zitadel lets sign in.
+    zitadel_roles:
+      - "listmonk:access"
+    oidc_redirect_uris:
+      - "https://campaigns.${DOMAIN}/auth/oidc"
+    generated_secrets:
+      # The same secrets.sops.yaml path provisioners/postgres.sh writes, as
+      # for n8n: whichever runs first mints it, the other reuses it.
+      - key: db_password
+        env: DATABASE_PASSWORD_LISTMONK
+        generator: alnum32
+      # Password of the first super-admin ("admin"), read only by the very
+      # first --install. Changing it here later changes nothing; change it
+      # in Listmonk instead.
+      - key: admin_password
+        env: LISTMONK_ADMIN_PASSWORD
+        generator: alnum32
+    notes: >-
+      Newsletters and marketing campaigns, sent through an SMTP relay such as
+      Amazon SES. Logs in through its own OIDC client (no oauth2-proxy), but
+      Listmonk keeps OIDC, SMTP, bounce handling and its root URL in its own
+      database, not in env vars: after the first start, follow
+      apps/third-party/listmonk/SETUP.md once (copy the OIDC client from
+      secrets.sops.yaml into Settings -> Security, set the root URL, add SES
+      SMTP credentials, point SES bounce and complaint notifications at
+      /webhooks/service/ses). The whole host is public on purpose:
+      unsubscribe, tracking and the bounce webhook must work with no
+      session, and Listmonk guards /admin and /api itself. Grant access with
+      `quarantine user grant <email> listmonk listmonk:access`.
