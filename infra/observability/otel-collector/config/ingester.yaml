@@ -74,6 +74,17 @@ processors:
       - replace_pattern(attributes["url.full"], "/(eyJ[A-Za-z0-9._-]*|[A-Za-z0-9_-]{20,})", "/{redacted}")
       - replace_pattern(attributes["http.target"], "/(eyJ[A-Za-z0-9._-]*|[A-Za-z0-9_-]{20,})", "/{redacted}")
       - replace_pattern(attributes["http.url"], "/(eyJ[A-Za-z0-9._-]*|[A-Za-z0-9_-]{20,})", "/{redacted}")
+  # Ours, not Foundry's: names the machine the host metrics come from. Inside
+  # the container the host name is the container's id, so the platform
+  # passes the server's domain and environment in (compose.yaml).
+  resource/host:
+    attributes:
+    - key: host.name
+      value: ${env:HOST_NAME}
+      action: upsert
+    - key: deployment.environment
+      value: ${env:DEPLOYMENT_ENVIRONMENT}
+      action: upsert
   # Ours, not Foundry's: Traefik's own logs and its access log (one line per
   # request) when the manifest has `traefik_logs: true`. Same rule as
   # transform/redact_path_secrets for traces: a path segment of 20 or more
@@ -160,6 +171,39 @@ processors:
     metrics_exporter: signozclickhousemetrics
     metrics_flush_interval: 60s
 receivers:
+  # Ours, not Foundry's: the server's own CPU, load, memory, disks,
+  # filesystems, network and paging, every minute, so SigNoz shows the
+  # machine under the apps (Infrastructure, Hosts). The host's / is mounted
+  # read-only at /hostfs (compose.yaml); the collector runs as uid 10001, so
+  # root-only files there (keys, secrets, Docker volumes) stay unreadable.
+  # Mount points of the kernel, Docker and snaps are left out: they are not
+  # disks, and Docker's volumes can't be read anyway.
+  hostmetrics:
+    collection_interval: 60s
+    root_path: /hostfs
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.utilization:
+            enabled: true
+      load: {}
+      memory:
+        metrics:
+          system.memory.utilization:
+            enabled: true
+      disk: {}
+      filesystem:
+        metrics:
+          system.filesystem.utilization:
+            enabled: true
+        exclude_mount_points:
+          mount_points: ["/proc(/.*)?", "/sys(/.*)?", "/dev(/.*)?", "/run(/.*)?", "/var/lib/docker/.*", "/snap/.*", "/boot/efi"]
+          match_type: regexp
+        exclude_fs_types:
+          fs_types: [autofs, binfmt_misc, bpf, cgroup, cgroup2, configfs, debugfs, devpts, devtmpfs, fusectl, hugetlbfs, mqueue, nsfs, overlay, proc, procfs, pstore, rpc_pipefs, securityfs, selinuxfs, squashfs, sysfs, tracefs, tmpfs]
+          match_type: strict
+      network: {}
+      paging: {}
   otlp:
     protocols:
       grpc:
@@ -193,6 +237,16 @@ service:
       - batch
       receivers:
       - otlp
+    # Ours: the server's own metrics (receivers.hostmetrics).
+    metrics/host:
+      exporters:
+      - signozclickhousemetrics
+      - metadataexporter
+      processors:
+      - resource/host
+      - batch
+      receivers:
+      - hostmetrics
     metrics/meter:
       exporters:
       - signozclickhousemeter
