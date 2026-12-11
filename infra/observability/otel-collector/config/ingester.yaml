@@ -74,6 +74,29 @@ processors:
       - replace_pattern(attributes["url.full"], "/(eyJ[A-Za-z0-9._-]*|[A-Za-z0-9_-]{20,})", "/{redacted}")
       - replace_pattern(attributes["http.target"], "/(eyJ[A-Za-z0-9._-]*|[A-Za-z0-9_-]{20,})", "/{redacted}")
       - replace_pattern(attributes["http.url"], "/(eyJ[A-Za-z0-9._-]*|[A-Za-z0-9_-]{20,})", "/{redacted}")
+  # Ours, not Foundry's: Traefik's own logs and its access log (one line per
+  # request) when the manifest has `traefik_logs: true`. Same rule as
+  # transform/redact_path_secrets for traces: a path segment of 20 or more
+  # token characters, or a JWT, becomes {redacted}, and everything after
+  # "?" goes, in the line and in RequestPath. The visitor's address
+  # (ClientAddr, ClientHost, ClientPort, ClientUsername, and the first
+  # field of an access line) is dropped: the apps don't log it either.
+  transform/redact_traefik_logs:
+    error_mode: ignore
+    log_statements:
+    - context: log
+      conditions:
+      - resource.attributes["service.name"] == "traefik"
+      statements:
+      - replace_pattern(log.body, "^\\S+ ", "- ") where IsString(log.body) and log.attributes["RequestMethod"] != nil
+      - replace_pattern(log.body, "\\?[^\\s\"]*", "?{redacted}") where IsString(log.body)
+      - replace_pattern(log.body, "/(eyJ[A-Za-z0-9._-]*|[A-Za-z0-9_-]{20,})", "/{redacted}") where IsString(log.body)
+      - replace_pattern(log.attributes["RequestPath"], "\\?.*", "?{redacted}")
+      - replace_pattern(log.attributes["RequestPath"], "/(eyJ[A-Za-z0-9._-]*|[A-Za-z0-9_-]{20,})", "/{redacted}")
+      - delete_key(log.attributes, "ClientAddr")
+      - delete_key(log.attributes, "ClientHost")
+      - delete_key(log.attributes, "ClientPort")
+      - delete_key(log.attributes, "ClientUsername")
   filter/drop_stale:
     error_mode: ignore
     logs:
@@ -155,6 +178,7 @@ service:
       - metadataexporter
       processors:
       - signozlogsnormalizer
+      - transform/redact_traefik_logs
       - filter/drop_stale
       - batch
       receivers:
