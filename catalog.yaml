@@ -52,8 +52,9 @@
 #   zitadel_signup_roles
 #                 optional: roles someone gets when they create their own
 #                 account through this app's "Sign up" (the login page's
-#                 Register form, reached from this app). Each must also be in
-#                 zitadel_roles. `quarantine start` keeps a Zitadel Action for
+#                 Register form, or a first sign-in with an identity
+#                 provider such as Google, reached from this app). Each must
+#                 also be in zitadel_roles. `quarantine start` keeps a Zitadel Action for
 #                 it; see provisioners/zitadel.sh.
 #   generated_secrets
 #                 optional list of app-owned secrets the platform generates
