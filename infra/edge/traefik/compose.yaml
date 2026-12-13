@@ -51,6 +51,19 @@ services:
       - --entrypoints.websecure.observability.tracing=${TRAEFIK_TRACING:-false}
       # Port 80 only redirects to HTTPS: nothing worth a trace.
       - --entrypoints.web.observability.tracing=false
+      # Logs: Traefik's own log and its access log (one line per request)
+      # go to the same collector, where the manifest has both
+      # `observability: true` and `traefik_logs: true` (TRAEFIK_OTLP_LOGS in
+      # the generated .env). They then no longer go to the container's
+      # output: Traefik sends each to one place. The collector hides tokens
+      # and query strings in the path, and the visitor's address
+      # (transform/redact_traefik_logs). Off, the endpoint below is unused.
+      # OpenTelemetry logs are still experimental in Traefik 3.x.
+      - --experimental.otlplogs=${TRAEFIK_OTLP_LOGS:-false}
+      - --accesslog.otlp=${TRAEFIK_OTLP_LOGS:-false}
+      - --accesslog.otlp.http.endpoint=http://otel-collector:4318/v1/logs
+      - --log.otlp=${TRAEFIK_OTLP_LOGS:-false}
+      - --log.otlp.http.endpoint=http://otel-collector:4318/v1/logs
       # ACME resolver 1: Cloudflare DNS-01 — wildcard-capable, primary
       - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL}
       - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json

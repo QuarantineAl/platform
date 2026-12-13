@@ -78,9 +78,14 @@ Off unless you turn them on:
 - **Observability** (SigNoz and an OpenTelemetry collector): set
   `observability: true` in the environment's `manifest.yaml`.
 - **GitHub Actions runners**: `quarantine runner configure`.
+- **A WireGuard VPN** for laptops and phones: set `vpn: true` in the
+  manifest, then `quarantine vpn install` once per server. Add the `vpn-ui`
+  app for a web page to make and revoke profiles. See the
+  [VPN guide](docs/site/guides/vpn.md).
 - **Shared apps** from [`catalog.yaml`](catalog.yaml), each added with
   `quarantine app add <name>`: Uptime Kuma, Vaultwarden, n8n, Portainer,
-  SearXNG, Garage (S3 file storage) and its web UI, Garage UI.
+  SearXNG, Garage (S3 file storage) and its web UI, Garage UI, and VPN UI
+  (the VPN's web page).
 - **Your own apps**, listed in your repository's `catalog.org.yaml`; see
   [Add an app](docs/site/guides/apps/add-an-app.md).
 
@@ -103,6 +108,7 @@ Run `quarantine help` for every option. Each command is described in the
 | `quarantine machine ...` | Service accounts in Zitadel, for automation |
 | `quarantine signup` | Turn self sign-up on or off |
 | `quarantine backup ...` | Set up, run, check and restore backups |
+| `quarantine vpn ...` | Install the VPN, add, list and remove device profiles, bring it up or down |
 | `quarantine runner configure` | Set up the GitHub Actions runners |
 | `quarantine repo use-deploy-key` | Read a private repository with a deploy key |
 | `quarantine version` | Print the platform version, then the checkout's git version |

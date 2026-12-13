@@ -38,7 +38,7 @@ generated="$env_dir/compose.generated.yaml"
 
 assemble() { unset QUARANTINE_CATALOG_FILE; assemble_compose "$root" "$org" dev; }
 
-infra="ingester postgres redis signoz-signoz-0 signoz-telemetrykeeper-clickhousekeeper-0 signoz-telemetrystore-clickhouse-0-0 signoz-telemetrystore-clickhouse-system-log-guard signoz-telemetrystore-clickhouse-user-scripts signoz-telemetrystore-migrator traefik zitadel-api zitadel-login"
+infra="docker-socket-proxy ingester metrics-agent postgres redis signoz-signoz-0 signoz-telemetrykeeper-clickhousekeeper-0 signoz-telemetrystore-clickhouse-0-0 signoz-telemetrystore-clickhouse-system-log-guard signoz-telemetrystore-clickhouse-user-scripts signoz-telemetrystore-migrator traefik zitadel-api zitadel-login"
 
 # --- assembled_includes_infra_and_manifest_apps ---------------------------
 out="$(assemble)" || fail "assemble_compose failed"
