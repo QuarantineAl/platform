@@ -38,13 +38,20 @@ updates:
       # Server and keeper must run the same version.
       clickhouse:
         patterns: ["*clickhouse*"]
-      # Any other image used in several folders (oauth2-proxy, the SigNoz
-      # collector): one pull request for all of them, not one per folder.
-      # Leaves out the two groups above, or Dependabot drops their PRs.
+      # SigNoz and its collector are released as a pair: each SigNoz
+      # release is tested with one collector version. Dependabot proposes
+      # the newest of each, so before merging, set the collector to the one
+      # that SigNoz release pins (.devenv/docker/signoz-otel-collector/
+      # compose.yaml in SigNoz's repository, at the release tag).
+      signoz:
+        patterns: ["signoz/signoz", "signoz/signoz-otel-collector"]
+      # Any other image used in several folders (oauth2-proxy, for
+      # example): one pull request for all of them, not one per folder.
+      # Leaves out the groups above, or Dependabot drops their PRs.
       same-image:
         group-by: dependency-name
         patterns: ["*"]
-        exclude-patterns: ["*zitadel*", "*clickhouse*"]
+        exclude-patterns: ["*zitadel*", "*clickhouse*", "signoz/signoz", "signoz/signoz-otel-collector"]
     ignore:
       - dependency-name: postgres
         update-types: ["version-update:semver-major"]
