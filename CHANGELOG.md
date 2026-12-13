@@ -5,6 +5,81 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.14.0
+
+### Added
+
+- Container and Postgres metrics. Where `observability: true`, a small
+  second collector (`quarantine-signoz-metrics-agent`) reports every
+  container's CPU, memory against its limit, disk and network I/O,
+  restarts and uptime, and Postgres's own statistics (connections,
+  commits and rollbacks, cache hits, deadlocks, locks, size per database).
+  It reads Docker through `quarantine-docker-socket-proxy`, which only
+  answers the few read requests it needs, and Postgres as the read-only
+  role `quarantine_monitor`. See
+  [Container and database metrics](docs/site/architecture.md#container-and-database-metrics) (#64).
+
+### Changed
+
+- The collector (`quarantine-signoz-ingester`) drops data before it runs
+  out of memory, and labels data that has no `host.name` or
+  `deployment.environment` with the server's domain and environment.
+  See [Collector safeguards](docs/site/architecture.md#collector-safeguards) (#64).
+- The observability stack is nine containers and about 1.6 GB of RAM (#64).
+- The generated `.env` has a new line, `POSTGRES_MONITOR_PASSWORD`, derived
+  from the Postgres admin password. Do not set it yourself (#64).
+- `zitadel_signup_roles` also gives the roles to people whose account is
+  created by their first sign-in with an identity provider (Google, Apple,
+  ...), not only to those who use the Register form (#63).
+
+### Fixed
+
+- People who signed up through an identity provider got none of an app's
+  sign-up roles, so apps that require one refused them (#63).
+
+### Do this by hand
+
+Nothing. The next deploy creates the `quarantine_monitor` role, starts the
+two new containers and adds each app's sign-up action to Zitadel's External
+Authentication flow.
+
+## 1.13.0
+
+### Added
+
+- Host metrics. Where `observability: true`, the collector reports the
+  server itself every minute: CPU and load, memory, disk I/O, filesystem use
+  per mount point (also as a share, for alerts), network and paging. SigNoz
+  shows them under Infrastructure, Hosts, with `host.name` set to the
+  server's domain. See
+  [Host metrics](docs/site/architecture.md#host-metrics) (#61).
+- Traefik's logs in SigNoz. A new manifest key, `traefik_logs: true`, sends
+  Traefik's own log and its access log (one line per request) to the
+  collector, where the manifest also has `observability: true`. The
+  collector hides tokens in the path, query strings and the visitor's
+  address in those lines. With it on, `docker logs quarantine-traefik` no
+  longer shows them: Traefik sends each log to one place. Off by default.
+  See [Traefik's logs](docs/site/architecture.md#traefiks-logs) (#60).
+
+### Changed
+
+- The collector (`quarantine-signoz-ingester`) mounts the host's `/`
+  read-only at `/hostfs`, for the host metrics. It runs as uid 10001, so
+  files only root may read (keys, `quarantine.yaml`, Docker volumes) stay
+  closed to it (#61).
+- The generated `.env` has a new line, `TRAEFIK_OTLP_LOGS`, written from the
+  manifest like `TRAEFIK_TRACING`. Do not set it yourself (#60).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing. The next deploy recreates the collector with the host metrics.
+To send Traefik's logs to SigNoz, add `traefik_logs: true` to
+`environments/<env>/manifest.yaml` next to `observability: true`.
+
 ## 1.12.2
 
 ### Changed
