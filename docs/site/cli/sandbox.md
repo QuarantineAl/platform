@@ -41,9 +41,12 @@ redirect again does nothing.
 ## down
 
 Runs `docker compose down -v` for the same project, which **deletes its
-containers and volumes**, then removes the redirect. A failure to remove
-the redirect still fails the command, so a stale one gets noticed. The app
-must still be in the catalog.
+containers and volumes**, then removes the redirect. For an app with
+`needs_bucket: true`, it then deletes every file under `pr-<pr>-<app>/` in
+the app's Garage bucket, with the app's own key. The bucket itself, and
+the files the app's own deployment keeps, stay. A failure to remove the
+redirect or the files still fails the command, so leftovers get noticed.
+The app must still be in the catalog.
 
 ## The pr-sandbox workflows
 
@@ -82,10 +85,13 @@ jobs:
 ```
 
 `pr-sandbox-up.yml` builds and pushes the images with the tags `pr-<n>` and
-`<ref>`, runs `quarantine sandbox up`, and comments the preview's address
-on the pull request (it updates its own comment on later pushes).
-`pr-sandbox-down.yml` runs `quarantine sandbox down`; the images stay in
-the registry.
+`<ref>`, runs `quarantine sandbox up`, and keeps one comment on the pull
+request up to date: building, then ready (the preview's address, the commit
+and the time) or failed (a link to the logs). Later pushes edit the same
+comment. `pr-sandbox-down.yml` runs `quarantine sandbox down` and marks the
+comment as removed; the images stay in the registry. Without
+`pull-requests: write` the preview still comes up and goes away, only
+without the comment.
 
 | Input | Workflow | Default | Meaning |
 |---|---|---|---|

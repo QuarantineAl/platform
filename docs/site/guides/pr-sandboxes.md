@@ -91,14 +91,20 @@ sequenceDiagram
   participant VM as quarantine on the VM
   participant Z as Zitadel
   GH->>R: opened / synchronize / reopened
+  R->>GH: comment "Preview building" (commit, link to the logs)
   R->>GHCR: build + push each image, tags :pr-<n> and :<ref>
   R->>VM: quarantine sandbox up <app> <n> --ref <ref>
   VM->>VM: docker compose -p pr-<n>-<app> ... up -d  (SUBDOMAIN=pr-<n>-<app>)
   opt needs_oidc
     VM->>Z: add redirect https://pr-<n>-<app>.<domain>/oauth2/callback
   end
-  R->>GH: comment "Preview: https://pr-<n>-<app>.<domain>"
+  R->>GH: edit the comment: "Preview ready" (link, commit, time) or "Preview failed" (logs)
 ```
+
+The pull request has one preview comment, edited in place as the preview
+changes: building, then ready (a table with the link
+`https://pr-<n>-<app>.<domain>`, the commit and the time) or failed (with a
+link to the logs), and "Preview removed" once the pull request closes.
 
 - The Compose project `pr-<n>-<app>` is the isolation unit: its own containers,
   network and volumes.
@@ -120,6 +126,9 @@ runs `quarantine sandbox down <app> <n>`:
    deleted.
 2. If `needs_oidc`, the redirect URI is removed. A failure here fails the
    job, so a stale URI is noticed.
+3. If `needs_bucket`, every file under `pr-<n>-<app>/` in the app's Garage
+   bucket is deleted (see [Object storage](apps/garage.md)). A failure here
+   fails the job too.
 
 ## Inspecting and cleaning up by hand
 
