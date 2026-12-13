@@ -1564,7 +1564,9 @@ A preview of one pull request, at https://pr-<pr>-<app>.<domain>. It is
 its own compose project (pr-<pr>-<app>) and is not in the manifest.
   up    start it from the image tagged <sha>; for an app with
         needs_oidc: true, also add its login redirect URI. Prints the URL.
-  down  remove its containers and volumes, then the redirect URI.
+  down  remove its containers and volumes, then the redirect URI, then
+        (for an app with needs_bucket: true) its files: everything under
+        pr-<pr>-<app>/ in the app's bucket.
 EOF
 }
 
@@ -1595,9 +1597,10 @@ cmd_sandbox() {
       || die "--ref must be a full commit (40 hex characters), got '${ref}'"
   fi
 
-  local project="pr-${pr}-${app_name}" needs_oidc url
+  local project="pr-${pr}-${app_name}" needs_oidc needs_bucket url
   url="https://${project}.${DOMAIN}"
   needs_oidc="$(catalog_field "$app_name" needs_oidc)"
+  needs_bucket="$(catalog_field "$app_name" needs_bucket)"
   local -a files=(-f "$(_app_compose_file "$app_name")")
   # Older apps get the shared `edge` network from this file.
   local edge="${QUARANTINE_CORE}/infra/edge/oauth2-proxy/compose.yaml"
@@ -1623,7 +1626,44 @@ cmd_sandbox() {
     if [[ "$needs_oidc" == true ]]; then
       _oidc_redirect remove-redirect "$app_name" "${url}/oauth2/callback"
     fi
+    # Last, so a failure here leaves nothing else behind. The preview
+    # wrote its files under its own name (the app passes SUBDOMAIN as its
+    # key prefix, see docs/site/guides/apps/garage.md).
+    if [[ "$needs_bucket" == true ]]; then
+      _sandbox_remove_files "$app_name" "$project"
+    fi
   fi
+}
+
+# The S3 client that deletes a preview's files. Garage's own CLI cannot
+# list or delete objects.
+# PIN CHECKPOINT: rclone/rclone:1.76.1 (latest stable, 2026-12-13).
+QUARANTINE_RCLONE_IMAGE="${QUARANTINE_RCLONE_IMAGE:-rclone/rclone:1.76.1}"
+
+# _sandbox_remove_files <app> <prefix> — delete every file under <prefix>/
+# in the app's Garage bucket (named after the app), using the app's own key.
+# Only a preview's prefix (pr-<n>-<app>) is allowed: the bucket and the
+# files of the app's own deployment stay. Nothing to delete is not an error.
+_sandbox_remove_files() {
+  local app_name="$1" prefix="$2" plaintext key_id key_secret
+  [[ "$prefix" =~ ^pr-[1-9][0-9]*-${app_name}$ ]] \
+    || die "refusing to delete files under '${prefix}/' in bucket '${app_name}': not a preview's prefix"
+  plaintext="$(secrets_decrypt_to_tmpfs "$QUARANTINE_REPO" "$QUARANTINE_ENV")"
+  trap_add "shred_file '${plaintext}'"
+  key_id="$(secrets_get "$plaintext" ".apps[\"${app_name}\"].s3_access_key_id")"
+  key_secret="$(secrets_get "$plaintext" ".apps[\"${app_name}\"].s3_secret_access_key")"
+  [[ -n "$key_id" && "$key_id" != CHANGEME* && -n "$key_secret" && "$key_secret" != CHANGEME* ]] \
+    || die "no S3 key for '${app_name}' in secrets.sops.yaml, so its preview files under ${prefix}/ were not deleted (has 'quarantine start' run since needs_bucket was set?)"
+  log "deleting the files under ${prefix}/ in bucket ${app_name}"
+  # The key goes in by name (-e VAR), so it never shows in the process list.
+  # The container joins the edge network to reach Garage at garage:3900.
+  RCLONE_S3_ACCESS_KEY_ID="$key_id" RCLONE_S3_SECRET_ACCESS_KEY="$key_secret" \
+    docker run --rm --quiet --network edge \
+      -e RCLONE_S3_ACCESS_KEY_ID -e RCLONE_S3_SECRET_ACCESS_KEY \
+      -e RCLONE_S3_PROVIDER=Other -e RCLONE_S3_ENDPOINT=http://garage:3900 \
+      -e RCLONE_S3_REGION=garage -e RCLONE_S3_FORCE_PATH_STYLE=true \
+      "$QUARANTINE_RCLONE_IMAGE" delete ":s3:${app_name}/${prefix}/" --stats-one-line --stats-log-level NOTICE \
+    || die "could not delete the files under ${prefix}/ in bucket ${app_name}"
 }
 
 # _require_oidc_app <name> — dies unless <name> is a catalog app with
