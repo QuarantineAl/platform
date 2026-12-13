@@ -41,6 +41,20 @@ extensions:
   signoz_health_check:
     endpoint: 0.0.0.0:13133
 processors:
+  # Ours, not Foundry's: refuse new data (apps retry or drop it) before the
+  # collector grows past its container's memory limit, instead of being
+  # killed and losing everything it holds. First in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+  # Ours, not Foundry's: telemetry that does not say which server or
+  # environment it comes from gets the collector's OTEL_RESOURCE_ATTRIBUTES
+  # (host.name = the server's domain, deployment.environment; compose.yaml).
+  # override: false, so an app's own values always win.
+  resourcedetection:
+    detectors: [env]
+    override: false
   batch:
     send_batch_max_size: 55000
     send_batch_size: 50000
@@ -221,6 +235,8 @@ service:
       - signozmeter
       - metadataexporter
       processors:
+      - memory_limiter
+      - resourcedetection
       - signozlogsnormalizer
       - transform/redact_traefik_logs
       - filter/drop_stale
@@ -233,6 +249,8 @@ service:
       - signozmeter
       - metadataexporter
       processors:
+      - memory_limiter
+      - resourcedetection
       - filter/drop_stale
       - batch
       receivers:
@@ -243,6 +261,7 @@ service:
       - signozclickhousemetrics
       - metadataexporter
       processors:
+      - memory_limiter
       - resource/host
       - batch
       receivers:
@@ -260,6 +279,8 @@ service:
       - signozmeter
       - metadataexporter
       processors:
+      - memory_limiter
+      - resourcedetection
       - filter/drop_docker_api
       - transform/redact_path_secrets
       - signozspanmetrics/delta

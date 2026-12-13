@@ -66,7 +66,7 @@ source "$root/lib/extensions.sh"
 source "$root/lib/catalog.sh"
 # shellcheck disable=SC2034 # read by the code cut out of bin/quarantine
 QUARANTINE_HOME="$root"
-eval "$(sed -n '/^QUARANTINE_CORE=/,/^export QUARANTINE_CORE/p; /^req_secret() {/,/^}/p; /^traefik_tracing() {/,/^}/p; /^traefik_otlp_logs() {/,/^}/p; /^generate_env_file() {/,/^}/p' "$root/bin/quarantine")"
+eval "$(sed -n '/^QUARANTINE_CORE=/,/^export QUARANTINE_CORE/p; /^req_secret() {/,/^}/p; /^traefik_tracing() {/,/^}/p; /^traefik_otlp_logs() {/,/^}/p; /^postgres_monitor_password() {/,/^}/p; /^generate_env_file() {/,/^}/p' "$root/bin/quarantine")"
 declare -F generate_env_file >/dev/null || fail "generate_env_file not found in bin/quarantine"
 
 org="$(mk_repo)"
@@ -203,6 +203,7 @@ QUARANTINE_ENV=dev
 ACME_EMAIL=ops@example.test
 CF_DNS_API_TOKEN=t
 POSTGRES_ADMIN_PASSWORD=p
+POSTGRES_MONITOR_PASSWORD=56203167fbff71be5041bdeddb81b532072fd0f2fd9b5d23ed1ae4c3bfe87529
 ZITADEL_MASTERKEY=m
 ZITADEL_ADMIN_PASSWORD=a
 ZITADEL_DATABASE_POSTGRES_DSN=postgresql://zitadel:d@postgres:5432/zitadel?sslmode=disable

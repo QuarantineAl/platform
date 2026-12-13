@@ -206,7 +206,7 @@ been run on the host (see [Backups and restore](guides/backups.md)).
 ## Observability
 
 `infra/observability/` holds an OpenTelemetry collector and a SigNoz stack
-(about 1.5 GB of RAM, seven containers). It starts only when the environment's
+(about 1.6 GB of RAM, nine containers). It starts only when the environment's
 `manifest.yaml` sets `observability: true`; a new environment has it
 `false`. The flag is skip-only: setting it back to `false` never stops a stack
 that is already running. `quarantine status` and `quarantine destroy` always
@@ -229,6 +229,50 @@ paging. In SigNoz: **Infrastructure → Hosts**, or Metrics, filtered by
   snaps are not reported: they are not disks.
 - These are the machine's numbers. Each app's own, like its memory, come
   from the app (an app with OpenTelemetry sends its runtime metrics).
+
+### Container and database metrics
+
+Where `observability: true`, a second, small collector, the metrics agent
+(`quarantine-signoz-metrics-agent`), reports every minute:
+
+- **Each container** (`docker_stats`): CPU (`container.cpu.utilization`),
+  memory against its limit (`container.memory.percent`,
+  `container.memory.usage.limit`), disk I/O, network, restarts and uptime.
+  Filter by `container.name` or `compose.service`.
+- **Postgres** (`postgresql`, `service.name = postgres`): connections
+  against the maximum, commits and rollbacks, database sizes, deadlocks,
+  locks, cache hits against disk reads, temporary files.
+
+Both carry `host.name` (the server's domain) and `deployment.environment`,
+like the host metrics, and go to the main collector over OTLP.
+
+- The agent is apart from the main collector on purpose. The `docker_stats`
+  receiver refuses to start when Docker can't be reached; in the main
+  collector that would stop every app's traces and logs. Here it only stops
+  these metrics until Compose restarts the agent.
+- It never gets Docker's socket. It asks an allowlist proxy
+  (`quarantine-docker-socket-proxy`, on an internal network only the two of
+  them share) that answers only list, inspect, stats, events and version
+  and refuses everything else, so the agent can't start, stop or exec into
+  anything. Inspect does include a container's environment, which can hold
+  secrets: the agent reads it only to name the container.
+- It reads Postgres as `quarantine_monitor`, a role that may log in and
+  read statistics (`pg_monitor`) and nothing else. `quarantine start`
+  creates it where observability is on. Its password is derived from the
+  admin password (`POSTGRES_MONITOR_PASSWORD` in the generated `.env`), so
+  there is no new secret to store.
+- The two containers use about 80 MB together (limits: 192 MB and 32 MB).
+
+### Collector safeguards
+
+- `memory_limiter` comes first in every pipeline: near 80% of its memory
+  limit the collector refuses new data (apps retry or drop it) instead of
+  being killed with everything it holds.
+- `resourcedetection` gives telemetry that does not say where it comes from
+  the server's `host.name` and the environment's `deployment.environment`.
+  An app's own values always win.
+- Apps should send in the background with bounded queues and short
+  timeouts, so a collector that is down never slows a request.
 
 ### Traces
 

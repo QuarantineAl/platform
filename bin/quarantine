@@ -644,6 +644,7 @@ cmd_start() {
   local observability_enabled
   observability_enabled="$(yq_get "$manifest" '.observability')"
   if [[ "$observability_enabled" == "true" ]]; then
+    ensure_postgres_monitor "$plaintext"
     start_observability "$env"
   else
     log "observability not enabled for '${env}' — skipping (set 'observability: true' in environments/${env}/manifest.yaml to enable)"
@@ -780,6 +781,50 @@ traefik_otlp_logs() {
   fi
 }
 
+# postgres_monitor_password <admin_password> — prints the password of the
+# read-only Postgres role the metrics agent uses (quarantine_monitor). It is
+# derived from the admin password, one way, so it needs no secret of its
+# own: nothing new in secrets.sops.yaml, and it changes when the admin
+# password does. Knowing it does not reveal the admin password.
+postgres_monitor_password() {
+  local sum
+  if command -v sha256sum >/dev/null 2>&1; then
+    sum="$(printf 'quarantine-postgres-monitor:%s' "$1" | sha256sum)"
+  else
+    sum="$(printf 'quarantine-postgres-monitor:%s' "$1" | shasum -a 256)"
+  fi
+  printf '%s' "${sum%% *}"
+}
+
+# ensure_postgres_monitor <plaintext_secrets_file> — creates or updates the
+# quarantine_monitor role: it may log in and read Postgres's statistics
+# (pg_monitor), nothing else. The metrics agent
+# (infra/observability/otel-collector/config/metrics-agent.yaml) uses it.
+# Called only where observability is on. A failure only warns: these
+# metrics are not worth stopping a start for.
+ensure_postgres_monitor() {
+  local plaintext="$1" password
+  password="$(postgres_monitor_password "$(req_secret "$plaintext" '.core.postgres.admin_password' 'Postgres admin password')")"
+  # The password is hex, so it needs no quoting. Output is thrown away,
+  # not shown: a Postgres error can quote the statement with the password.
+  if ! docker exec -i quarantine-postgres psql -U "${POSTGRES_ADMIN_USER:-postgres}" -d postgres -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<SQL
+DO \$\$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'quarantine_monitor') THEN
+    CREATE ROLE quarantine_monitor LOGIN PASSWORD '${password}';
+  ELSE
+    ALTER ROLE quarantine_monitor WITH LOGIN PASSWORD '${password}';
+  END IF;
+END
+\$\$;
+GRANT pg_monitor TO quarantine_monitor;
+SQL
+  then
+    warn "could not set up the Postgres role for the metrics agent (quarantine_monitor); Postgres metrics will be missing"
+    return 0
+  fi
+}
+
 # generate_env_file <org_root> <env> <plaintext_secrets_file> <manifest>
 # Writes environments/<env>/.env from the core's defaults.env, then
 # decrypted secrets + manifest versions + host config (DOMAIN/ACME_EMAIL),
@@ -840,6 +885,8 @@ generate_env_file() {
     printf 'CF_DNS_API_TOKEN=%s\n' "$cf_token"
 
     printf 'POSTGRES_ADMIN_PASSWORD=%s\n' "$pg_admin_password"
+    # The metrics agent's read-only role (ensure_postgres_monitor).
+    printf 'POSTGRES_MONITOR_PASSWORD=%s\n' "$(postgres_monitor_password "$pg_admin_password")"
 
     printf 'ZITADEL_MASTERKEY=%s\n' "$zitadel_masterkey"
     printf 'ZITADEL_ADMIN_PASSWORD=%s\n' "$zitadel_admin_password"
