@@ -5,6 +5,44 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.15.0
+
+### Added
+
+- Listmonk, a shared catalog app for newsletters and campaigns at
+  `campaigns.${DOMAIN}`, sent through an SMTP relay such as Amazon SES.
+  Native OIDC with one role, `listmonk:access`; its own database. Setup
+  steps are in `apps/third-party/listmonk/SETUP.md` (#59).
+- `quarantine sandbox down` deletes a preview's files from Garage. For an
+  app with `needs_bucket: true`, everything under `pr-<n>-<app>/` in the
+  app's bucket goes, with the app's own key, after the containers and the
+  redirect. The bucket and the app's own files stay (#67).
+- The Garage guide's section 5, "Organize an app's files": one bucket per
+  app, one prefix per deployment, files under the record that owns them,
+  ids only in keys, private by default (#66).
+
+### Changed
+
+- Zitadel and its login are now v4.21.0 (from v4.16.1). It is built with
+  Go 1.26, which is stricter about outbound TLS (SMTP, identity providers,
+  Actions targets) and URLs with stray colons (#35).
+- ClickHouse is now 25.12.11.4 (from 25.12.5), a patch release (#38).
+- The PR sandbox docs describe the preview comment as it works since
+  1.10.2: one comment, edited from building to ready or failed, then
+  removed (#49).
+
+### Fixed
+
+- A closed pull request's preview left its uploaded files in the app's
+  bucket (#67).
+
+### Do this by hand
+
+Nothing. The next deploy upgrades Zitadel, which migrates its database on
+start, and recreates the SigNoz containers that use ClickHouse. If sign-in
+mail stops after it, check Zitadel's SMTP settings against the Go 1.26
+TLS change above.
+
 ## 1.14.0
 
 ### Added
