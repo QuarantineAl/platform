@@ -5,6 +5,44 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.14.0
+
+### Added
+
+- Container and Postgres metrics. Where `observability: true`, a small
+  second collector (`quarantine-signoz-metrics-agent`) reports every
+  container's CPU, memory against its limit, disk and network I/O,
+  restarts and uptime, and Postgres's own statistics (connections,
+  commits and rollbacks, cache hits, deadlocks, locks, size per database).
+  It reads Docker through `quarantine-docker-socket-proxy`, which only
+  answers the few read requests it needs, and Postgres as the read-only
+  role `quarantine_monitor`. See
+  [Container and database metrics](docs/site/architecture.md#container-and-database-metrics) (#64).
+
+### Changed
+
+- The collector (`quarantine-signoz-ingester`) drops data before it runs
+  out of memory, and labels data that has no `host.name` or
+  `deployment.environment` with the server's domain and environment.
+  See [Collector safeguards](docs/site/architecture.md#collector-safeguards) (#64).
+- The observability stack is nine containers and about 1.6 GB of RAM (#64).
+- The generated `.env` has a new line, `POSTGRES_MONITOR_PASSWORD`, derived
+  from the Postgres admin password. Do not set it yourself (#64).
+- `zitadel_signup_roles` also gives the roles to people whose account is
+  created by their first sign-in with an identity provider (Google, Apple,
+  ...), not only to those who use the Register form (#63).
+
+### Fixed
+
+- People who signed up through an identity provider got none of an app's
+  sign-up roles, so apps that require one refused them (#63).
+
+### Do this by hand
+
+Nothing. The next deploy creates the `quarantine_monitor` role, starts the
+two new containers and adds each app's sign-up action to Zitadel's External
+Authentication flow.
+
 ## 1.13.0
 
 ### Added
