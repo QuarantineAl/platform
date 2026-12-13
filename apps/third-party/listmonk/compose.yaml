@@ -1,0 +1,113 @@
+# apps/third-party/listmonk/compose.yaml — campaigns.${DOMAIN} (catalog.yaml: listmonk)
+#
+# Listmonk (github.com/knadh/listmonk): newsletters and marketing campaigns,
+# subscriber lists, bounce handling. Outgoing mail goes through an SMTP relay
+# (Amazon SES); Listmonk itself never talks to recipients' mail servers.
+#
+# needs_db: true. Same wiring as n8n: database and role "listmonk" on the
+# shared Postgres, password from generated_secrets keyed on the same
+# .apps["listmonk"].db_password path provisioners/postgres.sh writes, exposed
+# as ${DATABASE_PASSWORD_LISTMONK} and mapped below to the name Listmonk reads.
+#
+# needs_oidc: true, consumed by Listmonk itself (no oauth2-proxy), like
+# Vaultwarden. Unlike Vaultwarden, Listmonk keeps OIDC in its database, not
+# in env vars, so the client id and secret the provisioner puts in
+# secrets.sops.yaml are copied into Settings -> Security once, by hand (see
+# SETUP.md next to this file). Zitadel lets in only people holding
+# listmonk:access; Listmonk then creates their account on first login with
+# the default role chosen in that same settings page.
+#
+# Most of Listmonk's settings (root URL, SMTP, bounces, uploads, OIDC) live
+# in its own database and override anything set here on every start, which
+# is why only the database, the listen address and the first admin account
+# are in the environment block. SETUP.md lists the rest.
+#
+# One router for the whole host, no forward-auth: Listmonk does its own
+# authorization on /admin and /api, and recipients must reach the public
+# paths with no session at all — unsubscribe (/subscription/*, including the
+# one-click List-Unsubscribe POST), link and open tracking (/link/*,
+# /campaign/*), static files, uploads, and the SES bounce webhook
+# (/webhooks/service/ses, whose SNS signatures Listmonk verifies). A
+# forward-auth gate in front of the host would break every one of those.
+#
+# The container's command is Listmonk's own: --install --idempotent creates
+# the schema on the first start and does nothing afterwards (without
+# --idempotent, --install wipes existing tables), then --upgrade applies
+# migrations for a newer image, then the app starts.
+#
+# PIN CHECKPOINT: listmonk/listmonk:v6.2.0 (latest stable, 2026-06-26; the
+# tag keeps its "v"). v7.0.0 is in beta. Confirm before relying on this
+# comment later.
+
+services:
+  listmonk:
+    image: listmonk/listmonk:${LISTMONK_VERSION:-v6.2.0}
+    container_name: quarantine-listmonk
+    restart: unless-stopped
+    profiles: [listmonk]
+    # A Go binary that normally sits well under 200 MB; large campaign
+    # batches use more. The cap stops a runaway from starving other apps.
+    mem_limit: 512m
+    # The process can never gain more rights than it started with.
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - sh
+      - -c
+      - ./listmonk --install --idempotent --yes --config '' && ./listmonk --upgrade --yes --config '' && ./listmonk --config ''
+    environment:
+      # Listmonk listens on localhost:9000 by default, which Traefik can't reach.
+      LISTMONK_app__address: 0.0.0.0:9000
+
+      LISTMONK_db__host: postgres
+      LISTMONK_db__port: 5432
+      # Fixed, not templated: provisioners/postgres.sh names the role and the
+      # database after the catalog entry ("listmonk").
+      LISTMONK_db__database: listmonk
+      LISTMONK_db__user: listmonk
+      LISTMONK_db__password: ${DATABASE_PASSWORD_LISTMONK}
+      LISTMONK_db__ssl_mode: disable
+
+      # First super-admin, created only by the very first --install and
+      # ignored on every start after that. Kept as a way in if Zitadel is
+      # down; day-to-day logins go through OIDC.
+      LISTMONK_ADMIN_USER: admin
+      LISTMONK_ADMIN_PASSWORD: ${LISTMONK_ADMIN_PASSWORD}
+
+      TZ: Europe/Tirane
+    networks:
+      - edge
+      - db
+    volumes:
+      # Images and files uploaded for campaigns. Listmonk's default upload
+      # path, "uploads", is relative to its working directory /listmonk.
+      - listmonk-uploads:/listmonk/uploads
+    healthcheck:
+      # /health needs no session. wget from the Alpine base image's busybox;
+      # the image has no curl. 127.0.0.1, not localhost, so it never
+      # resolves to ::1.
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:9000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # The first start also creates the schema.
+      start_period: 30s
+    labels:
+      - traefik.enable=true
+      - traefik.http.services.listmonk.loadbalancer.server.port=9000
+
+      # Whole host, no forward-auth: see the file header for why.
+      - traefik.http.routers.listmonk.rule=Host(`campaigns.${DOMAIN}`)
+      - traefik.http.routers.listmonk.entrypoints=websecure
+      - traefik.http.routers.listmonk.tls=true
+      - traefik.http.routers.listmonk.service=listmonk
+
+networks:
+  edge:
+    external: true
+  db:
+    name: quarantine-db
+    internal: true
+
+volumes:
+  listmonk-uploads:

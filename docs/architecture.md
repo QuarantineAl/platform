@@ -32,7 +32,7 @@ platform/
 │
 ├── apps/
 │   ├── third-party/                 # compose + config only, never source: uptime-kuma, vaultwarden,
-│   │                                #   n8n, portainer, searxng, garage, garage-ui
+│   │                                #   n8n, listmonk, portainer, searxng, garage, garage-ui
 │   └── first-party/                  # your own apps' deploy fragments (empty in the core)
 │
 ├── environments/
