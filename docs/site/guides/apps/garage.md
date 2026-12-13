@@ -116,6 +116,56 @@ Set `needs_bucket: true` on the app's catalog entry (your own apps are in
 works on that bucket, as `S3_BUCKET_<APP>`, `S3_ACCESS_KEY_ID_<APP>` and
 `S3_SECRET_ACCESS_KEY_<APP>`. See [Add an app](add-an-app.md).
 
+## 5. Organize an app's files
+
+Every app keeps its files the same way, so any bucket reads the same in
+the web UI and cleanup works the same everywhere.
+
+**One bucket per app.** Never share a bucket between apps. Garage gives a
+key access to whole buckets, not to folders inside one, so a shared bucket
+lets every app read and delete every other app's files. Quotas
+(`garage bucket set-quotas`) and expiry rules are per bucket too.
+
+**One prefix per deployment.** Put every key under the deployment's name,
+passed to the app as an env var (Wishora uses
+`S3_KEY_PREFIX: ${SUBDOMAIN:-<app>}`). Dev and prod have separate Garages,
+so the prefix is the app's name there. Each PR preview gets
+`pr-<n>-<app>/` in the dev bucket, and removing that prefix cleans it up.
+
+**Files under their owner.** Inside the prefix, file each upload under the
+record that owns it, then by kind:
+
+```
+<prefix>/
+  users/<userId>/avatar/<uuid>.webp
+  events/<eventId>/cover/<uuid>.webp
+  events/<eventId>/items/<uuid>.webp
+  site/<kind>/<uuid>.webp          the team's own content, no single owner
+  tmp/<kind>/<uuid>.webp           uploads not attached to anything yet
+```
+
+Choose the owner that lives longest and never changes hands: an event
+rather than the user who made it, since events can get new owners and
+co-hosts. Deleting the owner then deletes its whole folder, which also
+catches files a missed database row left behind. Short-lived uploads go in
+`tmp/`, where an expiry rule can clean them up.
+
+**Keys hold ids only.** Use internal ids and random file names (UUIDs).
+Never names, emails or slugs: keys show up in logs and traces, and slugs
+can change. If a file needs several sizes, give each its own name:
+`items/<uuid>/400.webp`, `items/<uuid>/1600.webp`.
+
+**The database decides what exists.** Store the file name (or key) on the
+row that owns the file. The bucket only holds the bytes.
+
+**Private by default.** Buckets stay private. The app serves files
+through its own routes, with its own access checks and headers. Short-lived
+signed links are the option for direct downloads later. Keep anything
+public under one known folder (`site/`).
+
+Wishora follows this layout; see `backend/src/images/layout.ts` in
+QualitechAl/wishora.
+
 ## Command line
 
 There is a `garage` CLI inside the container:
