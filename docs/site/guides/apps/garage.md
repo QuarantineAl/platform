@@ -130,7 +130,18 @@ lets every app read and delete every other app's files. Quotas
 passed to the app as an env var (Wishora uses
 `S3_KEY_PREFIX: ${SUBDOMAIN:-<app>}`). Dev and prod have separate Garages,
 so the prefix is the app's name there. Each PR preview gets
-`pr-<n>-<app>/` in the dev bucket, and removing that prefix cleans it up.
+`pr-<n>-<app>/` in the dev bucket.
+
+When the pull request is closed, `quarantine sandbox down` (run by
+`pr-sandbox-down.yml`) deletes everything under `pr-<n>-<app>/` in the
+app's bucket, using the app's own key. It never touches the bucket itself
+or the `<app>/` prefix that dev uses. If an app writes outside its
+`SUBDOMAIN` prefix, those files stay behind. To clean up a preview by hand
+on the server:
+
+```bash
+quarantine sandbox down <app> <n>
+```
 
 **Files under their owner.** Inside the prefix, file each upload under the
 record that owns it, then by kind:

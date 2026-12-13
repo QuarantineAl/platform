@@ -24,7 +24,7 @@ cat > "$stubs/docker" <<'EOF'
 if [[ -n "${LOCK_FILE:-}" && -f "$LOCK_FILE" ]] && ! flock -n "$LOCK_FILE" true; then
   echo "LOCK HELD during docker $*" >> "$STUB_LOG"
 fi
-echo "SUBDOMAIN=${SUBDOMAIN:-} SHOP_VERSION=${SHOP_VERSION:-} SHOP_ID_VERSION=${SHOP_ID_VERSION:-} | $*" >> "$STUB_LOG"
+echo "SUBDOMAIN=${SUBDOMAIN:-} SHOP_VERSION=${SHOP_VERSION:-} SHOP_ID_VERSION=${SHOP_ID_VERSION:-} S3_KEY=${RCLONE_S3_ACCESS_KEY_ID:-}:${RCLONE_S3_SECRET_ACCESS_KEY:-} | $*" >> "$STUB_LOG"
 EOF
 cat > "$stubs/sops" <<'EOF'
 #!/usr/bin/env bash
@@ -63,9 +63,10 @@ chmod +x "$core/provisioners/zitadel.sh"
 q="$core/bin/quarantine"
 
 org="$base/org"
-mkdir -p "$org/environments/dev/overrides" "$org/apps/first-party/shop" "$org/apps/first-party/shop-id"
+mkdir -p "$org/environments/dev/overrides" "$org/apps/first-party/shop" "$org/apps/first-party/shop-id" "$org/apps/first-party/shop-files"
 printf 'services: {}\n' > "$org/apps/first-party/shop/compose.yaml"
 printf 'services: {}\n' > "$org/apps/first-party/shop-id/compose.yaml"
+printf 'services: {}\n' > "$org/apps/first-party/shop-files/compose.yaml"
 printf 'services: {}\n' > "$org/environments/dev/overrides/shop.yaml"
 cat > "$org/catalog.org.yaml" <<'EOF'
 apps:
@@ -74,10 +75,13 @@ apps:
   - name: shop-id
     compose_path: apps/first-party/shop-id/compose.yaml
     needs_oidc: true
+  - name: shop-files
+    compose_path: apps/first-party/shop-files/compose.yaml
+    needs_bucket: true
 EOF
 printf 'apps:\n  - name: shop\n    version: dev\n' > "$org/environments/dev/manifest.yaml"
 printf 'DOMAIN=example.test\n' > "$org/environments/dev/.env"
-printf 'secret: x\n' > "$org/environments/dev/secrets.sops.yaml"
+printf 'apps:\n  shop-files:\n    s3_access_key_id: GKfiles\n    s3_secret_access_key: filessecret\n' > "$org/environments/dev/secrets.sops.yaml"
 : > "$org/.sops.yaml"
 printf '.env\n.quarantine-locks/\n' > "$org/.gitignore"
 "$real_git" -c init.defaultBranch=main init -q "$org"
@@ -206,5 +210,23 @@ reset_logs
 assert_contains "$(head -n 1 "$STUB_LOG")" "--project-name pr-8-shop-id" "containers go first"
 assert_contains "$(head -n 1 "$STUB_LOG")" "down -v" "and their volumes"
 assert_eq "zitadel remove-redirect shop-id https://pr-8-shop-id.dev.example.test/oauth2/callback" "$(tail -n 1 "$STUB_LOG")" "then the redirect URI"
+[[ "$(cat "$STUB_LOG")" != *rclone* ]] || fail "an app without needs_bucket has no files to delete"
+
+# sandbox_down_deletes_preview_files
+reset_logs
+"$q" sandbox down shop-files 9 >/dev/null 2>&1 || fail "sandbox down of a needs_bucket app fails"
+log="$(cat "$STUB_LOG")"
+assert_eq 2 "$(grep -c . <<< "$log")" "compose down, then one rclone run"
+assert_contains "$(head -n 1 "$STUB_LOG")" "down -v" "containers go first"
+last="$(tail -n 1 "$STUB_LOG")"
+assert_contains "$last" "delete :s3:shop-files/pr-9-shop-files/ " "only the preview's prefix, with the slash, in the app's bucket"
+assert_contains "$last" "--network edge" "reaches Garage on the edge network"
+assert_contains "$last" "S3_KEY=GKfiles:filessecret |" "with the app's own key from the secrets"
+[[ "${last#*|}" != *filessecret* ]] || fail "the secret is never on the command line"
+# No key yet: fail loudly rather than leave the files without a word.
+cp "$org/environments/dev/secrets.sops.yaml" "$base/secrets.keep"
+printf 'apps: {}\n' > "$org/environments/dev/secrets.sops.yaml"
+assert_fails "sandbox down fails when the app has no S3 key" "$q" sandbox down shop-files 9
+cp "$base/secrets.keep" "$org/environments/dev/secrets.sops.yaml"
 assert_fails "sandbox down takes no --ref" "$q" sandbox down shop 7 --ref "$sha"
 assert_fails "an unknown sandbox subcommand fails" "$q" sandbox list
