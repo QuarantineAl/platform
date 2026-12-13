@@ -131,9 +131,10 @@ settings_set() {
 # tests/test_envfile.sh checks this list against generate_env_file.
 PLATFORM_FIXED_ENV_KEYS=(
   DOMAIN QUARANTINE_ENV ACME_EMAIL CF_DNS_API_TOKEN POSTGRES_ADMIN_PASSWORD
+  POSTGRES_MONITOR_PASSWORD
   ZITADEL_MASTERKEY ZITADEL_ADMIN_PASSWORD ZITADEL_DATABASE_POSTGRES_DSN
   ZITADEL_PROJECT_ID OAUTH2_PROXY_COOKIE_SECRET GH_RUNNER_PAT RUNNER_LABELS
-  TRAEFIK_TRACING
+  TRAEFIK_TRACING TRAEFIK_OTLP_LOGS
 )
 
 app_env_var() { printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_'; }
@@ -178,7 +179,7 @@ platform_env_keys() {
   while IFS= read -r app; do
     [[ -z "$app" ]] && continue
     var="$(app_env_var "$app")"
-    printf '%s\n' "OIDC_CLIENT_ID_${var}" "OIDC_CLIENT_SECRET_${var}" "ZITADEL_PROJECT_ID_${var}"
+    printf '%s\n' "OIDC_CLIENT_ID_${var}" "OIDC_CLIENT_SECRET_${var}" "ZITADEL_PROJECT_ID_${var}" "ZITADEL_ORG_ID_${var}"
   done <<< "$list"
   list="$(env_bucket_apps "$catalog")" || exit 1
   while IFS= read -r app; do

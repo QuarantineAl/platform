@@ -86,6 +86,7 @@ jobs:
             lib/assemble.sh
             lib/orgfile.sh
             lib/coreinstall.sh
+            lib/vpn.sh
             infra/ci/github-runner/watchdog.sh
             tests/run.sh
             tests/helpers.sh
@@ -125,6 +126,14 @@ jobs:
             tests/test_two_roots.sh
             tests/test_watchdog.sh
             tests/test_zitadel_refresh_grant.sh
+            tests/test_vpn_api.sh
+            tests/test_vpn_check.sh
+            tests/test_vpn_cli.sh
+            tests/test_vpn_gateway.sh
+            tests/test_vpn_peers.sh
+            tests/test_vpn_units.sh
+            tests/test_vpn_up.sh
+            tests/vpn_fakes.sh
           )
           # The organization's extensions are picked up by folder, so a new
           # one is linted without editing this list.

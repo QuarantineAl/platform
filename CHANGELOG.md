@@ -5,6 +5,213 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.14.0
+
+### Added
+
+- Container and Postgres metrics. Where `observability: true`, a small
+  second collector (`quarantine-signoz-metrics-agent`) reports every
+  container's CPU, memory against its limit, disk and network I/O,
+  restarts and uptime, and Postgres's own statistics (connections,
+  commits and rollbacks, cache hits, deadlocks, locks, size per database).
+  It reads Docker through `quarantine-docker-socket-proxy`, which only
+  answers the few read requests it needs, and Postgres as the read-only
+  role `quarantine_monitor`. See
+  [Container and database metrics](docs/site/architecture.md#container-and-database-metrics) (#64).
+
+### Changed
+
+- The collector (`quarantine-signoz-ingester`) drops data before it runs
+  out of memory, and labels data that has no `host.name` or
+  `deployment.environment` with the server's domain and environment.
+  See [Collector safeguards](docs/site/architecture.md#collector-safeguards) (#64).
+- The observability stack is nine containers and about 1.6 GB of RAM (#64).
+- The generated `.env` has a new line, `POSTGRES_MONITOR_PASSWORD`, derived
+  from the Postgres admin password. Do not set it yourself (#64).
+- `zitadel_signup_roles` also gives the roles to people whose account is
+  created by their first sign-in with an identity provider (Google, Apple,
+  ...), not only to those who use the Register form (#63).
+
+### Fixed
+
+- People who signed up through an identity provider got none of an app's
+  sign-up roles, so apps that require one refused them (#63).
+
+### Do this by hand
+
+Nothing. The next deploy creates the `quarantine_monitor` role, starts the
+two new containers and adds each app's sign-up action to Zitadel's External
+Authentication flow.
+
+## 1.13.0
+
+### Added
+
+- Host metrics. Where `observability: true`, the collector reports the
+  server itself every minute: CPU and load, memory, disk I/O, filesystem use
+  per mount point (also as a share, for alerts), network and paging. SigNoz
+  shows them under Infrastructure, Hosts, with `host.name` set to the
+  server's domain. See
+  [Host metrics](docs/site/architecture.md#host-metrics) (#61).
+- Traefik's logs in SigNoz. A new manifest key, `traefik_logs: true`, sends
+  Traefik's own log and its access log (one line per request) to the
+  collector, where the manifest also has `observability: true`. The
+  collector hides tokens in the path, query strings and the visitor's
+  address in those lines. With it on, `docker logs quarantine-traefik` no
+  longer shows them: Traefik sends each log to one place. Off by default.
+  See [Traefik's logs](docs/site/architecture.md#traefiks-logs) (#60).
+
+### Changed
+
+- The collector (`quarantine-signoz-ingester`) mounts the host's `/`
+  read-only at `/hostfs`, for the host metrics. It runs as uid 10001, so
+  files only root may read (keys, `quarantine.yaml`, Docker volumes) stay
+  closed to it (#61).
+- The generated `.env` has a new line, `TRAEFIK_OTLP_LOGS`, written from the
+  manifest like `TRAEFIK_TRACING`. Do not set it yourself (#60).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing. The next deploy recreates the collector with the host metrics.
+To send Traefik's logs to SigNoz, add `traefik_logs: true` to
+`environments/<env>/manifest.yaml` next to `observability: true`.
+
+## 1.12.2
+
+### Changed
+
+- VPN: `full` profiles no longer reach the network the server sits on, or
+  any other private network (`10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`, `100.64.0.0/10`). Before, only `internet-only`
+  profiles were kept out; on a server at home a `full` profile reached the
+  whole home network. `full` still gets the internet, the services in
+  `VPN_SERVICES` and the organization's websites. See
+  [VPN](docs/site/guides/vpn.md).
+
+### Fixed
+
+- Nothing.
+
+### Do this by hand
+
+Nothing. The next deploy (`quarantine start`) loads the new rules. Anyone
+who used a `full` profile to reach machines on the server's network loses
+that access.
+
+## 1.12.1
+
+### Added
+
+- The VPN web page is ready to use. `vpn-ui` 0.1.1 is published, and its
+  image `ghcr.io/quarantineal/vpn-ui` is public, so a server pulls it
+  without a GitHub login. It shows the VPN's status and who is connected
+  now, makes a profile (shown once, as a QR code, a file and copyable
+  text, with setup steps) and revokes one. It follows the browser's light
+  or dark setting. Add it with `quarantine app add vpn-ui`. See
+  [VPN](docs/site/guides/vpn.md#the-web-page).
+- A `vpn` page in the CLI reference, and the VPN on the docs start page
+  and in the README.
+
+### Changed
+
+- `quarantine app add vpn-ui` without `--version` installs 0.1.1 (it was
+  0.1.0, which was never usable from the catalog because its image was not
+  published).
+
+### Fixed
+
+- With `vpn: true` and an environment's own `compose.yaml`, `quarantine
+  check` and `start` now refuse while the
+  `infra/vpn/vpn-gateway/compose.yaml` line is missing or still commented,
+  and name the line. Before, `full` profiles quietly reached none of the
+  internal services.
+
+### Do this by hand
+
+Nothing. If `check` now refuses with the gateway message, uncomment that
+line in `environments/<env>/compose.yaml`.
+
+## 1.12.0
+
+### Added
+
+- A WireGuard VPN, off unless `vpn: true` is in the manifest. `quarantine
+  vpn add <name> --full|--internet-only`, `remove`, `list [--json]`, `up`
+  and `down` manage it. A `full` profile reaches the internet, the internal
+  services in `VPN_SERVICES` (Postgres and Garage's admin API by default),
+  the organization's websites and the network the server sits on; an
+  `internet-only` profile reaches the internet and the websites only.
+  Nothing on the server itself is reachable over it. Settings: `VPN_PORT`,
+  `VPN_SUBNET`, `VPN_DNS`, `VPN_ENDPOINT`, `VPN_SERVICES`,
+  `VPN_GATEWAY_SUBNET`, `VPN_GATEWAY_IP`. With `vpn: true`, `quarantine
+  backup` also saves `/opt/quarantine/vpn` (the server key and the profile
+  list). It needs Docker's default `iptables` firewall backend. See
+  [VPN](docs/site/guides/vpn.md).
+- `vpn-ui` in the catalog: a web page at `vpn.<domain>` to list, add and
+  remove profiles. It needs `vpn: true`. Its image,
+  `ghcr.io/quarantineal/vpn-ui`, is not published yet, so don't add the app
+  until a vpn-ui release says so.
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing, unless you turn the VPN on (`vpn: true`). Then, once per server,
+as root on that server:
+
+```bash
+quarantine vpn install
+ufw allow 51820/udp   # only if ufw is on; use your VPN_PORT
+```
+
+Until `install` has run, `quarantine start` refuses with `vpn: true`. If the
+server already has another WireGuard on port 51820, set a different
+`VPN_PORT` first. If the environment has its own `compose.yaml`, also
+uncomment its `infra/vpn/vpn-gateway/compose.yaml` line.
+
+## 1.11.0
+
+### Added
+
+- `zitadel_org: <Name>` in a catalog entry keeps that app in its own Zitadel
+  organization: `quarantine start` creates the organization and puts the
+  app's project, application, roles and sign-up action there. Zitadel
+  brands the login page per organization and creates people who sign up in
+  the organization the login request names, so this is how an app gets its
+  own login look and its own users. Every OIDC app now also gets
+  `ZITADEL_ORG_ID_<APP>` (the organization its project is in); an app with
+  `zitadel_org` sends `urn:zitadel:iam:org:id:<that id>` in its login
+  request. See [Add OIDC to an app](docs/site/guides/apps/add-oidc.md).
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing, unless you set `zitadel_org` on an app that is already running.
+The next `quarantine start` then moves it: it gets a new client id and
+secret (everyone signs in to it again), and its role grants and old sign-up
+action stay behind in the platform's organization. Afterwards:
+
+- Grant roles again: `quarantine user grant <email> <app> <role>`.
+- In the Console, under the platform's organization, delete the app's old
+  project and the action `signupRoles_<app>` (Actions).
+
 ## 1.10.2
 
 ### Changed

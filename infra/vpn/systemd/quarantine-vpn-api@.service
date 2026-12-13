@@ -1,0 +1,16 @@
+# One VPN API request: one JSON line in, one JSON line out, then it exits.
+# Started by quarantine-vpn-api.socket for each connection.
+[Unit]
+Description=Quarantine VPN API request
+Requires=quarantine-vpn-api.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/quarantine vpn api
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=root
+RuntimeMaxSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes

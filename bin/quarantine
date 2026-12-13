@@ -57,6 +57,8 @@ source "${QUARANTINE_HOME}/lib/assemble.sh"
 source "${QUARANTINE_HOME}/lib/orgfile.sh"
 # shellcheck source=../lib/coreinstall.sh
 source "${QUARANTINE_HOME}/lib/coreinstall.sh"
+# shellcheck source=../lib/vpn.sh
+source "${QUARANTINE_HOME}/lib/vpn.sh"
 
 require_bash4
 
@@ -579,6 +581,12 @@ cmd_start() {
 
   [[ -f "$manifest" ]] || die "no manifest.yaml for environment '${env}': ${manifest}"
 
+  # Fail before anything starts. In the runner container VPN_DIR is the same
+  # path: /opt/quarantine is mounted into it.
+  if vpn_enabled "$manifest" && [[ ! -f "${VPN_DIR}/server.key" ]]; then
+    die "vpn: true is set for '${env}', but the VPN is not installed; run once, as root on this server: quarantine vpn install"
+  fi
+
   acquire_lock "$org_root" "$env"
 
   # compose.yaml if the environment has one, else write compose.generated.yaml.
@@ -636,6 +644,7 @@ cmd_start() {
   local observability_enabled
   observability_enabled="$(yq_get "$manifest" '.observability')"
   if [[ "$observability_enabled" == "true" ]]; then
+    ensure_postgres_monitor "$plaintext"
     start_observability "$env"
   else
     log "observability not enabled for '${env}' — skipping (set 'observability: true' in environments/${env}/manifest.yaml to enable)"
@@ -683,6 +692,19 @@ cmd_start() {
   reconcile_apps "$org_root" "$env" "$manifest" "$plaintext"
 
   restart_stale_configs "$org_root" "$env" "$QUARANTINE_CORE"
+
+  # Like observability: off only skips; a running VPN is never stopped here.
+  if vpn_enabled "$manifest"; then
+    log "starting the VPN"
+    if _in_container; then
+      _vpn_on_host up || die "quarantine vpn up failed on the server"
+    else
+      cmd_vpn up
+    fi
+  else
+    log "vpn not enabled for '${env}' — skipping (set 'vpn: true' in environments/${env}/manifest.yaml to enable)"
+    log "note: this never stops a VPN that is already running — 'quarantine vpn down' stops it"
+  fi
 
   _start_hook post-start "$org_root" "$env" "$plaintext"
 
@@ -747,6 +769,62 @@ traefik_tracing() {
   fi
 }
 
+# traefik_otlp_logs <manifest> — prints "true" when the manifest has both
+# `observability: true` and `traefik_logs: true`, else "false". Both,
+# because the logs go to the collector that observability starts: without
+# it Traefik's access log would go nowhere at all.
+traefik_otlp_logs() {
+  if [[ "$(yq_get "$1" '.observability')" == "true" && "$(yq_get "$1" '.traefik_logs')" == "true" ]]; then
+    printf 'true'
+  else
+    printf 'false'
+  fi
+}
+
+# postgres_monitor_password <admin_password> — prints the password of the
+# read-only Postgres role the metrics agent uses (quarantine_monitor). It is
+# derived from the admin password, one way, so it needs no secret of its
+# own: nothing new in secrets.sops.yaml, and it changes when the admin
+# password does. Knowing it does not reveal the admin password.
+postgres_monitor_password() {
+  local sum
+  if command -v sha256sum >/dev/null 2>&1; then
+    sum="$(printf 'quarantine-postgres-monitor:%s' "$1" | sha256sum)"
+  else
+    sum="$(printf 'quarantine-postgres-monitor:%s' "$1" | shasum -a 256)"
+  fi
+  printf '%s' "${sum%% *}"
+}
+
+# ensure_postgres_monitor <plaintext_secrets_file> — creates or updates the
+# quarantine_monitor role: it may log in and read Postgres's statistics
+# (pg_monitor), nothing else. The metrics agent
+# (infra/observability/otel-collector/config/metrics-agent.yaml) uses it.
+# Called only where observability is on. A failure only warns: these
+# metrics are not worth stopping a start for.
+ensure_postgres_monitor() {
+  local plaintext="$1" password
+  password="$(postgres_monitor_password "$(req_secret "$plaintext" '.core.postgres.admin_password' 'Postgres admin password')")"
+  # The password is hex, so it needs no quoting. Output is thrown away,
+  # not shown: a Postgres error can quote the statement with the password.
+  if ! docker exec -i quarantine-postgres psql -U "${POSTGRES_ADMIN_USER:-postgres}" -d postgres -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<SQL
+DO \$\$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'quarantine_monitor') THEN
+    CREATE ROLE quarantine_monitor LOGIN PASSWORD '${password}';
+  ELSE
+    ALTER ROLE quarantine_monitor WITH LOGIN PASSWORD '${password}';
+  END IF;
+END
+\$\$;
+GRANT pg_monitor TO quarantine_monitor;
+SQL
+  then
+    warn "could not set up the Postgres role for the metrics agent (quarantine_monitor); Postgres metrics will be missing"
+    return 0
+  fi
+}
+
 # generate_env_file <org_root> <env> <plaintext_secrets_file> <manifest>
 # Writes environments/<env>/.env from the core's defaults.env, then
 # decrypted secrets + manifest versions + host config (DOMAIN/ACME_EMAIL),
@@ -807,6 +885,8 @@ generate_env_file() {
     printf 'CF_DNS_API_TOKEN=%s\n' "$cf_token"
 
     printf 'POSTGRES_ADMIN_PASSWORD=%s\n' "$pg_admin_password"
+    # The metrics agent's read-only role (ensure_postgres_monitor).
+    printf 'POSTGRES_MONITOR_PASSWORD=%s\n' "$(postgres_monitor_password "$pg_admin_password")"
 
     printf 'ZITADEL_MASTERKEY=%s\n' "$zitadel_masterkey"
     printf 'ZITADEL_ADMIN_PASSWORD=%s\n' "$zitadel_admin_password"
@@ -827,6 +907,7 @@ generate_env_file() {
     # this label (see docs/runners-and-sandboxing.md).
     printf 'RUNNER_LABELS=self-hosted,quarantine-%s\n' "$env"
     printf 'TRAEFIK_TRACING=%s\n' "$(traefik_tracing "$manifest")"
+    printf 'TRAEFIK_OTLP_LOGS=%s\n' "$(traefik_otlp_logs "$manifest")"
   } >> "$tmp"
 
   # OIDC_CLIENT_ID_<APP>/OIDC_CLIENT_SECRET_<APP> pairs are computed from
@@ -851,6 +932,9 @@ generate_env_file() {
     # The app's own Zitadel project (provisioners/zitadel.sh persists it), for
     # apps that read roles from the project-scoped claim.
     printf 'ZITADEL_PROJECT_ID_%s=%s\n' "$oidc_var" "$(secrets_get "$plaintext" ".apps[\"${oidc_app}\"].zitadel_project_id")" >> "$tmp"
+    # The Zitadel organization that project lives in (catalog zitadel_org, or
+    # the platform's own), for apps that name it in their login request.
+    printf 'ZITADEL_ORG_ID_%s=%s\n' "$oidc_var" "$(secrets_get "$plaintext" ".apps[\"${oidc_app}\"].zitadel_org_id")" >> "$tmp"
   done <<< "$oidc_apps"
 
   # S3 bucket and key for every needs_bucket app, same idea as the OIDC
@@ -1480,7 +1564,9 @@ A preview of one pull request, at https://pr-<pr>-<app>.<domain>. It is
 its own compose project (pr-<pr>-<app>) and is not in the manifest.
   up    start it from the image tagged <sha>; for an app with
         needs_oidc: true, also add its login redirect URI. Prints the URL.
-  down  remove its containers and volumes, then the redirect URI.
+  down  remove its containers and volumes, then the redirect URI, then
+        (for an app with needs_bucket: true) its files: everything under
+        pr-<pr>-<app>/ in the app's bucket.
 EOF
 }
 
@@ -1511,9 +1597,10 @@ cmd_sandbox() {
       || die "--ref must be a full commit (40 hex characters), got '${ref}'"
   fi
 
-  local project="pr-${pr}-${app_name}" needs_oidc url
+  local project="pr-${pr}-${app_name}" needs_oidc needs_bucket url
   url="https://${project}.${DOMAIN}"
   needs_oidc="$(catalog_field "$app_name" needs_oidc)"
+  needs_bucket="$(catalog_field "$app_name" needs_bucket)"
   local -a files=(-f "$(_app_compose_file "$app_name")")
   # Older apps get the shared `edge` network from this file.
   local edge="${QUARANTINE_CORE}/infra/edge/oauth2-proxy/compose.yaml"
@@ -1539,7 +1626,44 @@ cmd_sandbox() {
     if [[ "$needs_oidc" == true ]]; then
       _oidc_redirect remove-redirect "$app_name" "${url}/oauth2/callback"
     fi
+    # Last, so a failure here leaves nothing else behind. The preview
+    # wrote its files under its own name (the app passes SUBDOMAIN as its
+    # key prefix, see docs/site/guides/apps/garage.md).
+    if [[ "$needs_bucket" == true ]]; then
+      _sandbox_remove_files "$app_name" "$project"
+    fi
   fi
+}
+
+# The S3 client that deletes a preview's files. Garage's own CLI cannot
+# list or delete objects.
+# PIN CHECKPOINT: rclone/rclone:1.76.1 (latest stable, 2026-12-13).
+QUARANTINE_RCLONE_IMAGE="${QUARANTINE_RCLONE_IMAGE:-rclone/rclone:1.76.1}"
+
+# _sandbox_remove_files <app> <prefix> — delete every file under <prefix>/
+# in the app's Garage bucket (named after the app), using the app's own key.
+# Only a preview's prefix (pr-<n>-<app>) is allowed: the bucket and the
+# files of the app's own deployment stay. Nothing to delete is not an error.
+_sandbox_remove_files() {
+  local app_name="$1" prefix="$2" plaintext key_id key_secret
+  [[ "$prefix" =~ ^pr-[1-9][0-9]*-${app_name}$ ]] \
+    || die "refusing to delete files under '${prefix}/' in bucket '${app_name}': not a preview's prefix"
+  plaintext="$(secrets_decrypt_to_tmpfs "$QUARANTINE_REPO" "$QUARANTINE_ENV")"
+  trap_add "shred_file '${plaintext}'"
+  key_id="$(secrets_get "$plaintext" ".apps[\"${app_name}\"].s3_access_key_id")"
+  key_secret="$(secrets_get "$plaintext" ".apps[\"${app_name}\"].s3_secret_access_key")"
+  [[ -n "$key_id" && "$key_id" != CHANGEME* && -n "$key_secret" && "$key_secret" != CHANGEME* ]] \
+    || die "no S3 key for '${app_name}' in secrets.sops.yaml, so its preview files under ${prefix}/ were not deleted (has 'quarantine start' run since needs_bucket was set?)"
+  log "deleting the files under ${prefix}/ in bucket ${app_name}"
+  # The key goes in by name (-e VAR), so it never shows in the process list.
+  # The container joins the edge network to reach Garage at garage:3900.
+  RCLONE_S3_ACCESS_KEY_ID="$key_id" RCLONE_S3_SECRET_ACCESS_KEY="$key_secret" \
+    docker run --rm --quiet --network edge \
+      -e RCLONE_S3_ACCESS_KEY_ID -e RCLONE_S3_SECRET_ACCESS_KEY \
+      -e RCLONE_S3_PROVIDER=Other -e RCLONE_S3_ENDPOINT=http://garage:3900 \
+      -e RCLONE_S3_REGION=garage -e RCLONE_S3_FORCE_PATH_STYLE=true \
+      "$QUARANTINE_RCLONE_IMAGE" delete ":s3:${app_name}/${prefix}/" --stats-one-line --stats-log-level NOTICE \
+    || die "could not delete the files under ${prefix}/ in bucket ${app_name}"
 }
 
 # _require_oidc_app <name> — dies unless <name> is a catalog app with
@@ -2607,6 +2731,151 @@ cmd_repo_use_deploy_key() {
 }
 
 # ---------------------------------------------------------------------------
+# vpn
+# ---------------------------------------------------------------------------
+
+# _vpn_load_settings — the VPN settings as `start` sees them (defaults.env,
+# then the environment's settings.env), exported for lib/vpn.sh.
+_vpn_load_settings() {
+  [[ -n "${QUARANTINE_REPO:-}" ]] || load_config
+  local merged key val
+  merged="$(mktemp)"
+  trap_add "rm -f '${merged}'"
+  envfile_defaults "${QUARANTINE_CORE}/defaults.env" "$merged"
+  envfile_append "${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/settings.env" "$merged" \
+    "environments/${QUARANTINE_ENV}/settings.env" "${QUARANTINE_CORE}/defaults.env"
+  for key in VPN_PORT VPN_SUBNET VPN_DNS VPN_ENDPOINT VPN_SERVICES VPN_GATEWAY_IP TRAEFIK_HTTP_PORT TRAEFIK_HTTPS_PORT; do
+    if grep -q "^${key}=" "$merged"; then
+      val="$(grep "^${key}=" "$merged" | tail -n1 | cut -d= -f2-)"
+      export "${key}=${val}"
+    fi
+  done
+}
+
+_vpn_by() { printf '%s@%s' "${SUDO_USER:-root}" "$(hostname)"; }
+
+# _vpn_human_bytes <n> — 15360 -> 15KiB.
+_vpn_human_bytes() {
+  local n="$1" unit=B i=0
+  local -a units=(KiB MiB GiB TiB)
+  while (( n >= 1024 * 10 && i < 4 )); do n=$(( n / 1024 )); unit="${units[i]}"; i=$((i + 1)); done
+  printf '%s%s' "$n" "$unit"
+}
+
+_vpn_human_age() {
+  local s="$1"
+  (( s < 0 )) && s=0
+  if (( s < 60 )); then printf '%ss ago' "$s"
+  elif (( s < 3600 )); then printf '%sm ago' $(( s / 60 ))
+  elif (( s < 86400 )); then printf '%sh ago' $(( s / 3600 ))
+  else printf '%sd ago' $(( s / 86400 )); fi
+}
+
+cmd_vpn_add() {
+  local name="" kind="" arg
+  for arg in "$@"; do
+    case "$arg" in
+      --full|--internet-only)
+        [[ -z "$kind" ]] || die "use only one of --full and --internet-only"
+        kind="${arg#--}" ;;
+      -*) die "unknown option for 'vpn add': ${arg}" ;;
+      *)
+        [[ -z "$name" ]] || die "usage: quarantine vpn add <name> --full|--internet-only"
+        name="$arg" ;;
+    esac
+  done
+  [[ -n "$name" && -n "$kind" ]] || die "usage: quarantine vpn add <name> --full|--internet-only"
+  vpn_validate_name "$name"
+  _vpn_load_settings
+  local profile
+  profile="$(vpn_profile_make "$name" "$kind" "$(_vpn_by)")" || exit 1
+  printf '%s\n' "$profile"
+  if [[ -t 1 ]] && command -v qrencode >/dev/null 2>&1; then
+    printf '%s\n' "$profile" | qrencode -t ansiutf8
+  fi
+  # stderr, so `quarantine vpn add x > x.conf` saves only the profile.
+  echo "This is the only time this profile is shown." >&2
+}
+
+cmd_vpn_remove() {
+  [[ $# -eq 1 && "$1" != -* ]] || die "usage: quarantine vpn remove <name>"
+  _vpn_load_settings
+  vpn_profile_remove "$1" "$(_vpn_by)" || exit 1
+  log "removed profile '${1}'"
+}
+
+cmd_vpn_list() {
+  local json=0
+  case "${1:-}" in
+    "") ;;
+    --json) json=1 ;;
+    *) die "usage: quarantine vpn list [--json]" ;;
+  esac
+  [[ $# -le 1 ]] || die "usage: quarantine vpn list [--json]"
+  _vpn_load_settings
+  local profiles
+  profiles="$(vpn_profiles_json)" || exit 1
+  if (( json )); then
+    printf '%s\n' "$profiles"
+    return
+  fi
+  local name kind addr created lh r t rows="" seen now
+  now="$(date +%s)"
+  while IFS=$'\t' read -r name kind addr created lh r t; do
+    [[ -n "$name" ]] || continue
+    seen=never
+    [[ "$lh" =~ ^[0-9]+$ ]] && seen="$(_vpn_human_age $(( now - lh )))"
+    rows+="${name}"$'\t'"${kind}"$'\t'"${addr}"$'\t'"${created:0:10}"$'\t'"${seen}"$'\t'"$(_vpn_human_bytes "$r")"$'\t'"$(_vpn_human_bytes "$t")"$'\n'
+  done < <(printf '%s' "$profiles" | yq -p json '.[] | [.name, .kind, .address, .created_at, .last_handshake, .rx_bytes, .tx_bytes] | @tsv')
+  # Line the columns up with awk: `column` isn't installed on a stock Ubuntu server.
+  printf 'NAME\tKIND\tADDRESS\tCREATED\tLAST-SEEN\tIN\tOUT\n%s' "$rows" | awk -F'\t' '
+    { for (i = 1; i <= NF; i++) { cell[NR, i] = $i; if (length($i) > width[i]) width[i] = length($i) }
+      if (NF > cols) cols = NF }
+    END { for (r = 1; r <= NR; r++) { line = ""
+            for (i = 1; i <= cols; i++) line = line (i < cols ? sprintf("%-" width[i] "s  ", cell[r, i]) : cell[r, i])
+            print line } }'
+}
+
+# The API is socket-activated by systemd on the server (quarantine-vpn-api.socket).
+cmd_vpn_api() {
+  [[ $# -eq 0 ]] || die "usage: quarantine vpn api"
+  # Settings that cannot load still get a reply, not a closed connection.
+  if ! ( _vpn_load_settings ) >/dev/null 2>&1; then
+    printf '%s\n' '{"ok":false,"code":"internal","error":"could not load the VPN settings"}'
+    exit 1
+  fi
+  _vpn_load_settings >&2
+  vpn_api
+}
+
+cmd_vpn() {
+  local sub="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  case "$sub" in
+    add|remove|list|up|down|install|api) ;;
+    *) usage >&2; die "unknown 'vpn' subcommand: ${sub}" ;;
+  esac
+  if _in_container; then
+    # install and api are for the server itself (root, systemd), never relayed.
+    case "$sub" in
+      install|api) die "quarantine vpn ${sub}: run it on the server, not in a container" ;;
+    esac
+    # The others act on the server through Docker, not here.
+    _vpn_on_host "$sub" "$@"
+    exit $?
+  fi
+  case "$sub" in
+    add) cmd_vpn_add "$@" ;;
+    remove) cmd_vpn_remove "$@" ;;
+    list) cmd_vpn_list "$@" ;;
+    up) [[ $# -eq 0 ]] || die "usage: quarantine vpn up"; _vpn_load_settings; vpn_up ;;
+    down) [[ $# -eq 0 ]] || die "usage: quarantine vpn down"; _vpn_load_settings; vpn_down ;;
+    install) [[ $# -eq 0 ]] || die "usage: quarantine vpn install"; _vpn_load_settings; vpn_install ;;
+    api) cmd_vpn_api "$@" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
 # dispatch
 # ---------------------------------------------------------------------------
 
@@ -2727,6 +2996,18 @@ Commands:
                           to add on GitHub. Second run tests it and only then
                           switches origin to the SSH address.
 
+  vpn add <name> --full|--internet-only
+                          Make a VPN profile. Prints it and a QR code once;
+                          the private key is never stored.
+  vpn remove <name>       Remove a profile; its device is cut off at once.
+  vpn list [--json]       Profiles, last connection and traffic.
+  vpn up | vpn down       Start or stop the VPN (interface and firewall).
+                          Profiles are kept.
+  vpn install             One-time server setup, as root on the server:
+                          packages, server key, systemd units. Safe to
+                          run again; an existing server key is kept.
+  vpn api                 The VPN web page's JSON API (one request line
+                          on stdin, one reply line). systemd runs it.
   status                  Show container status for this environment.
   version                 Print the version of the repo checkout on disk.
   upgrade                 Fetch + fast-forward-only merge origin/main, then start.
@@ -2775,7 +3056,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo core check help)
+_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo vpn core check help)
 
 _is_core_command() {
   local c
@@ -2825,6 +3106,7 @@ main() {
     destroy) cmd_destroy "$@" ;;
     runner) cmd_runner "$@" ;;
     repo) cmd_repo "$@" ;;
+    vpn) cmd_vpn "$@" ;;
     # Handled before the server checks at the top; listed here so the
     # command list and this case stay the same.
     core) cmd_core "$@" ;;
