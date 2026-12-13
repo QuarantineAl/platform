@@ -42,7 +42,7 @@ core:
   ghcr:          { pull_username, pull_token }
   backup:        { password }
 apps:
-  <app>:         { oidc_client_id, oidc_client_secret, zitadel_project_id, db_password, <generated keys>, ... }
+  <app>:         { oidc_client_id, oidc_client_secret, zitadel_project_id, zitadel_org_id, db_password, <generated keys>, ... }
 machines:
   <username>:    { client_secret }            # quarantine machine add
 ```
@@ -51,7 +51,7 @@ machines:
 |---|---|
 | `quarantine init` generates | Postgres admin password, Zitadel masterkey/admin/DB passwords, oauth2-proxy cookie secret; you supply the Cloudflare token |
 | First `quarantine start` captures | `core.zitadel.provisioner_pat` |
-| `quarantine start` per app | `apps.<app>.oidc_client_id/secret` and `zitadel_project_id` (needs_oidc), `apps.<app>.db_password` (needs_db), every `generated_secrets` entry |
+| `quarantine start` per app | `apps.<app>.oidc_client_id/secret`, `zitadel_project_id` and `zitadel_org_id` (needs_oidc), `apps.<app>.db_password` (needs_db), every `generated_secrets` entry |
 | CLI commands | `core.github_runner.pat` (`runner configure`), `core.backup.password` (`backup init`), `machines.<u>.client_secret` (`machine add`) |
 | Set by hand | `core.ghcr.*`, `core.zitadel.project_id` |
 

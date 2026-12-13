@@ -1,0 +1,18 @@
+# The VPN web page's door to `quarantine vpn api`. Only root and the
+# quarantine-vpn group (GID 64700, the vpn-ui container) can connect.
+# Each connection starts one quarantine-vpn-api@.service.
+[Unit]
+Description=Quarantine VPN API socket
+
+[Socket]
+ListenStream=/run/quarantine-vpn/api.sock
+SocketMode=0660
+SocketGroup=quarantine-vpn
+DirectoryMode=0750
+# systemd makes the folder root:root; the group needs to get in to reach the socket.
+ExecStartPost=/bin/chgrp quarantine-vpn /run/quarantine-vpn
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target
