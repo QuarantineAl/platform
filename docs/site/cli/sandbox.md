@@ -41,9 +41,12 @@ redirect again does nothing.
 ## down
 
 Runs `docker compose down -v` for the same project, which **deletes its
-containers and volumes**, then removes the redirect. A failure to remove
-the redirect still fails the command, so a stale one gets noticed. The app
-must still be in the catalog.
+containers and volumes**, then removes the redirect. For an app with
+`needs_bucket: true`, it then deletes every file under `pr-<pr>-<app>/` in
+the app's Garage bucket, with the app's own key. The bucket itself, and
+the files the app's own deployment keeps, stay. A failure to remove the
+redirect or the files still fails the command, so leftovers get noticed.
+The app must still be in the catalog.
 
 ## The pr-sandbox workflows
 

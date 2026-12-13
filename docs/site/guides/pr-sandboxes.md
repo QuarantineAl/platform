@@ -126,6 +126,9 @@ runs `quarantine sandbox down <app> <n>`:
    deleted.
 2. If `needs_oidc`, the redirect URI is removed. A failure here fails the
    job, so a stale URI is noticed.
+3. If `needs_bucket`, every file under `pr-<n>-<app>/` in the app's Garage
+   bucket is deleted (see [Object storage](apps/garage.md)). A failure here
+   fails the job too.
 
 ## Inspecting and cleaning up by hand
 
