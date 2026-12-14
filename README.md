@@ -9,6 +9,9 @@ managed control plane. Everything runs as Docker Compose projects on the
 host(s) you point it at, driven by one `quarantine.yaml` config file and a
 per-environment `manifest.yaml`. If you want Kubernetes, this isn't it.
 
+The project's site is [quarantine.al](https://quarantine.al): what the
+platform sets up, and how an organization runs it.
+
 ## How it fits together
 
 This repository is the public **core**: the CLI, the shared services and
