@@ -5,6 +5,49 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.16.0
+
+### Added
+
+- `zitadel_signup_role_choices`, an optional catalog field: a short list
+  of roles a person picks **one** of when they sign up from that app. The
+  app starts the sign-up login with one extra scope,
+  `urn:zitadel:iam:org:project:role:<role>`. The app's sign-up action
+  grants that role only when it is the only role scope in the request and
+  is on the list. Anything else (no choice, several, an admin or unlisted
+  role, an edited link) gets `zitadel_signup_roles`. Admin roles (`*:admin`,
+  `*:admin_*`, `*:admin-*`) can never be listed. See
+  [Self sign-up](docs/site/guides/users/self-sign-up.md#roles-a-new-account-gets)
+  and the design in
+  `docs/superpowers/specs/2026-12-20-signup-role-choices-design.md`
+  (#77, #78).
+
+### Changed
+
+- Nothing. An app without `zitadel_signup_role_choices` keeps its sign-up
+  action exactly as it was, so the upgrade does not rewrite it.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing, unless an app should offer a choice. Then:
+
+1. Add the roles to the app's `zitadel_roles`, list the choices in
+   `zitadel_signup_role_choices` (at least two, no admin roles), and keep a
+   default in `zitadel_signup_roles`.
+2. Make the app add the one role scope to its sign-up login (`prompt=create`)
+   only. An app behind oauth2-proxy can't, because oauth2-proxy sends the
+   same scopes every time.
+3. After the deploy, sign up a test account with each choice and check it
+   with `quarantine user show <email>`, then remove it with
+   `quarantine user remove <email>`.
+
+If `quarantine start` stops with "zitadel_signup_role_choices for '<app>'
+...", fix the list the message names.
+
 ## 1.15.0
 
 ### Added
