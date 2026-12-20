@@ -56,6 +56,18 @@
 #                 provider such as Google, reached from this app). Each must
 #                 also be in zitadel_roles. `quarantine start` keeps a Zitadel Action for
 #                 it; see provisioners/zitadel.sh.
+#   zitadel_signup_role_choices
+#                 optional: roles a person may pick ONE of when they sign up
+#                 through this app. The app starts the sign-up login with
+#                 exactly one extra scope,
+#                 urn:zitadel:iam:org:project:role:<role>; the person gets
+#                 that role only, and only if it is on this list. Anything
+#                 else (no scope, several, an unlisted or admin role) gets
+#                 zitadel_signup_roles instead, so set both. At least two
+#                 roles, each in zitadel_roles, none an admin role (the part
+#                 after the last ":" is "admin" or starts with "admin_" or
+#                 "admin-"); `quarantine start` stops otherwise. See
+#                 docs/site/guides/users/self-sign-up.md.
 #   generated_secrets
 #                 optional list of app-owned secrets the platform generates
 #                 and persists itself, rather than an operator supplying one.
