@@ -18,9 +18,14 @@ eval "$(sed -n '/^FLOW_EXTERNAL_AUTHENTICATION=/,/^# --- the project id/p' "$roo
 # Read by ensure_signup_roles.
 # shellcheck disable=SC2034
 name="shop" project_id="p1" CATALOG_FILE="$HARNESS_TMP/catalog.yaml"
+# shellcheck disable=SC2034
+org_root="$HARNESS_TMP/org" env="dev"
+settings="$org_root/environments/dev/settings.env"
+mkdir -p "$(dirname "$settings")"
 calls="$HARNESS_TMP/calls"
 body_file="$HARNESS_TMP/action_body"
 log() { echo "LOG $*" >>"$calls"; }
+warn() { echo "WARN $*" >>"$calls"; }
 die() { echo "DIE $*" >>"$calls"; exit 1; }
 
 # The fake knows the action named in $ACTION_ID (none when empty) and the
@@ -214,4 +219,40 @@ YAML
   yq -p json '.script' <"$body_file" >"$HARNESS_TMP/action.js"
   assert_eq '["shop:client"]' "$(grants "$(req client1 "[\"${R}shop:client\"]")")" "without a default, a choice is still granted"
   assert_eq 'none' "$(grants "$(req client1 "[\"${R}shop:admin\"]")")" "without a default, a forged role gets nothing"
+fi
+
+# --- a second client, such as a phone app (zitadel_signup_extra_clients) -----
+# with_extra <settings.env content> [<more catalog lines>]: runs with SHOP_APP_CLIENT_ID as the extra.
+with_extra() {
+  printf '%s\n' "$1" >"$settings"
+  printf 'apps:\n  - name: shop\n    zitadel_roles: ["shop:client", "shop:pro"]\n    zitadel_signup_roles: ["shop:client"]\n    zitadel_signup_extra_clients: ["SHOP_APP_CLIENT_ID"]\n%s\n' "${2:-}" >"$CATALOG_FILE"
+  ACTION_ID="" FLOW3='[]' FLOW1='[]'
+  run
+}
+script() { yq -p json '.script' <"$body_file"; }
+
+# Not filled in yet: the script is the one for a single client.
+out="$(with_extra 'SHOP_APP_CLIENT_ID=')"
+assert_contains "$(script)" 'request.applicationId !== "client1"' "an empty setting adds no client"
+case "$out" in *WARN*|*DIE*) fail "complained about a setting that is still empty (got: $out)" ;; esac
+out="$(with_extra 'OTHER=1')"
+assert_contains "$out" "WARN zitadel_signup_extra_clients for 'shop' names SHOP_APP_CLIENT_ID" "warns when the setting is missing"
+assert_contains "$(script)" 'request.applicationId !== "client1"' "a missing setting adds no client"
+
+# A value that could end the text in the script is refused, before any write.
+out="$(with_extra 'SHOP_APP_CLIENT_ID=1"];evil();["')"
+assert_contains "$out" "DIE SHOP_APP_CLIENT_ID in environments/dev/settings.env is not a Zitadel client ID" "refuses a value that is not a client ID"
+case "$out" in *CREATE*|*UPDATE*) fail "wrote to Zitadel although the client ID is invalid (got: $out)" ;; esac
+
+if command -v node >/dev/null 2>&1; then
+  for more in "" '    zitadel_signup_role_choices: ["shop:pro", "shop:client"]'; do
+    with_extra 'SHOP_APP_CLIENT_ID=4242' "$more" >/dev/null
+    script >"$HARNESS_TMP/action.js"
+    assert_eq '["shop:client"]' "$(grants "$(req client1 '["openid"]')")" "the app's own client still gives the role (choices: '${more}')"
+    assert_eq '["shop:client"]' "$(grants "$(req 4242 '["openid"]')")" "the extra client gives the role too (choices: '${more}')"
+    assert_eq 'none' "$(grants "$(req 424 '["openid"]')")" "part of a client ID gives nothing (choices: '${more}')"
+    assert_eq 'none' "$(grants "$(req other-client '["openid"]')")" "another app still gives nothing (choices: '${more}')"
+    assert_eq 'none' "$(grants 'null')" "no auth request: nothing (choices: '${more}')"
+  done
+  assert_eq '["shop:pro"]' "$(grants "$(req 4242 "[\"${R}shop:pro\"]")")" "a choice works from the extra client"
 fi
