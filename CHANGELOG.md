@@ -22,7 +22,8 @@ Maintainers: [docs/releasing.md](docs/releasing.md).
 
 - Newer images, all patch or minor releases: Zitadel and its login v4.21.0
   to v4.22.0 (#70), Traefik v3.8.0 to v3.8.1 (#74), Portainer 2.45.4 to
-  2.45.5 (#72), and the GitHub runner 2.338.2 to 2.339.0 (#73).
+  2.45.5 (#72), the GitHub runner 2.338.2 to 2.339.0 (#73), and the VPN
+  gateway's HAProxy 3.2.28 to 3.2.29, a patch on the 3.2 LTS line (#81).
 - An app without `zitadel_signup_extra_clients` keeps its sign-up action
   exactly as it was, so the upgrade does not rewrite it (#80).
 
