@@ -5,6 +5,52 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.17.0
+
+### Added
+
+- `zitadel_signup_extra_clients`, an optional catalog field: the app's
+  other Zitadel clients, such as its phone app, whose sign-ups get the
+  same roles as sign-ups from the web app. Each entry names a setting
+  (`MYAPP_MOBILE_CLIENT_ID`) that holds the client ID in
+  `environments/<env>/settings.env`, because each environment has its own
+  Zitadel. An empty setting is skipped, a missing one gives a warning, and
+  a value that can't be a client ID stops `quarantine start`. See
+  [Sign-ups from a phone app](docs/site/guides/users/self-sign-up.md#sign-ups-from-a-phone-app) (#80).
+
+### Changed
+
+- Newer images, all patch or minor releases: Zitadel and its login v4.21.0
+  to v4.22.0 (#70), Traefik v3.8.0 to v3.8.1 (#74), Portainer 2.45.4 to
+  2.45.5 (#72), and the GitHub runner 2.338.2 to 2.339.0 (#73).
+- An app without `zitadel_signup_extra_clients` keeps its sign-up action
+  exactly as it was, so the upgrade does not rewrite it (#80).
+
+### Fixed
+
+- People who signed up from an app's phone app got none of the app's
+  sign-up roles, because Zitadel saw a different client (#80).
+
+### Do this by hand
+
+Nothing, unless an app has a phone app (or another client) whose sign-ups
+should get roles. Then:
+
+1. Create the client in the Zitadel Console, inside the app's own project,
+   and add its client ID to each environment's settings, for example
+   `MYAPP_MOBILE_CLIENT_ID=403675568719003656` in
+   `environments/<env>/settings.env`.
+2. Add `zitadel_signup_extra_clients: ["MYAPP_MOBILE_CLIENT_ID"]` to the
+   app's catalog entry.
+3. If the app has its own Zitadel organization (`zitadel_org`), make the
+   phone app ask for the scope `urn:zitadel:iam:org:id:<id>`.
+4. After the deploy, sign up a test account from the phone app, check it
+   with `quarantine user show <email>`, then remove it with
+   `quarantine user remove <email>`.
+
+The GitHub runners are not recreated by a deploy. To take runner 2.339.0,
+run `quarantine start` on the server over SSH.
+
 ## 1.16.0
 
 ### Added
