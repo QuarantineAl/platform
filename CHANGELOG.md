@@ -5,6 +5,44 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.17.1
+
+### Changed
+
+- Newer images, all patch or minor releases: Zitadel and its login v4.22.0
+  to v4.23.2 (#83), Traefik v3.8.1 to v3.8.3 (#87), Portainer 2.45.5 to
+  2.45.6 (#85), and the GitHub runner 2.339.0 to 2.339.1 (#86).
+- Zitadel asks people who have a second factor for it before a required
+  password change, not after. With Login V2, a link from an email (password
+  reset, email check, invite, one-time code) returns to the app only when
+  it is opened within an hour in the browser that asked for it; otherwise
+  the step still completes and the person lands on the default redirect
+  (#83).
+
+### Fixed
+
+- Security fixes in Zitadel 4.23, among them two high-severity account
+  takeovers in Login V2 (GHSA-96c5-qgp8-vc5r, GHSA-p245-g2qx-8h8p), an
+  organization domain claim that could rename users of every organization
+  (GHSA-g7q4-vwjg-vxcq), and a password change without the second factor
+  (GHSA-mprv-mpwx-9prc) (#83).
+- Two security advisories in Traefik (GHSA-7vpc-68c2-vjw4,
+  GHSA-h7j7-gm2j-mq6j) (#87).
+
+### Do this by hand
+
+1. After the deploy, check two settings in the Zitadel Console. Zitadel's
+   new, safer defaults apply only to new instances, so an existing one keeps
+   its old values:
+   - Default settings > Domain settings: turn on "Organization Domain
+     verification required (DNS or HTTP challenge)".
+   - Default settings > Login Behavior and Security: turn off "Organization
+     Registration allowed". This is the form for creating a new
+     organization, not the Register form people use to sign up, which
+     keeps working.
+2. To take runner 2.339.1, run `quarantine start` on the server over SSH.
+   A deploy does not recreate the GitHub runners.
+
 ## 1.17.0
 
 ### Added

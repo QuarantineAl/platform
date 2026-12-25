@@ -67,7 +67,7 @@ permissions:
 jobs:
   up:
     if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository
-    uses: QuarantineAl/platform/.github/workflows/pr-sandbox-up.yml@v1.17.0
+    uses: QuarantineAl/platform/.github/workflows/pr-sandbox-up.yml@v1.17.1
     with:
       app: billing
       environment: dev
@@ -77,7 +77,7 @@ jobs:
 
   down:
     if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
-    uses: QuarantineAl/platform/.github/workflows/pr-sandbox-down.yml@v1.17.0
+    uses: QuarantineAl/platform/.github/workflows/pr-sandbox-down.yml@v1.17.1
     with:
       app: billing
       environment: dev
