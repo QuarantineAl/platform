@@ -56,7 +56,7 @@
 
 services:
   signoz-telemetrystore-migrator:
-    image: signoz/signoz-otel-collector:v0.144.19
+    image: signoz/signoz-otel-collector:v0.144.20
     container_name: quarantine-signoz-migrator
     restart: on-failure
     profiles: [observability]
@@ -197,7 +197,7 @@ services:
         done
 
   signoz-signoz-0:
-    image: signoz/signoz:v0.152.0
+    image: signoz/signoz:v0.156.0
     container_name: quarantine-signoz
     restart: unless-stopped
     profiles: [observability]
