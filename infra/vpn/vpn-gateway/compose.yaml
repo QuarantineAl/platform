@@ -8,11 +8,11 @@
 # (vpn_gateway_sync in lib/vpn.sh), which also joins this container to the
 # services' networks.
 #
-# PIN CHECKPOINT: haproxy:3.2.28-alpine (verified 2026-12-09).
+# PIN CHECKPOINT: haproxy:3.2.29-alpine (verified 2026-12-25).
 
 services:
   vpn-gateway:
-    image: haproxy:3.2.28-alpine
+    image: haproxy:3.2.29-alpine
     container_name: quarantine-vpn-gateway
     restart: unless-stopped
     read_only: true
