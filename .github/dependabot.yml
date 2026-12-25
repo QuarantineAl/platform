@@ -8,6 +8,10 @@
 #   one needs a dump and restore. So are ClickHouse major versions (26.x and
 #   later) until SigNoz supports them: SigNoz v0.152 is tested on 25.12, and
 #   a data volume moved to a newer ClickHouse is hard to move back.
+#   HAProxy (the VPN gateway) gets patch updates only, so it stays on its
+#   long-term-support line; move to a newer LTS line by hand. The SigNoz
+#   collector gets patch updates only too: SigNoz pins one collector line
+#   per release, and Dependabot would otherwise propose the newest one.
 #
 # Not covered, so check these by hand at each release:
 # - images written as ${VAR:-default} (the third-party apps that let an
@@ -57,3 +61,7 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "clickhouse/*"
         update-types: ["version-update:semver-major"]
+      - dependency-name: haproxy
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: signoz/signoz-otel-collector
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
