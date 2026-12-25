@@ -1476,7 +1476,9 @@ done < <(yq eval ".apps[] | select(.name == \"${name}\") | .zitadel_roles[]?" "$
 # up under the organization. Never for `quarantine user add` or the Console.
 # It adds the roles only when the sign-up began at THIS app's login request
 # (ctx.v1.authRequest.applicationId is the OIDC client id), so the same
-# Register form reached from another app gives nothing. Existing accounts
+# Register form reached from another app gives nothing. An app with a second
+# client, such as a phone app, lists it in zitadel_signup_extra_clients (see
+# signup_extra_client_ids below). Existing accounts
 # are not touched, nor an existing account a provider sign-in is linked to.
 #
 # One action per app, named signupRoles_<app>: Zitadel calls the function
@@ -1542,6 +1544,32 @@ set_post_creation_actions() {
     || die "failed to set the actions on Zitadel's $2 / Post Creation trigger"
 }
 
+# signup_extra_client_ids — the client IDs of the app's other clients, such as
+# its phone app (catalog zitadel_signup_extra_clients), one per line. The
+# catalog names settings and the IDs are in the environment's settings.env,
+# because every environment has its own Zitadel. An empty setting is skipped:
+# that client does not exist there yet.
+signup_extra_client_ids() {
+  local label="environments/${env}/settings.env" settings keys key id
+  settings="${org_root}/${label}"
+  keys="$(yq eval ".apps[] | select(.name == \"${name}\") | .zitadel_signup_extra_clients[]?" "$CATALOG_FILE")" \
+    || die "failed to read zitadel_signup_extra_clients for '${name}' from the catalog"
+  while IFS= read -r key; do
+    [[ -n "$key" ]] || continue
+    [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] \
+      || die "zitadel_signup_extra_clients for '${name}' lists '${key}'; it takes names of settings, such as MYAPP_MOBILE_CLIENT_ID"
+    if ! grep -q "^${key}=" "$settings" 2>/dev/null; then
+      warn "zitadel_signup_extra_clients for '${name}' names ${key}, which is not in ${label}: people who sign up from that client get no role"
+      continue
+    fi
+    id="$(sed -n "s/^${key}=//p" "$settings")"
+    [[ -n "$id" ]] || continue
+    # It is written into the script below, so nothing that could end the text there.
+    [[ "$id" =~ ^[A-Za-z0-9@._-]+$ ]] || die "${key} in ${label} is not a Zitadel client ID"
+    printf '%s\n' "$id"
+  done <<<"$keys"
+}
+
 # signup_role_is_admin <role> — true for an admin role, which may never be
 # self-chosen at sign-up: the part after the last ":" is "admin", or starts
 # with "admin_" or "admin-", in any case (myapp:admin, beaumora:admin_super,
@@ -1587,6 +1615,7 @@ ensure_signup_roles() {
   local action_name="signupRoles_${name//[^A-Za-z0-9]/_}"
   local roles_json choices_json all_roles want_role search_response action_id current_script
   local flow flow_id flow_name trigger_ids script body
+  local extra_ids extra_id client_list not_ours
 
   roles_json="$(yq eval -o json -I0 "[.apps[] | select(.name == \"${name}\") | .zitadel_signup_roles[]?]" "$CATALOG_FILE")"
   # Checked before anything is read from or written to Zitadel.
@@ -1620,15 +1649,24 @@ ensure_signup_roles() {
       || die "zitadel_signup_roles for '${name}' lists '${want_role}', which is not in its zitadel_roles"
   done < <(printf '%s' "$roles_json" | yq -p json '.[]')
 
+  # The script's test for "this sign-up did not begin at our app".
+  not_ours="request.applicationId !== \"${app_client_id}\""
+  extra_ids="$(signup_extra_client_ids)" || exit 1
+  if [[ -n "$extra_ids" ]]; then
+    client_list="\"${app_client_id}\""
+    while IFS= read -r extra_id; do client_list+=", \"${extra_id}\""; done <<<"$extra_ids"
+    not_ours="[${client_list}].indexOf(request.applicationId) === -1"
+  fi
+
   if [[ "$choices_json" == "[]" ]]; then
-    # Byte-for-byte the script from before role choices existed, so apps
-    # without them are not rewritten on upgrade.
+    # Byte-for-byte the script from before role choices and extra clients
+    # existed, so apps without them are not rewritten on upgrade.
     script="$(cat <<JS
 // Managed by the platform's provisioners/zitadel.sh (catalog.yaml
 // zitadel_signup_roles for '${name}'). Changes made here are overwritten.
 function ${action_name}(ctx, api) {
   var request = ctx.v1.authRequest;
-  if (!request || request.applicationId !== "${app_client_id}") {
+  if (!request || ${not_ours}) {
     return;
   }
   api.v1.appendUserGrant({ projectID: "${project_id}", roles: ${roles_json} });
@@ -1644,7 +1682,7 @@ JS
 // Changes made here are overwritten.
 function ${action_name}(ctx, api) {
   var request = ctx.v1.authRequest;
-  if (!request || request.applicationId !== "${app_client_id}") {
+  if (!request || ${not_ours}) {
     return;
   }
   var choices = ${choices_json};

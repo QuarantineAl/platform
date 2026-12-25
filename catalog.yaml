@@ -68,6 +68,12 @@
 #                 after the last ":" is "admin" or starts with "admin_" or
 #                 "admin-"); `quarantine start` stops otherwise. See
 #                 docs/site/guides/users/self-sign-up.md.
+#   zitadel_signup_extra_clients
+#                 optional: the app's other Zitadel clients, such as its phone
+#                 app, whose sign-ups get the same roles. Each entry is the
+#                 name of a setting (MYAPP_MOBILE_CLIENT_ID) that holds the
+#                 client ID in environments/<env>/settings.env. Empty there:
+#                 skipped. See docs/site/guides/users/self-sign-up.md.
 #   generated_secrets
 #                 optional list of app-owned secrets the platform generates
 #                 and persists itself, rather than an operator supplying one.

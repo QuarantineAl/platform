@@ -52,6 +52,34 @@ Both take effect on the next `quarantine start`. Nothing changes a
 person's roles after their account exists. Change them with
 `quarantine user grant` / `revoke` ([Grant a role](grant-a-role.md)).
 
+### Sign-ups from a phone app
+
+A phone app has its own client in Zitadel, so its sign-ups don't count as
+the web app's and would get no role. To give them the same roles:
+
+1. In the Zitadel Console, create the client inside the app's **own
+   project** and copy its client ID. It is not a secret.
+2. Put it in `environments/<env>/settings.env`. Each environment has its own
+   Zitadel, so each has its own ID:
+
+   ```bash
+   MYAPP_MOBILE_CLIENT_ID=403675568719003656
+   ```
+
+3. Name that setting in the app's catalog entry:
+
+   ```yaml
+   zitadel_signup_extra_clients: ["MYAPP_MOBILE_CLIENT_ID"]
+   ```
+
+It takes effect on the next `quarantine start`. An empty setting is skipped,
+so you can add it before the client exists. A missing one gives a warning,
+and a value that can't be a client ID stops the start.
+
+If the app has its own Zitadel organization (`zitadel_org`), the phone app
+must also ask for the scope `urn:zitadel:iam:org:id:<id>`, or its people are
+created in the wrong organization and get no role.
+
 ### How the app sends the choice
 
 The app runs its own OIDC login. An app behind oauth2-proxy can't do
