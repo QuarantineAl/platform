@@ -72,7 +72,7 @@
 
 services:
   runner:
-    image: myoung34/github-runner:2.339.0
+    image: myoung34/github-runner:2.339.1
     restart: always
     environment:
       RUNNER_SCOPE: ${RUNNER_SCOPE:-org}
@@ -145,7 +145,7 @@ services:
   # repo (e.g. the per-instance container_name of a PR-sandboxed app's
   # oauth2-proxy sidecar).
   runner-platform-deploy:
-    image: myoung34/github-runner:2.339.0
+    image: myoung34/github-runner:2.339.1
     restart: always
     environment:
       RUNNER_SCOPE: ${RUNNER_SCOPE:-org}
