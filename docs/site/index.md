@@ -50,6 +50,7 @@ Which apps an environment runs, and at which version, is in its
 | Add a new app to the platform | [Add an app](guides/apps/add-an-app.md) |
 | Store files (uploads, images, documents) | [Object storage (Garage)](guides/apps/garage.md) |
 | Put an app behind Zitadel sign-in | [Add OIDC to an app](guides/apps/add-oidc.md) |
+| Update open pages without polling | [Live updates (SSE)](guides/apps/live-updates.md) |
 | Understand how a merge reaches a VM | [Deploys](guides/apps/deploy.md) |
 | Get a preview URL for a pull request | [PR sandboxes](guides/pr-sandboxes.md) |
 | Read or change a secret | [Secrets](guides/secrets.md) |
