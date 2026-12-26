@@ -6,7 +6,7 @@
 
 **Architecture:** notify is a shared catalog app of the core (two services, `notify-api` and `notify-worker`, one `notify` database on the shared Postgres). Apps publish with a Zitadel machine user the platform delivers to them (C9). People reach notify through their app's own host at `/api/notify`, with a Traefik ForwardAuth call to the app. Long-lived SSE streams go through Traefik (C8).
 
-**Spec:** `docs/superpowers/specs/2026-12-26-notify-design.md` (read it first). Depends on the scaling design (PR #43): C4, C8 and C9 here; C1, C2, C3 and C7 only when the scaling triggers in the spec are hit.
+**Spec:** `docs/superpowers/specs/2026-12-26-notify-design.md` (read it first). Depends on the scaling design (`docs/superpowers/specs/2026-12-06-scaling-design.md`, PR #43) and its plan (`docs/superpowers/plans/2026-12-06-scaling.md`): C4, C8 and C9 are written here too (Tasks 1 to 3, the same content as the scaling plan's Tasks 1 and 4); C6 and C5 are only in the scaling plan (its Tasks 2 and 3); C1, C2, C3, C7 and C12 only when the scaling triggers in the spec are hit.
 
 ## Global Constraints
 
@@ -30,7 +30,9 @@
 2. **A PR preview can't reach notify** as dev's app (spec, *PR previews
    never reach notify*): its router names come from `${SUBDOMAIN}`, its
    ForwardAuth asks its own backend, which has no signing key and answers
-   401.
+   401. It has no signing key and no publisher credentials because it
+   loads `apps/<app>-preview.env`, not `apps/<app>.env` (Task 3,
+   `QUARANTINE_PREVIEW`).
 3. **An SSE stream survives 10 minutes through Traefik** with heartbeats
    every 25 s, and Traefik doesn't buffer it. Pinned in Task 2.
 4. **App A can't publish as app B.** Each machine user maps to one app.
@@ -44,10 +46,19 @@
 Needed before any app with real traffic moves to Postgres, and before
 notify shares the server.
 
-- [ ] `max_connections`, `shared_buffers`, `idle_in_transaction_session_timeout`,
+The same task as the scaling plan's Task 1, which has the files and
+tests.
+
+- [ ] `max_connections`, `POSTGRES_SHARED_BUFFERS`,
+      `idle_in_transaction_session_timeout`, `max_slot_wal_keep_size`,
       `pg_stat_statements` from `defaults.env`.
-- [ ] Per app role: `CONNECTION LIMIT`, `statement_timeout`,
-      `REVOKE CONNECT ... FROM PUBLIC`.
+- [ ] Per app role: `CONNECTION LIMIT` and `statement_timeout` (catalog
+      `db_connection_limit` and `db_statement_timeout`, defaults 20 and
+      30 s), `REVOKE CONNECT ... FROM PUBLIC`, then `CONNECT` granted to
+      the owner and to `quarantine_monitor` (the metrics agent reads every
+      database).
+- [ ] Guide: a migration or data move that needs longer sets
+      `SET statement_timeout = 0` in its own session.
 - [ ] Fix the `catalog.yaml` comment that says `DATABASE_URL_<APP>` is
       injected (scaling pitfall 15). Apps use
       `generated_secrets: [{key: db_password, env: DATABASE_PASSWORD_<APP>}]`,
@@ -58,9 +69,12 @@ from a busy app.
 
 ### Task 2: C8 SSE through Traefik
 
+Part of the scaling plan's Task 4, with Task 3.
+
 - [ ] A test app (or notify's own `/v1/health/stream`) that streams one
-      event every 25 s for 10 minutes; check through Traefik v3.8 that
-      nothing buffers and nothing cuts the stream.
+      event every 25 s for 10 minutes; check through Traefik at the pinned
+      version (v3.8.3 today), run locally, that nothing buffers and
+      nothing cuts the stream.
 - [ ] Set `respondingTimeouts` on `websecure` if the defaults cut it;
       write down what was measured.
 - [ ] Guide page `docs/site/guides/apps/live-updates.md`: SSE labels,
@@ -78,6 +92,10 @@ and a timeout found in production shows up as reconnect storms.
       `env_file` (as the start guide shows); the values are not there for
       `${}` in the compose file, so the app reads the variables by these
       names itself.
+- [ ] `sandbox up` exports `QUARANTINE_PREVIEW=pr-<n>-<app>`; the docs'
+      `env_file` form for an app whose previews must not hold its secrets
+      is `apps/<app>${QUARANTINE_PREVIEW:+-preview}.env`. Without it, a
+      preview loads the same file and gets the delivered credentials.
 - [ ] Docs: "Let your app publish to notify" (one command per app and
       environment).
 
@@ -89,7 +107,10 @@ environment, which drifts and leaks.
 - [ ] `catalog.yaml` entry `notify`, with its compose file in
       `apps/third-party/notify/compose.yaml`: the core's place for shared
       apps, even though we write this one. `kind: app`, `needs_db: true`,
-      `needs_oidc: true`, `zitadel_roles: ["notify:publish"]`, and
+      `needs_oidc: true`, `zitadel_roles: ["notify:publish"]`,
+      `db_connection_limit` sized from notify's pools (one `LISTEN`
+      connection per notify-api copy, the API's pool and pg-boss's pool;
+      about 30 at S0, above the default 20), and
 
 ```yaml
     generated_secrets:
@@ -161,8 +182,9 @@ organization still runs its own copy with its own data.
 
 ### Task 5: Backups and watching
 
-- [ ] The `notify` database is in today's nightly `pg_dumpall`; nothing to
-      add. With C5, it gets point-in-time recovery like the others.
+- [ ] The `notify` database is in the nightly dump (today's
+      `pg_dumpall`, one `pg_dump` per database after C5); nothing to add.
+      With C5, it gets point-in-time recovery like the others.
 - [ ] SigNoz dashboard and alerts from the spec's *What we watch* table,
       shipped as a file the organization imports.
 
@@ -181,7 +203,7 @@ organization still runs its own copy with its own data.
 Step names are those of QuarantineAl/notify `docs/ROADMAP.md`.
 
 1. Task 1 (C4) with Task 4b: one minor release (C-1). C6 and C5 follow the
-   scaling plan (C-2, C-3).
+   scaling plan's Tasks 2 and 3 (C-2, C-3).
 2. Task 3 (C9) and Task 2 (C8): one minor release (C-4).
 3. Task 4 and Task 5: one minor release (C-5), after notify's first image
    and packages are published (N-2).
