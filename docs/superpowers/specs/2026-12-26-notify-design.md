@@ -282,7 +282,7 @@ about a person at once.
 
 ## Scaling
 
-Numbers below are planning estimates; the load test at the end of step N5
+Numbers below are planning estimates; the load test (roadmap step N-3)
 replaces them with measurements.
 
 | Stage | What runs | Good for (estimate) | Move to the next stage when |
