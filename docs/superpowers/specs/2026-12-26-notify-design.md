@@ -153,7 +153,7 @@ POST /v1/events   (machine user, role notify:publish)
 {
   "app": "wishora",
   "tenant": null,
-  "type": "santa.chat",
+  "type": "group.chat",
   "recipients": [
     { "sub": "<zitadel sub>" },
     { "contact": { "email": "ana@example.com", "locale": "sq" } }
