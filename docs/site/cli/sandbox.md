@@ -27,9 +27,12 @@ quarantine sandbox down billing 153
 1. Checks that the app is in the catalog, that `<pr>` is a number and that
    `--ref` is a full commit (40 hex characters).
 2. Runs `docker compose up -d` for the app's compose file in the project
-   `pr-153-billing`, with `SUBDOMAIN=pr-153-billing` and
-   `BILLING_VERSION=<sha>`. For an app with `needs_oidc: true` it adds the
-   platform's oauth2-proxy compose file too.
+   `pr-153-billing`, with `SUBDOMAIN=pr-153-billing`,
+   `QUARANTINE_PREVIEW=pr-153-billing` and `BILLING_VERSION=<sha>`. For an
+   app with `needs_oidc: true` it adds the platform's oauth2-proxy compose
+   file too. `QUARANTINE_PREVIEW` is set only for previews, so the compose
+   file can keep a preview away from the app's secrets
+   ([Secrets](../guides/secrets.md#keep-secrets-out-of-pr-previews)).
 3. For an app with `needs_oidc: true`, adds the sign-in redirect
    `https://pr-153-billing.<domain>/oauth2/callback` to the app in
    Zitadel.

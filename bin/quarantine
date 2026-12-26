@@ -1561,7 +1561,8 @@ Usage: quarantine sandbox up <app> <pr> --ref <sha>
        quarantine sandbox down <app> <pr>
 
 A preview of one pull request, at https://pr-<pr>-<app>.<domain>. It is
-its own compose project (pr-<pr>-<app>) and is not in the manifest.
+its own compose project (pr-<pr>-<app>) and is not in the manifest. Its
+compose file sees SUBDOMAIN and QUARANTINE_PREVIEW set to pr-<pr>-<app>.
   up    start it from the image tagged <sha>; for an app with
         needs_oidc: true, also add its login redirect URI. Prints the URL.
   down  remove its containers and volumes, then the redirect URI, then
@@ -1609,6 +1610,11 @@ cmd_sandbox() {
   fi
   # The app's compose file builds its hostnames from SUBDOMAIN.
   export SUBDOMAIN="$project"
+  # Set only here, never for the app's own deployment: an app whose previews
+  # must not hold its secrets (machine-user credentials, signing keys)
+  # loads apps/<app>${QUARANTINE_PREVIEW:+-preview}.env, so a preview reads
+  # apps/<app>-preview.env instead (docs/site/guides/secrets.md).
+  export QUARANTINE_PREVIEW="$project"
 
   if [[ "$action" == up ]]; then
     export "$(_app_version_var "$app_name")=${ref}"

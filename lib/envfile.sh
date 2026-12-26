@@ -73,6 +73,11 @@ envfile_append() {
       die "${label}:${n}: expected KEY=value"
     fi
     key="${line%%=*}"
+    # Set only by `quarantine sandbox up`, for a preview's compose project.
+    # In .env it would make the app's own deployment load its previews'
+    # secrets file instead of its own.
+    [[ "$key" != QUARANTINE_PREVIEW ]] \
+      || die "${label}:${n}: QUARANTINE_PREVIEW is set only for PR previews (by quarantine sandbox up) and cannot be set here"
     # A key from defaults.env may be changed. Any other value the platform
     # set (DOMAIN, secrets, ...) always wins.
     if grep -q "^${key}=" "$target"; then

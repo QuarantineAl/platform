@@ -24,7 +24,7 @@ cat > "$stubs/docker" <<'EOF'
 if [[ -n "${LOCK_FILE:-}" && -f "$LOCK_FILE" ]] && ! flock -n "$LOCK_FILE" true; then
   echo "LOCK HELD during docker $*" >> "$STUB_LOG"
 fi
-echo "SUBDOMAIN=${SUBDOMAIN:-} SHOP_VERSION=${SHOP_VERSION:-} SHOP_ID_VERSION=${SHOP_ID_VERSION:-} S3_KEY=${RCLONE_S3_ACCESS_KEY_ID:-}:${RCLONE_S3_SECRET_ACCESS_KEY:-} | $*" >> "$STUB_LOG"
+echo "PREVIEW=${QUARANTINE_PREVIEW:-} SUBDOMAIN=${SUBDOMAIN:-} SHOP_VERSION=${SHOP_VERSION:-} SHOP_ID_VERSION=${SHOP_ID_VERSION:-} S3_KEY=${RCLONE_S3_ACCESS_KEY_ID:-}:${RCLONE_S3_SECRET_ACCESS_KEY:-} | $*" >> "$STUB_LOG"
 EOF
 cat > "$stubs/sops" <<'EOF'
 #!/usr/bin/env bash
@@ -107,6 +107,7 @@ assert_eq "shop dev" "$(yq '.apps[] | .name + " " + .version' "$manifest")" "the
 log="$(cat "$STUB_LOG")"
 assert_eq 1 "$(grep -c . <<< "$log")" "one docker call"
 assert_contains "$log" "SHOP_VERSION=$sha " "the containers run the image built from --ref"
+assert_contains "$log" "PREVIEW= SUBDOMAIN=" "the app's own deployment has no QUARANTINE_PREVIEW"
 assert_contains "$log" "--project-name quarantine-dev" "the environment's own compose project"
 assert_contains "$log" "--env-file $org/environments/dev/.env" "the environment's .env"
 assert_contains "$log" "-f $org/apps/first-party/shop/compose.yaml -f $org/environments/dev/overrides/shop.yaml --profile shop up -d" "only the app's file (and its override), only its profile"
@@ -184,6 +185,7 @@ assert_eq "https://pr-7-shop.dev.example.test" "$out" "prints the preview URL, a
 log="$(cat "$STUB_LOG")"
 assert_eq 1 "$(grep -c . <<< "$log")" "one docker call for a sandbox without OIDC"
 assert_contains "$log" "SUBDOMAIN=pr-7-shop SHOP_VERSION=$sha " "the sandbox's hostname and the image built from --ref"
+assert_contains "$log" "PREVIEW=pr-7-shop " "a preview's compose file sees QUARANTINE_PREVIEW"
 assert_contains "$log" "--project-name pr-7-shop" "its own compose project"
 assert_contains "$log" "-f $org/apps/first-party/shop/compose.yaml --profile shop up -d" "the app's file and profile only"
 [[ "$log" != *overrides* ]] || fail "a sandbox does not use the environment's override"

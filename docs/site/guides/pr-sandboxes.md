@@ -158,5 +158,9 @@ quarantine sandbox down billing 153
 - No database of its own: a sandbox runs with the environment's `.env`, so
   the sandbox of a `needs_db` app uses the persistent instance's database.
   That means a sandbox can change that data.
+- The same secrets as the app: a sandbox loads the app's
+  `apps/<app>.env` unless the compose file names
+  `apps/<app>${QUARANTINE_PREVIEW:+-preview}.env` instead
+  ([Keep secrets out of PR previews](secrets.md#keep-secrets-out-of-pr-previews)).
 - Each sandbox takes the memory limits of the app's compose file, which adds
   up on a small VM when several PRs are open.
