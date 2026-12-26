@@ -186,7 +186,15 @@ instance from the Host header). See the [Zitadel API cookbook](api/zitadel.md).
 - **Postgres 17** (`quarantine-postgres`) is shared. `provisioners/postgres.sh`
   creates one database and one role per consumer (Zitadel, then every catalog
   app with `needs_db: true`, such as n8n), generating each password
-  on first run and storing it in the environment's secrets.
+  on first run and storing it in the environment's secrets. Each role may
+  connect only to its own database, holds at most
+  `POSTGRES_APP_CONNECTION_LIMIT` connections (Zitadel:
+  `POSTGRES_ZITADEL_CONNECTION_LIMIT`) and runs no statement longer than
+  `POSTGRES_APP_STATEMENT_TIMEOUT`, so one busy app cannot lock Zitadel or
+  the others out; an app's catalog entry can change its own limits
+  ([Database limits](guides/apps/add-an-app.md#database-limits)). Postgres's
+  own settings (`max_connections`, `shared_buffers`, ...) come from
+  `defaults.env`, and `pg_stat_statements` is loaded.
 - **Redis (Valkey 9)** is defined in `infra/data/redis/` behind a `redis`
   profile with no consumer, so it never starts.
 - **Garage** is the S3-compatible file storage, one node per environment

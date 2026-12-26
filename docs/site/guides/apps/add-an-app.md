@@ -75,7 +75,7 @@ taken, so make sure your `catalog.org.yaml` has no app of the same name.
 | Item | What to do |
 |---|---|
 | Image and healthcheck | Replace every `CHANGEME` in the compose file. Keep `${<APP>_VERSION}` so `--version` works. Use a real healthcheck; `quarantine start` waits on core services, and CI waits on app health. |
-| `needs_db: true` | `provisioners/postgres.sh` creates a database and role named after the app (hyphens become underscores) and stores the password at `.apps["<name>"].db_password`. To get it into your container, add `generated_secrets: [{key: db_password, env: DATABASE_PASSWORD_<APP>, generator: alnum32}]` and reference `${DATABASE_PASSWORD_<APP>}` (n8n does this). |
+| `needs_db: true` | `provisioners/postgres.sh` creates a database and role named after the app (hyphens become underscores) and stores the password at `.apps["<name>"].db_password`. To get it into your container, add `generated_secrets: [{key: db_password, env: DATABASE_PASSWORD_<APP>, generator: alnum32}]` and reference `${DATABASE_PASSWORD_<APP>}` (n8n does this). Nothing else is injected (there is no `DATABASE_URL_<APP>`): connect to host `postgres`, port 5432, with the database and role named as above. The role may hold 20 connections and each statement may run 30 s; set `db_connection_limit` and `db_statement_timeout` in the catalog entry to change that (see [Database limits](#database-limits)). |
 | `needs_bucket: true` | `garage` must be in the same manifest. `quarantine start` brings Garage up first, then `provisioners/garage.sh` creates a bucket named after the app and a key that can only use that bucket, stored at `.apps["<name>"].s3_access_key_id` / `s3_secret_access_key`. Reference `${S3_BUCKET_<APP>}`, `${S3_ACCESS_KEY_ID_<APP>}` and `${S3_SECRET_ACCESS_KEY_<APP>}` in your compose file. Endpoint: `http://garage:3900` inside the platform, `https://s3.${DOMAIN}` outside; region `garage`; turn on path-style addressing in your S3 client. |
 | `needs_oidc: true` | Add `oidc_redirect_uris`. `quarantine start` creates the Zitadel application and exports `OIDC_CLIENT_ID_<APP>` / `OIDC_CLIENT_SECRET_<APP>`. Then follow [Add OIDC to an app](add-oidc.md). |
 | App-owned random secrets | Declare them under `generated_secrets` (`key`, `env`, `generator: hex32` or `alnum32`). Generated once on first `start`, stored in `secrets.sops.yaml`, never regenerated. |
@@ -84,6 +84,32 @@ taken, so make sure your `catalog.org.yaml` has no app of the same name.
 
 `<APP>` is the name upper-cased with hyphens turned into underscores
 (`my-app` becomes `MY_APP`).
+
+### Database limits
+
+Every app shares one Postgres with Zitadel and the other apps, so each app's
+role has two limits, set again on every `quarantine start`:
+
+| Limit | Default | Change it for one app | Change the default |
+|---|---|---|---|
+| Connections the role may hold at once | 20 | `db_connection_limit: 40` | `POSTGRES_APP_CONNECTION_LIMIT` |
+| Longest one statement may run | 30 s | `db_statement_timeout: 2min` (`0`: no limit) | `POSTGRES_APP_STATEMENT_TIMEOUT` |
+
+The defaults are in the core's `defaults.env`; an environment changes them
+in its `settings.env`. For the connection limit, add up every pool of every
+container of the app (a web container, a worker), plus one for each
+connection that stays open to `LISTEN`. Past the limit, Postgres refuses
+the next connection with `too many connections for role`.
+
+The statement timeout is a default for the role, not a cap. A migration or
+a data move that needs longer lifts it for its own session only:
+
+```sql
+SET statement_timeout = 0;
+```
+
+Only the app's own role (and the metrics agent's read-only role) may
+connect to the app's database; other apps' roles are refused.
 
 Open a pull request. In the fork layout, CI (`lint-and-validate.yml`) runs
 shellcheck, checks the catalog (both files), and runs

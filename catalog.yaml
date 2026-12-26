@@ -24,6 +24,17 @@
 #                 generator: alnum32}, as n8n and listmonk below do) and
 #                 builds its connection from host `postgres`, port 5432,
 #                 the database and role named as above.
+#   db_connection_limit
+#                 optional, needs_db apps: connections the app's role may
+#                 hold at once. Default POSTGRES_APP_CONNECTION_LIMIT (20,
+#                 defaults.env). Count every pool of every container of
+#                 the app, plus one for each LISTEN connection.
+#   db_statement_timeout
+#                 optional, needs_db apps: longest one statement may run,
+#                 in Postgres's form (500ms, 30s, 5min, 1h; 0 means no
+#                 limit). Default POSTGRES_APP_STATEMENT_TIMEOUT (30s). A
+#                 default for the role, not a cap: a migration or data move
+#                 runs `SET statement_timeout = 0` in its own session.
 #   needs_oidc    if true, `provisioners/zitadel.sh` creates a Zitadel
 #                 project + OIDC client before the app starts, and the
 #                 CLI injects OIDC_CLIENT_ID_<APP> / OIDC_CLIENT_SECRET_<APP>.
