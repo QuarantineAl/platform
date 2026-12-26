@@ -4,7 +4,7 @@
 
 **Goal:** what the core platform needs so any organization can run `notify` next to its apps, and so apps can publish to it and their people can read from it.
 
-**Architecture:** notify is a first-party catalog app (two services, `notify-api` and `notify-worker`, one `notify` database on the shared Postgres). Apps publish with a Zitadel machine user the platform delivers to them (C9). People reach notify through their app's own host at `/api/notify`, with a Traefik ForwardAuth call to the app. Long-lived SSE streams go through Traefik (C8).
+**Architecture:** notify is a shared catalog app of the core (two services, `notify-api` and `notify-worker`, one `notify` database on the shared Postgres). Apps publish with a Zitadel machine user the platform delivers to them (C9). People reach notify through their app's own host at `/api/notify`, with a Traefik ForwardAuth call to the app. Long-lived SSE streams go through Traefik (C8).
 
 **Spec:** `docs/superpowers/specs/2026-12-26-notify-design.md` (read it first). Depends on the scaling design (PR #43): C4, C8 and C9 here; C1, C2, C3 and C7 only when the scaling triggers in the spec are hit.
 
@@ -17,16 +17,23 @@
 - `LISTEN` needs a direct Postgres connection; never point it at PgBouncer
   (scaling pitfall 19).
 - No secret in git. Provider keys (the Expo access token, the SMTP login) go into
-  each organization's `apps/notify.sops.env`; this plan only names them.
+  each organization's `environments/<env>/apps/notify.sops.env` (loaded
+  with `env_file`); this plan only names them.
 
 ## Review Focus
 
 1. **A person can't read someone else's notifications.** The ForwardAuth
    header is overwritten by Traefik on every request; notify trusts only a
-   token signed by that app's key. Pinned in Task 4's snippet test.
-2. **An SSE stream survives 10 minutes through Traefik** with heartbeats
+   token signed by that app's key; the request's `Cookie` and
+   `Authorization` never reach notify; only `/api/notify/v1/me/*` is routed.
+   Pinned in Task 4's snippet test.
+2. **A PR preview can't reach notify** as dev's app (spec, *PR previews
+   never reach notify*): its router names come from `${SUBDOMAIN}`, its
+   ForwardAuth asks its own backend, which has no signing key and answers
+   401.
+3. **An SSE stream survives 10 minutes through Traefik** with heartbeats
    every 25 s, and Traefik doesn't buffer it. Pinned in Task 2.
-3. **App A can't publish as app B.** Each machine user maps to one app.
+4. **App A can't publish as app B.** Each machine user maps to one app.
    Pinned in notify's own tests; the platform only delivers credentials
    (Task 3).
 
@@ -66,8 +73,11 @@ and a timeout found in production shows up as reconnect storms.
 
 - [ ] `quarantine machine onboard <user> --grant <app> <role> --deliver-to <caller-app>`
       writes `MACHINE_CLIENT_ID_<USER>` and `MACHINE_CLIENT_SECRET_<USER>`
-      into the caller's `apps/<caller>.sops.env` and prints the commit to
-      make.
+      into the caller's `environments/<env>/apps/<caller>.sops.env` and
+      prints the commit to make. The caller's compose loads that file with
+      `env_file` (as the start guide shows); the values are not there for
+      `${}` in the compose file, so the app reads the variables by these
+      names itself.
 - [ ] Docs: "Let your app publish to notify" (one command per app and
       environment).
 
@@ -76,43 +86,78 @@ environment, which drifts and leaks.
 
 ### Task 4: notify in the catalog
 
-- [ ] `catalog.yaml` entry `notify` (`kind: app`, `needs_db: true`,
-      `needs_oidc: true`, `zitadel_roles: ["notify:publish"]`,
-      `generated_secrets`: `db_password` as `DATABASE_PASSWORD_NOTIFY`,
-      `unsubscribe_secret` as `NOTIFY_UNSUBSCRIBE_SECRET`).
-- [ ] `apps/first-party/notify/compose.yaml`: `notify-api` (Traefik router
-      only for `/v1/unsubscribe` on `notify.<domain>`; everything else
-      reaches it through app hosts) and `notify-worker` (no router). Image
-      `ghcr.io/quarantineal/notify` pinned by version; health checks;
-      `mem_limit` 256m each; `stop_grace_period` 30s so streams close
-      cleanly.
-- [ ] Settings named, not set: `NOTIFY_EXPO_ACCESS_TOKEN`,
-      `NOTIFY_SMTP_HOST`, `NOTIFY_SMTP_USER`, `NOTIFY_SMTP_PASSWORD`, in the organization's
-      `apps/notify.sops.env`.
-- [ ] Label snippet for an app's compose, in
-      `docs/site/guides/apps/notifications.md`:
+- [ ] `catalog.yaml` entry `notify`, with its compose file in
+      `apps/third-party/notify/compose.yaml`: the core's place for shared
+      apps, even though we write this one. `kind: app`, `needs_db: true`,
+      `needs_oidc: true`, `zitadel_roles: ["notify:publish"]`, and
 
 ```yaml
-# On the app's own host: /api/notify goes to notify, after the app says
-# who is asking. Traefik replaces X-Notify-Token on every request.
-traefik.http.routers.<app>-notify.rule: Host(`<app>.${DOMAIN}`) && PathPrefix(`/api/notify`)
-# Above the app's own /api router (Wishora's backend router uses 100).
-traefik.http.routers.<app>-notify.priority: "200"
-traefik.http.routers.<app>-notify.middlewares: <app>-notify-auth,<app>-notify-strip
-traefik.http.routers.<app>-notify.service: notify-api@docker
-traefik.http.middlewares.<app>-notify-auth.forwardauth.address: http://<app backend container>:<port>/api/auth/notify-token
-traefik.http.middlewares.<app>-notify-auth.forwardauth.authResponseHeaders: X-Notify-Token
-traefik.http.middlewares.<app>-notify-strip.stripprefix.prefixes: /api/notify
+    generated_secrets:
+      - key: db_password
+        env: DATABASE_PASSWORD_NOTIFY
+        generator: alnum32
+      # Signs unsubscribe links. Rotating it breaks links in emails
+      # already sent.
+      - key: unsubscribe_secret
+        env: NOTIFY_UNSUBSCRIBE_SECRET
+        generator: hex32
 ```
 
-- [ ] A test that renders the snippet for a sample app and checks the
-      rule, priority and header (the repo's `tests/` harness).
+- [ ] Compose: `notify-api` and `notify-worker`, one image
+      (`ghcr.io/quarantineal/notify`, public, pinned by version) with
+      `ROLE=api` and `ROLE=worker`. notify-api's only public router is
+      `/v1/unsubscribe` on `notify.<domain>`; people reach the rest through
+      their app's host (below); apps call it on the internal network.
+      Health checks; `mem_limit` 256m each; `stop_grace_period` 30s so
+      streams close cleanly; `env_file` for `notify.env`.
+- [ ] Settings named, not set: `NOTIFY_EXPO_ACCESS_TOKEN`,
+      `NOTIFY_SMTP_HOST`, `NOTIFY_SMTP_USER`, `NOTIFY_SMTP_PASSWORD`, in
+      `environments/<env>/apps/notify.sops.env`.
+- [ ] Label snippet for an app's compose, in
+      `docs/site/guides/apps/notifications.md`. Names come from
+      `${SUBDOMAIN}` like the app's own labels, so each PR preview gets
+      its own router that asks its own backend. The host is the one the
+      app's backend router already matches: `${SUBDOMAIN:-<app>}.${DOMAIN}`
+      on a shared server, the app's own domain where it has one (Wishora
+      on prod: `${WISHORA_HOST}`, plus `www` if that router serves pages).
+
+```yaml
+# Only /api/notify/v1/me/* goes to notify, after the app says who is
+# asking. Traefik replaces X-Notify-Token on every request, then removes
+# the cookie and the bearer token: notify never sees either.
+- traefik.http.routers.${SUBDOMAIN:-<app>}-notify.rule=Host(`${SUBDOMAIN:-<app>}.${DOMAIN}`) && PathPrefix(`/api/notify/v1/me`)
+- traefik.http.routers.${SUBDOMAIN:-<app>}-notify.entrypoints=websecure
+- traefik.http.routers.${SUBDOMAIN:-<app>}-notify.tls=true
+# Above the app's own /api router (Wishora's backend router uses 100).
+- traefik.http.routers.${SUBDOMAIN:-<app>}-notify.priority=200
+- traefik.http.routers.${SUBDOMAIN:-<app>}-notify.middlewares=${SUBDOMAIN:-<app>}-notify-auth,${SUBDOMAIN:-<app>}-notify-clean,${SUBDOMAIN:-<app>}-notify-strip
+- traefik.http.routers.${SUBDOMAIN:-<app>}-notify.service=notify-api@docker
+- traefik.http.middlewares.${SUBDOMAIN:-<app>}-notify-auth.forwardauth.address=http://quarantine-${SUBDOMAIN:-<app>}-backend:<port>/api/auth/notify-token
+- traefik.http.middlewares.${SUBDOMAIN:-<app>}-notify-auth.forwardauth.authResponseHeaders=X-Notify-Token
+- traefik.http.middlewares.${SUBDOMAIN:-<app>}-notify-clean.headers.customrequestheaders.Cookie=
+- traefik.http.middlewares.${SUBDOMAIN:-<app>}-notify-clean.headers.customrequestheaders.Authorization=
+- traefik.http.middlewares.${SUBDOMAIN:-<app>}-notify-strip.stripprefix.prefixes=/api/notify
+```
+
+- [ ] A test that renders the snippet for a sample app and for a preview
+      (`SUBDOMAIN=pr-1-<app>`) and checks names, rule, priority, the header
+      list and that `Cookie` and `Authorization` are cleared (the repo's
+      `tests/` harness). Check on a real Traefik v3.8 that an empty
+      `customrequestheaders` value removes the header.
 - [ ] Release note: "notify is in the catalog; nothing changes unless you
       add it."
 
 Why a core catalog app and not one per organization: every organization
 runs the same version, fixes reach everyone with a core release, and each
 organization still runs its own copy with its own data.
+
+### Task 4b: the preview comment says how to rebuild
+
+- [ ] `pr-sandbox-up.yml` says "Rebuilt on every push" in its comment.
+      Apps that build previews only on request (Wishora since 2026-12-26)
+      need other words: an optional input, for example
+      `rebuild_hint: "Comment /preview-web to build again."`, used when
+      set. Small; can ship with Task 1.
 
 ### Task 5: Backups and watching
 
@@ -133,7 +178,10 @@ organization still runs its own copy with its own data.
 
 ## Order
 
-1. Task 1 (C4) and Task 3 (C9): one minor release.
-2. Task 2 (C8): can ship with 1, or alone.
-3. Task 4 and Task 5: one minor release, after notify's first image
-   exists (notify repo, step N1 in the spec).
+Step names are those of QuarantineAl/notify `docs/ROADMAP.md`.
+
+1. Task 1 (C4) with Task 4b: one minor release (C-1). C6 and C5 follow the
+   scaling plan (C-2, C-3).
+2. Task 3 (C9) and Task 2 (C8): one minor release (C-4).
+3. Task 4 and Task 5: one minor release (C-5), after notify's first image
+   and packages are published (N-2).

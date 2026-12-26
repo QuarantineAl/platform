@@ -3,7 +3,9 @@
 Date: 2026-12-26. Status: approved by the owner on 2026-12-26. First app: Wishora
 (QualitechAl/wishora). Builds on the scaling design (PR #43,
 `docs/superpowers/specs/2026-12-06-scaling-design.md` on
-`docs/scaling-design`), mainly C3, C7, C8 and C9.
+`docs/scaling-design`): C4, C5 and C6 before Wishora moves to Postgres,
+C8 and C9 before notify runs, and C1, C2, C3 and C7 only when the scaling
+triggers below are hit.
 
 ## Why
 
@@ -76,21 +78,27 @@ every 30 s), and termini was about to start the second.
    INSERT INTO notify_outbox                      PUT  /v1/types   (machine user)
                                                   /v1/me/*          (people, via ForwardAuth)
  app worker: relay (pg-boss job)                  GET  /v1/me/stream  (SSE)
-   SELECT ... FOR UPDATE SKIP LOCKED   ──POST──▶  INSERT ... ON CONFLICT DO NOTHING
-   mark sent                                      pg_notify('notify', recipient)
+   SELECT ... FOR UPDATE SKIP LOCKED   ──POST──▶  INSERT event ... ON CONFLICT DO NOTHING
+   mark sent                                      + one fan-out job, same transaction
                                                        │
                                                        ▼
                                                 notify-worker (pg-boss)
-                                                  fan-out, preferences, digests
-                                                  ├─ email  ──▶ SMTP (Resend now, SES later)
+                                                  fan-out: notification rows and
+                                                  pg_notify('notify', recipients)
+                                                  in one transaction, so the signal
+                                                  reaches streams only once the
+                                                  rows exist
+                                                  preferences, digests
+                                                  ├─ email  ──▶ SMTP (any provider; SES later)
                                                   ├─ push   ──▶ Expo push ──▶ FCM / APNs
                                                   ├─ web push (later)
                                                   └─ SMS / WhatsApp (later)
 
- browser / phone ──https://wishora.<domain>/api/notify/*──▶ Traefik
+ browser / phone ──https://<Wishora's host>/api/notify/v1/me/*──▶ Traefik
         ForwardAuth ──▶ Wishora /api/auth/notify-token (cookie or bearer)
                     ◀── X-Notify-Token: 60-second JWT {sub, app, tenant}
-        Traefik ──▶ notify-api (checks the JWT with Wishora's public key)
+        Traefik removes Cookie and Authorization, then ──▶ notify-api
+        (checks the JWT with a public key Wishora registered)
 ```
 
 ### Why each part
@@ -133,10 +141,13 @@ changes.
 **ForwardAuth through the app's own domain.** The app already knows its
 people: Wishora checks a session cookie for the web and a Zitadel bearer
 token for the phone app (`AppLogins`). So the app answers one question,
-"who is this?", with a 60-second token signed by its own key. Notify never
-sees cookies, needs no CORS (same origin), and needs no Zitadel change.
-The check runs once when an SSE stream opens. Traefik overwrites the
-header on every request, so it can't be forged.
+"who is this?", with a 60-second token signed by its own key. Traefik
+then removes the request's `Cookie` and `Authorization` headers (a headers
+middleware), so notify never sees a session cookie or a Zitadel token. No
+CORS (same origin), no Zitadel change. The check runs once when an SSE
+stream opens. Traefik overwrites `X-Notify-Token` on every request, so it
+can't be forged. Only `/api/notify/v1/me/*` is routed this way; the apps'
+endpoints are reached on the internal network only.
 
 **Machine users for publishing.** Each app publishes with its own Zitadel
 machine user (`client_credentials`). Notify maps the machine user to one
@@ -145,6 +156,16 @@ machine user (`client_credentials`). Notify maps the machine user to one
 **One copy per organization.** Each organization's notify holds only its
 own apps' data, runs on its own server and is backed up with its own
 Postgres. No cross-organization trust to design.
+
+**PR previews never reach notify.** A preview runs a pull request's code
+next to dev's real people. With notify's publisher credentials or the
+app's signing key, it could write into their bells, phones and email, or
+read their notifications. So previews get neither: no `NOTIFY_*` settings
+and no signing key. Their `/api/notify` route exists (the labels are
+shared) but their ForwardAuth answers 401, and the app keeps events in its
+outbox unsent. Notification changes are tried on dev after merge. If that
+becomes too slow, a later step can give each preview its own app name,
+machine user and key (a sandbox hook like C6), never dev's.
 
 ## Contract
 
@@ -158,8 +179,8 @@ POST /v1/events   (machine user, role notify:publish)
     { "sub": "<zitadel sub>" },
     { "contact": { "email": "ana@example.com", "locale": "sq" } }
   ],
-  "idempotencyKey": "wishora:santa_chat:<groupId>:<sub>:<messageId>",
-  "collapseKey": "wishora:santa_chat:<groupId>:<sub>",
+  "idempotencyKey": "group.chat:<groupId>:<messageId>",
+  "collapseKey": "group.chat:<groupId>",
   "href": "/secret-santa/groups/<groupId>/open?tab=chat",
   "params": { "actor": "Ana", "group": "Office Santa" },
   "channels": { "inApp": true, "email": "digest", "push": true },
@@ -172,10 +193,12 @@ POST /v1/events   (machine user, role notify:publish)
 - `recipients`: a Zitadel `sub` for people with accounts, or a `contact`
   for people without one (a Wishora guest, a termini client who booked by
   phone). A contact gets email or SMS only: no bell, no push.
-- `idempotencyKey`: the same event never lands twice.
-- `collapseKey`: a newer event updates the same notification (back to
-  unread, to the top) instead of adding one more line, like Wishora's chat
-  today.
+- `idempotencyKey`: the same event never lands twice (unique per app).
+- `collapseKey`: a newer event updates each recipient's notification with
+  the same key (back to unread, to the top) instead of adding one more
+  line, like Wishora's chat today. Notify keeps it per recipient, so the
+  app never puts a person's id in a key. Without one, every event is a new
+  line; with `"once": true`, a recipient gets the key at most once ever.
 - `href`: a stable route with no secrets. Web opens it on the app's
   domain, the phone app maps it to a screen.
 - `params`: checked against the schema the app registered for `type`;
@@ -198,16 +221,19 @@ People (all through `https://<app domain>/api/notify`):
 | `GET /v1/me/stream` | SSE, with `Last-Event-ID` |
 | `PUT /v1/me/devices/<id>` / `DELETE` | Register or remove a phone's Expo push token |
 | `GET` / `PUT /v1/me/preferences` | Per type and channel |
-| `GET /v1/unsubscribe?t=` | From an email link, signed, no login |
+| `GET /v1/unsubscribe?t=` and `POST` (one-click, `List-Unsubscribe-Post`) | From an email, signed, no login; on notify's own host |
 
-Apps (machine user): `POST /v1/events`, `PUT /v1/types`,
-`DELETE /v1/recipients/<sub>` (account deleted).
+Apps (machine user, on the internal network): `POST /v1/events`,
+`PUT /v1/types`, `PUT /v1/keys` (the public keys its ForwardAuth tokens
+are signed with; sent at every start, so rotating is: add the new key,
+sign with it, drop the old one a day later), `DELETE /v1/recipients/<sub>`
+(account deleted).
 
 ## Data (notify's database)
 
 | Table | Holds |
 |---|---|
-| `apps` | app, machine user id, public key for ForwardAuth tokens, email sender |
+| `apps` | app, machine user id, public keys for ForwardAuth tokens, email sender |
 | `event_types` | app, type, params schema, templates per language, default channels |
 | `notifications` | id, app, tenant, type, recipient, href, params, collapse key, read_at, created_at |
 | `deliveries` | notification, channel, status, attempts, next_attempt_at, provider id |
@@ -243,10 +269,10 @@ about a person at once.
 
 ## Email in detail
 
-- One SMTP adapter. The provider is only settings: Resend's SMTP first
-  (what Wishora sends with today), SES's SMTP later (cheapest, already used
-  by Listmonk). Moving is a change of settings, not code (owner,
-  2026-12-26). Each app sets its sender in `apps`.
+- One SMTP adapter, like Wishora's own mail today (an SMTP account set on
+  its admin page). The provider is only settings: SES's SMTP later
+  (cheapest, already used by Listmonk). Moving is a change of settings,
+  not code (owner, 2026-12-26). Each app sets its sender in `apps`.
 - Digests: a delayed job per person and app gathers what is still unread
   after the digest window and sends one email.
 - Every email has a signed one-click unsubscribe link
@@ -274,7 +300,7 @@ What really limits "thousands per second" first:
   directly to FCM (its default quota is much higher, about 600,000 per
   minute per project; check) and APNs, through the second push adapter.
 - **Email.** Provider quotas: SES starts low (a few per second in a new
-  account) and is raised on request; Resend by plan. Digests keep the
+  account) and is raised on request; other providers by plan. Digests keep the
   numbers small.
 - **One event to many people.** One job per event and batched inserts
   (1,000 rows per statement) keep this cheap; a 50,000-person broadcast is
@@ -333,7 +359,7 @@ What we watch (SigNoz), with an alert each:
 | Expo push | Free |
 | Apple developer account (iPhone push), per publishing organization | About $99 a year |
 | SES email | About $0.10 per 1,000 |
-| Resend email | By plan (Wishora already pays) |
+| Another SMTP provider until then | By its plan |
 
 ## Repositories and what each one gets
 
@@ -349,32 +375,40 @@ What we watch (SigNoz), with an alert each:
 
 ## Order (all repositories)
 
-Each step is one or more pull requests and leaves everything working.
+The list to work from, with what is done, is QuarantineAl/notify
+`docs/ROADMAP.md`; it uses the step names below. This is the reasoning.
 
-| Step | Repository | What | Needs |
-|---|---|---|---|
-| 1 | wishora | P0 and P1 of `docs/SCALING.md`: async services, neutral SQL, constraints (still SQLite) | — |
-| 2 | platform | From PR #43: C4 safety settings, C6 a database per PR sandbox, C5 point-in-time recovery; then C9 machine-user delivery and C8 SSE through Traefik | — |
-| 3 | platform-quarantine | Wishora `needs_db: true` on dev, its `db_password` secret | 2 (C4, C6; without C6, Wishora's D19 fallback: a schema per preview) |
-| 4 | wishora | P3: Postgres schema, `pg` driver, PGlite tests, Postgres in CI and previews | 1, 3 |
-| 5 | wishora + platform-quarantine | Wishora on Postgres on dev; data moved from dev's SQLite | 4 |
-| 6 | QualitechAl/platform + wishora | Take the platform release with C4 and C5; P4: prod cutover in a maintenance window, rehearsed on a copy of prod first | 2 (C5), 5 |
-| N1 | notify (new) | Service skeleton: events, types, list, count, read, SSE; the two packages; tests | 2 |
-| N2 | platform | `notify` in the catalog, ForwardAuth snippet, release | N1 |
-| N3 | platform-quarantine | notify on dev; Wishora's machine user | N2 |
-| N4 | wishora | Outbox and relay (P6's pg-boss worker), `/api/auth/notify-token`, dual write next to today's table | 6, N3 |
-| N5 | wishora | Bell and list read from notify, SSE instead of polling; the phone app's bell; load test | N4 |
-| N6 | notify + wishora | Push: devices, Expo sender, receipts; the phone app asks for permission (MOBILE.md stage 6) | N5, Firebase project, Apple account |
-| N7 | notify + wishora | Email digests and preferences; Wishora's notification emails move over | N5 |
-| N8 | QualitechAl/platform | notify on prod, then N4–N7 switched on in prod | N3–N7 on dev |
-| N9 | wishora | Stop writing the old table; drop it one release later | N8 |
-| N10 | other apps | termini first (it was about to build its own) | N8 |
+**Stage 1, Wishora on Postgres.**
 
-The step-by-step list with what is done lives in QuarantineAl/notify
-`docs/ROADMAP.md`; this table is the reasoning behind it.
+1. Wishora prepares on SQLite (W-A1 to W-A4: async services, neutral SQL,
+   constraints). Meanwhile the core ships C4, C6 and C5 (C-1 to C-3).
+2. Wishora's Postgres code (W-A5, W-A6). The image still runs on SQLite
+   unless its database settings are set, so it can deploy at any time.
+3. Dev: `needs_db` creates the database (D-1), but Wishora gets the
+   settings only in the step that moves its data (D-2). Otherwise dev
+   would start on an empty database and collect writes the move then
+   loses.
+4. Prod: the core release with C4 and C5 and a restore drill (Q-1); a
+   timed rehearsal of the move on the prod server itself, so prod's
+   personal data never leaves it; the cutover in a window (Q-2). The
+   database settings go into the prod compose inside the window.
+5. pg-boss and `wishora-worker` (W-A10).
 
-Steps 1–6 and N1–N3 can run side by side: notify doesn't need Wishora on
-Postgres until N4.
+**Stage 2, notify with the bell.** Can start alongside stage 1.
+
+1. notify on its own: skeleton, packages, its own CI (N-1, N-2).
+   Meanwhile the core ships C9 and C8 (C-4).
+2. The core catalog entry and the `/api/notify` snippet (C-5).
+3. notify on dev and Wishora's machine user (D-3). Needs Wishora's worker
+   on dev (W-A10).
+4. Wishora on dev: outbox and dual write, the token endpoint, backfill,
+   the website's bell, the phone app's bell (W-B1 to W-B5). Needs dev on
+   Postgres (D-2), not prod. Then the load test (N-3).
+
+**Stage 3, push, email, prod.** Firebase and the Apple account (O-1,
+after stage 1), push (N-4, W-B6), email (N-5, W-B7), notify on prod with
+each Wishora step switched on after a week on dev (Q-3, needs Q-2), the old
+table gone (W-B8), then termini (T-1).
 
 ## Decided (owner, 2026-12-26)
 
