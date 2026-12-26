@@ -416,8 +416,7 @@ table gone (W-B8), then termini (T-1).
 1. `QuarantineAl/notify` is created: public, Apache-2.0, like this core.
    Its image and its two packages are public, so another organization's
    builds and servers need no token to use them.
-2. Email stays as it is today; notify sends through SMTP, and SES later is
-   a change of settings.
+2. Email: as in *Email in detail* above (SMTP; SES later by settings).
 3. The Firebase project and the Apple account (QualitechAl's, for
    Wishora) come after Wishora's move to Postgres.
 4. Every other recommendation here is accepted. Retention (90 and 180
