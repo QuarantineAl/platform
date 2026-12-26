@@ -101,6 +101,7 @@ without the comment.
 | `ref` | up | required | Commit to build, 40 hex characters (`github.event.pull_request.head.sha`) |
 | `images` | up | one image at the repository root | Same format as in [`deploy-app.yml`](app-deploy.md#the-deploy-app-workflow) |
 | `image_prefix` | up | `ghcr.io/<repository owner, lower case>` | Where images go |
+| `rebuild_hint` | up | `Rebuilt on every push while the PR is ready for review, with its own empty data.` | The first sentence of the small print under a ready preview. Set it when the caller builds previews only on request, for example `Comment /preview-web to build again.` |
 
 Things to know:
 
