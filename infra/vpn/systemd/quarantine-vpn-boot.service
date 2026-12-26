@@ -1,0 +1,15 @@
+# Brings the VPN back after a reboot: firewall first, then the interface,
+# then the gateway (`quarantine vpn up`). It needs Docker's firewall chains,
+# so it waits for Docker. The interface itself is never enabled at boot.
+[Unit]
+Description=Quarantine VPN: start after boot
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/quarantine vpn up
+
+[Install]
+WantedBy=multi-user.target

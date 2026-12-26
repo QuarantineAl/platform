@@ -136,6 +136,9 @@ yq_set_inplace() {
 #     via an EXIT trap the instant the caller is done with it.
 
 QUARANTINE_KEYS_DIR="${QUARANTINE_KEYS_DIR:-/opt/quarantine/keys}"
+# Where the VPN keeps its server key and peer files on the host.
+# shellcheck disable=SC2034  # read by lib/vpn.sh and bin/quarantine
+VPN_DIR="${QUARANTINE_VPN_DIR:-/opt/quarantine/vpn}"
 
 age_key_path() {
   local env="$1"

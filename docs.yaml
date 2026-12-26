@@ -1,0 +1,11 @@
+# Published to the QuarantineAl knowledge base (QuarantineAl/docs), which
+# copies these pages with `npm run import`. The pages about one
+# organization's own installation live in that organization's repository
+# (for QuarantineAl: platform-quarantine, docs/org) and go under
+# /platform/org/.
+section: platform
+slug: platform
+title: Platform
+description: The QuarantineAl platform - set it up for an organization, run apps on it, manage users, backups, storage and the VPN.
+order: 0
+dir: docs/site

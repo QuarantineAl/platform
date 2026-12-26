@@ -29,6 +29,95 @@ To make a new app open to anyone with an account, set
 `zitadel_role_check: false` on its catalog entry (only do this when the app
 decides access itself). See [Add OIDC to an app](../apps/add-oidc.md).
 
+## Roles a new account gets
+
+An app's catalog entry can give people who sign up **from that app** a
+role straight away, so they can log in without waiting for an admin.
+Signing up from another app, or being added with `quarantine user add`
+or the Console, gives none of these roles.
+
+- `zitadel_signup_roles`: the default. Everyone who signs up from the
+  app gets these roles.
+- `zitadel_signup_role_choices`: optional, a short list the person picks
+  **one** role from while signing up. Admin roles are never allowed on
+  the list.
+
+```yaml
+zitadel_roles: ["myapp:client", "myapp:pro", "myapp:supplier", "myapp:admin"]
+zitadel_signup_roles: ["myapp:client"]
+zitadel_signup_role_choices: ["myapp:pro", "myapp:supplier", "myapp:client"]
+```
+
+Both take effect on the next `quarantine start`. Nothing changes a
+person's roles after their account exists. Change them with
+`quarantine user grant` / `revoke` ([Grant a role](grant-a-role.md)).
+
+### Sign-ups from a phone app
+
+A phone app has its own client in Zitadel, so its sign-ups don't count as
+the web app's and would get no role. To give them the same roles:
+
+1. In the Zitadel Console, create the client inside the app's **own
+   project** and copy its client ID. It is not a secret.
+2. Put it in `environments/<env>/settings.env`. Each environment has its own
+   Zitadel, so each has its own ID:
+
+   ```bash
+   MYAPP_MOBILE_CLIENT_ID=403675568719003656
+   ```
+
+3. Name that setting in the app's catalog entry:
+
+   ```yaml
+   zitadel_signup_extra_clients: ["MYAPP_MOBILE_CLIENT_ID"]
+   ```
+
+It takes effect on the next `quarantine start`. An empty setting is skipped,
+so you can add it before the client exists. A missing one gives a warning,
+and a value that can't be a client ID stops the start.
+
+If the app has its own Zitadel organization (`zitadel_org`), the phone app
+must also ask for the scope `urn:zitadel:iam:org:id:<id>`, or its people are
+created in the wrong organization and get no role.
+
+### How the app sends the choice
+
+The app runs its own OIDC login. An app behind oauth2-proxy can't do
+this, because oauth2-proxy always sends the same scopes. For sign-up,
+the app adds `prompt=create` and exactly one more scope:
+
+```text
+scope=openid email profile urn:zitadel:iam:org:project:role:myapp:pro
+```
+
+Add the role scope on sign-up only. On a normal sign-in it would hide the
+person's other roles from that token.
+
+### What the person gets
+
+| The sign-up request carries                           | Roles granted             |
+|-------------------------------------------------------|---------------------------|
+| exactly one role scope, for a role on the list        | that role only            |
+| no role scope                                         | `zitadel_signup_roles`    |
+| two or more role scopes                               | `zitadel_signup_roles`    |
+| one role scope for a role not on the list (an admin role, another app's role, a made-up one) | `zitadel_signup_roles` |
+| anything, but started from another app                | nothing from this app     |
+
+The person controls the whole login URL, so the scope is treated as
+untrusted. Choosing a listed role by editing the URL gets them nothing
+they couldn't pick on the page. Any other value gives the default, never
+more. "Exactly one" matters because when a request names no role, Zitadel
+adds a scope for every role of the project by itself.
+
+`quarantine start` stops with an error when the list has fewer than two
+roles, repeats a role, has a role that is not in `zitadel_roles`, or has
+an admin role. A role is an admin role when the part after the last `:`
+is `admin` or starts with `admin_` or `admin-`, in any case. There is no
+way to override this. Admin roles are only granted by hand.
+
+The design and how it was checked against Zitadel's source:
+[signup role choices](https://github.com/QuarantineAl/platform/blob/main/docs/superpowers/specs/2026-12-20-signup-role-choices-design.md).
+
 ## Without an email server
 
 :::note

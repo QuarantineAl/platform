@@ -11,6 +11,8 @@
 #     skipped: copying a running database's files gives a broken copy)
 #   - a clean copy of every SQLite database found in those volumes, for the
 #     same reason
+#   - the VPN folder (keys and peers), when the environment has `vpn: true`;
+#     stored as /host/vpn
 #   - quarantine.yaml, and any host folders that extensions/hooks/backup-paths.sh
 #     prints (one absolute path per line; each is stored as /host/<name>)
 #
@@ -48,6 +50,8 @@ CORE_ROOT="$(cd -P "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 source "${CORE_ROOT}/lib/common.sh"
 # shellcheck source=../lib/extensions.sh
 source "${CORE_ROOT}/lib/extensions.sh"
+# shellcheck source=../lib/vpn.sh
+source "${CORE_ROOT}/lib/vpn.sh"
 
 require_bash4
 
@@ -68,6 +72,21 @@ backup_extra_paths() {
     [[ -d "$path" ]] && printf '%s\n' "$path"
   done <<< "$out"
   return 0
+}
+
+# backup_vpn_path <org_root> <env>
+# Prints the VPN state folder when the environment's manifest has `vpn: true`
+# and the folder exists. Prints nothing otherwise.
+backup_vpn_path() {
+  local manifest="$1/environments/$2/manifest.yaml"
+  [[ -f "$manifest" ]] || return 0
+  vpn_enabled "$manifest" || return 0
+  [[ -d "$VPN_DIR" ]] || return 0
+  if [[ "$VPN_DIR" == *:* ]]; then
+    warn "VPN folder '${VPN_DIR}' is NOT in this backup (Docker cannot mount a path with ':')"
+    return 0
+  fi
+  printf '%s\n' "$VPN_DIR"
 }
 
 # Sourced (by the tests): stop here, with the functions above defined.
@@ -406,13 +425,20 @@ do_run() {
     warn "extensions/hooks/backup-paths.sh failed — its folders are NOT in this backup"
     failed=1
   fi
+  # The VPN folder is always stored as /host/vpn. Its lock file is skipped.
+  local vpn_dir
+  vpn_dir="$(backup_vpn_path "$org_root" "$env")"
+  if [[ -n "$vpn_dir" ]]; then
+    mounts+=(--mount "${vpn_dir}:/host/vpn:ro")
+    paths+=(/host/vpn)
+  fi
   mounts+=(--mount "${config_file}:/host/quarantine.yaml:ro")
   paths+=(/host/quarantine.yaml)
 
   log "uploading to ${repository}"
   local rc=0 state=complete
   (( failed )) && state=incomplete
-  restic "${mounts[@]}" backup --tag "$env" --tag "$state" "${paths[@]}" >&2 || rc=$?
+  restic "${mounts[@]}" backup --tag "$env" --tag "$state" --exclude /host/vpn/.lock "${paths[@]}" >&2 || rc=$?
   # restic exits 3 when the backup was saved but some files could not be read.
   if (( rc == 3 )); then
     warn "some files could not be read — the backup is saved without them"

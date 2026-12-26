@@ -60,6 +60,34 @@ jobs:
     env:
       QUARANTINE_CONFIG_FILE: /opt/quarantine/quarantine.yaml
     steps:
+      # One comment per pull request, found by its marker and edited in
+      # place: building -> ready (or failed) here, removed in
+      # pr-sandbox-down.yml. A failure to comment never fails the preview.
+      - name: Comment that the preview is building
+        continue-on-error: true
+        uses: actions/github-script@v9
+        env:
+          PR: ${{ inputs.pr_number }}
+          REF: ${{ inputs.ref }}
+        with:
+          script: |
+            const marker = '<!-- pr-preview -->';
+            const target = { ...context.repo, issue_number: Number(process.env.PR) };
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const body = [
+              marker,
+              '### ⏳ Preview building',
+              '',
+              `Building \`${process.env.REF.slice(0, 7)}\`. This comment updates when it is ready. [Logs](${run})`,
+            ].join('\n');
+            const comments = await github.paginate(github.rest.issues.listComments, target);
+            const mine = comments.find(c => c.body?.startsWith(marker));
+            if (mine) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...target, body });
+            }
+
       - name: Check out the app
         uses: actions/checkout@v7
         with:
@@ -129,20 +157,52 @@ jobs:
           REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
-          url="$("$Q" sandbox up "$APP" "$PR" --ref "$REF")"
+          out="$("$Q" sandbox up "$APP" "$PR" --ref "$REF")"
+          # The URL is the last thing printed. Take only the URL itself, so
+          # stray output from a subcommand can never end up in the comment.
+          url="$(grep -Eo 'https?://[A-Za-z0-9.-]+(:[0-9]+)?' <<<"$out" | tail -n 1 || true)"
+          if [[ -z "$url" ]]; then
+            echo "::error::quarantine sandbox up printed no preview URL: ${out}"
+            exit 1
+          fi
           echo "url=${url}" >> "$GITHUB_OUTPUT"
 
-      - name: Comment the preview URL on the pull request
+      - name: Comment the preview result on the pull request
+        if: ${{ !cancelled() }}
+        continue-on-error: true
         uses: actions/github-script@v9
         env:
           URL: ${{ steps.up.outputs.url }}
           PR: ${{ inputs.pr_number }}
+          REF: ${{ inputs.ref }}
+          STATUS: ${{ job.status }}
         with:
           script: |
-            // Update our earlier comment instead of adding one on every push.
             const marker = '<!-- pr-preview -->';
             const target = { ...context.repo, issue_number: Number(process.env.PR) };
-            const body = `${marker}\nPreview: ${process.env.URL}`;
+            const { URL: url, REF: ref, STATUS: status } = process.env;
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const sha = `[\`${ref.slice(0, 7)}\`](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/commit/${ref})`;
+            const when = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+            const body = (status === 'success' && url)
+              ? [
+                  marker,
+                  '### ✅ Preview ready',
+                  '',
+                  '| | |',
+                  '|---|---|',
+                  `| **URL** | ${url} |`,
+                  `| **Commit** | ${sha} |`,
+                  `| **Updated** | ${when} |`,
+                  '',
+                  `<sub>Rebuilt on every push while the PR is ready for review, with its own empty data. Removed when the PR closes. [Logs](${run})</sub>`,
+                ].join('\n')
+              : [
+                  marker,
+                  '### ❌ Preview failed',
+                  '',
+                  `The preview for ${sha} did not come up (${when}). [Logs](${run})`,
+                ].join('\n');
             const comments = await github.paginate(github.rest.issues.listComments, target);
             const mine = comments.find(c => c.body?.startsWith(marker));
             if (mine) {

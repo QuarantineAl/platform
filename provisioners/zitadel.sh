@@ -423,6 +423,19 @@ if [[ -n "$name" ]]; then
   ROLE_CHECK="$(yq eval ".apps[] | select(.name == \"${name}\") | (.zitadel_role_check == false) | not" "$CATALOG_FILE")"
 fi
 
+# OPTIONAL: AN APP IN ITS OWN ZITADEL ORGANIZATION. catalog.yaml's
+# `zitadel_org: <name>` puts the app's project, application, roles and
+# sign-up action in that organization (created on first start) instead of
+# the provisioner's own. Zitadel brands the login page per organization and
+# registers new people into the organization the login request names, so an
+# app that wants its own look on the login page (and its own users) sets
+# this and adds the scope urn:zitadel:iam:org:id:<ZITADEL_ORG_ID_<APP>> to
+# its login request.
+APP_ORG_NAME=""
+if [[ -n "$name" ]]; then
+  APP_ORG_NAME="$(yq eval ".apps[] | select(.name == \"${name}\") | .zitadel_org // \"\"" "$CATALOG_FILE")"
+fi
+
 : "${DOMAIN:?DOMAIN must be set (inherited from load_config in bin/quarantine)}"
 
 docker inspect "$ZITADEL_API_CONTAINER" >/dev/null 2>&1 \
@@ -469,6 +482,9 @@ zitadel_call() {
     -H "Host: auth.${DOMAIN}"
     -H "Content-Type: application/json"
   )
+  # Management v1 calls act on the caller's own organization unless told
+  # otherwise; set for an app with `zitadel_org` (see ensure_app_org_id).
+  [[ -n "${ZITADEL_ORG_HEADER:-}" ]] && curl_args+=(-H "x-zitadel-orgid: ${ZITADEL_ORG_HEADER}")
   [[ -n "$body" ]] && curl_args+=(--data "$body")
   printf 'header = "Authorization: Bearer %s"\n' "$provisioner_pat" \
     | docker run --rm -i --network "$ZITADEL_NETWORK" "$CURL_IMAGE" "${curl_args[@]}"
@@ -557,6 +573,37 @@ fi
 whoami_response="$(zitadel_call GET /auth/v1/users/me)" || die "failed to query /auth/v1/users/me — is the provisioner PAT valid?"
 org_id="$(printf '%s' "$whoami_response" | yq -p json '.user.details.resourceOwner')"
 [[ -n "$org_id" && "$org_id" != "null" ]] || die "could not resolve organization id from /auth/v1/users/me response: ${whoami_response}"
+
+# ensure_app_org_id <org_name> — prints the id of the Zitadel organization
+# named <org_name>, creating it when there is none. The provisioner is
+# IAM_OWNER, so it may create organizations and act in any of them.
+ensure_app_org_id() {
+  local org_name="$1" search_response found_id create_response
+  [[ "$org_name" =~ ^[A-Za-z0-9\ ._-]+$ ]] || die "invalid zitadel_org '${org_name}': use letters, digits, spaces, dots, dashes and underscores"
+  search_response="$(zitadel_call POST /v2/organizations/_search \
+    "$(printf '{"queries":[{"nameQuery":{"name":"%s","method":"TEXT_QUERY_METHOD_EQUALS"}}]}' "$org_name")")" \
+    || die "failed to search Zitadel organizations for '${org_name}'"
+  found_id="$(printf '%s' "$search_response" | yq -p json '(.result // [])[0].id // ""')"
+  if [[ -n "$found_id" ]]; then
+    printf '%s' "$found_id"
+    return 0
+  fi
+  create_response="$(zitadel_call POST /v2/organizations "$(printf '{"name":"%s"}' "$org_name")")" \
+    || die "failed to create Zitadel organization '${org_name}'"
+  found_id="$(printf '%s' "$create_response" | yq -p json '.organizationId // ""')"
+  [[ -n "$found_id" ]] || die "creating Zitadel organization '${org_name}' returned no id: ${create_response}"
+  log "created Zitadel organization '${org_name}' (${found_id})"
+  printf '%s' "$found_id"
+}
+
+# The provisioner's own organization stays known: an app that moves into its
+# own organization is carried over from it (see "move out of the legacy
+# project" below).
+own_org_id="$org_id"
+if [[ -n "$APP_ORG_NAME" ]]; then
+  org_id="$(ensure_app_org_id "$APP_ORG_NAME")" || exit 1
+  ZITADEL_ORG_HEADER="$org_id"
+fi
 
 # --- ensure the shared project exists ---------------------------------------
 # A function, and called on demand rather than unconditionally, because it
@@ -1388,7 +1435,10 @@ if [[ "$MODE" == "add-redirect" || "$MODE" == "remove-redirect" ]]; then
 }
 JSON
 )"
-    zitadel_call POST /zitadel.application.v2.ApplicationService/UpdateApplication "$update_body" \
+    # >/dev/null: callers read this command's stdout (quarantine sandbox up
+    # prints the preview URL), so Zitadel's {"changeDate":...} reply must
+    # not land on it.
+    zitadel_call POST /zitadel.application.v2.ApplicationService/UpdateApplication "$update_body" >/dev/null \
       || die "UpdateApplication failed for '${name}' (${app_id})"
     log "${MODE} succeeded for '${name}' (${app_id})"
   ) 9>"$lock_file"
@@ -1419,43 +1469,157 @@ done < <(yq eval ".apps[] | select(.name == \"${name}\") | .zitadel_roles[]?" "$
 
 # --- roles for people who sign up through this app (zitadel_signup_roles) ----
 # Zitadel has no default role per project, so this is a Zitadel Action
-# (Actions v1) on the org's Internal Authentication flow, Post Creation
-# trigger. It runs when someone makes their own account with the login
-# page's Register form, never for `quarantine user add` or the Console. It
-# adds the roles only when the sign-up began at THIS app's login request
+# (Actions v1) on the Post Creation trigger of two of the org's flows:
+# Internal Authentication, when someone makes their own account with the
+# login page's Register form, and External Authentication, when the account
+# is made from a sign-in with an identity provider (Google, Apple, ...) set
+# up under the organization. Never for `quarantine user add` or the Console.
+# It adds the roles only when the sign-up began at THIS app's login request
 # (ctx.v1.authRequest.applicationId is the OIDC client id), so the same
-# Register form reached from another app gives nothing. Existing accounts
-# are not touched.
+# Register form reached from another app gives nothing. An app with a second
+# client, such as a phone app, lists it in zitadel_signup_extra_clients (see
+# signup_extra_client_ids below). Existing accounts
+# are not touched, nor an existing account a provider sign-in is linked to.
 #
 # One action per app, named signupRoles_<app>: Zitadel calls the function
 # whose name equals the action's. allowedToFail, so a broken action never
 # blocks a sign-up; the person just ends up without the role, which can be
-# granted by hand. Removing zitadel_signup_roles removes the action on the
-# next start.
+# granted by hand. Removing zitadel_signup_roles (and
+# zitadel_signup_role_choices) removes the action on the next start.
 #
-# Checked against Zitadel v4.16.1's source: runPostCreationActions in
-# internal/api/ui/login/custom_action.go, mapObjectToGrant in
+# zitadel_signup_role_choices (optional) lets the person pick ONE role at
+# sign-up. The app starts the login with exactly one extra scope,
+# urn:zitadel:iam:org:project:role:<role>. Everything in the request is the
+# browser's, so the action trusts none of it: it grants a role only when the
+# request carries exactly one project-role scope AND that role is on the
+# list written into the script below, and then it grants the list's own
+# string, never the request's. Anything else (no scope, several, an admin
+# or unlisted role, another project's role, a non-string) gets
+# zitadel_signup_roles, the default, or nothing. Why exactly one: made-up
+# scopes never reach the action (op.ValidateAuthReqScopes in zitadel/oidc
+# keeps only the client's own role scopes, isScopeAllowed in
+# internal/api/oidc/client_converter.go), and when the request names no
+# role, assertProjectRoleScopesByProject (internal/api/oidc/auth_request.go)
+# adds a scope for EVERY project role, because every project here has
+# projectRoleAssertion on. That is always at least two, since a list needs
+# two roles, so "no choice" can never pass for a choice. The action reads
+# the scopes from ctx.v1.authRequest.request.oidc.scopes
+# (internal/actions/object/auth_request.go; field names are lower camel
+# case, internal/actions/config.go). Admin roles can never be listed; see
+# signup_role_is_admin. Design: docs/superpowers/specs/
+# 2026-12-20-signup-role-choices-design.md.
+#
+# Checked against Zitadel v4.16.1's source, and again against v4.21.0's
+# for the role choice: runPostCreationActions in
+# internal/api/ui/login/custom_action.go (called with the External
+# Authentication flow by registerExternalUser in
+# external_provider_handler.go, for both automatic and form sign-ups through
+# a provider, with the same ctx.v1.authRequest), mapObjectToGrant in
 # internal/actions/object/user_grant.go, and ApplicationID = ClientID in
 # internal/api/oidc/auth_request_converter.go. Actions v1 run in the v1
 # login UI, which is the one this platform uses (see ensure-features).
+FLOW_EXTERNAL_AUTHENTICATION=1   # domain.FlowTypeExternalAuthentication
 FLOW_INTERNAL_AUTHENTICATION=3   # domain.FlowTypeInternalAuthentication
 TRIGGER_POST_CREATION=3          # domain.TriggerTypePostCreation
+# The flows the sign-up action runs in, as "<id>:<name for messages>".
+SIGNUP_FLOWS=(
+  "${FLOW_INTERNAL_AUTHENTICATION}:Internal Authentication"
+  "${FLOW_EXTERNAL_AUTHENTICATION}:External Authentication"
+)
 
-# set_post_creation_actions <json array of action ids>
+# post_creation_action_ids <flow id> <flow name> — the ids of the actions on
+# that flow's Post Creation trigger, as a JSON array.
+post_creation_action_ids() {
+  local flow_response
+  flow_response="$(zitadel_call GET "/management/v1/flows/$1")" \
+    || die "failed to read Zitadel's $2 flow"
+  printf '%s' "$flow_response" | yq -p json -o json -I0 \
+    "[(.flow.triggerActions // [])[] | select(.triggerType.id == \"${TRIGGER_POST_CREATION}\") | .actions[].id]"
+}
+
+# set_post_creation_actions <flow id> <flow name> <json array of action ids>
 set_post_creation_actions() {
-  zitadel_call POST "/management/v1/flows/${FLOW_INTERNAL_AUTHENTICATION}/trigger/${TRIGGER_POST_CREATION}" \
-    "$(printf '{"actionIds":%s}' "$1")" >/dev/null \
-    || die "failed to set the actions on Zitadel's Internal Authentication / Post Creation trigger"
+  zitadel_call POST "/management/v1/flows/$1/trigger/${TRIGGER_POST_CREATION}" \
+    "$(printf '{"actionIds":%s}' "$3")" >/dev/null \
+    || die "failed to set the actions on Zitadel's $2 / Post Creation trigger"
+}
+
+# signup_extra_client_ids — the client IDs of the app's other clients, such as
+# its phone app (catalog zitadel_signup_extra_clients), one per line. The
+# catalog names settings and the IDs are in the environment's settings.env,
+# because every environment has its own Zitadel. An empty setting is skipped:
+# that client does not exist there yet.
+signup_extra_client_ids() {
+  local label="environments/${env}/settings.env" settings keys key id
+  settings="${org_root}/${label}"
+  keys="$(yq eval ".apps[] | select(.name == \"${name}\") | .zitadel_signup_extra_clients[]?" "$CATALOG_FILE")" \
+    || die "failed to read zitadel_signup_extra_clients for '${name}' from the catalog"
+  while IFS= read -r key; do
+    [[ -n "$key" ]] || continue
+    [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] \
+      || die "zitadel_signup_extra_clients for '${name}' lists '${key}'; it takes names of settings, such as MYAPP_MOBILE_CLIENT_ID"
+    if ! grep -q "^${key}=" "$settings" 2>/dev/null; then
+      warn "zitadel_signup_extra_clients for '${name}' names ${key}, which is not in ${label}: people who sign up from that client get no role"
+      continue
+    fi
+    id="$(sed -n "s/^${key}=//p" "$settings")"
+    [[ -n "$id" ]] || continue
+    # It is written into the script below, so nothing that could end the text there.
+    [[ "$id" =~ ^[A-Za-z0-9@._-]+$ ]] || die "${key} in ${label} is not a Zitadel client ID"
+    printf '%s\n' "$id"
+  done <<<"$keys"
+}
+
+# signup_role_is_admin <role> — true for an admin role, which may never be
+# self-chosen at sign-up: the part after the last ":" is "admin", or starts
+# with "admin_" or "admin-", in any case (myapp:admin, beaumora:admin_super,
+# myapp:Admin-Billing). There is deliberately no override.
+signup_role_is_admin() {
+  local tail
+  tail="$(printf '%s' "${1##*:}" | tr '[:upper:]' '[:lower:]')"
+  [[ "$tail" == admin || "$tail" == admin_* || "$tail" == admin-* ]]
+}
+
+# check_signup_role_choices — dies unless the app's
+# zitadel_signup_role_choices is absent or valid: at least two roles, no
+# repeats, each in zitadel_roles and none an admin role. Prints the list as a
+# JSON array ("[]" when absent).
+check_signup_role_choices() {
+  local choices_json all_roles choice
+  choices_json="$(yq eval -o json -I0 "[.apps[] | select(.name == \"${name}\") | .zitadel_signup_role_choices[]?]" "$CATALOG_FILE")" \
+    || die "failed to read zitadel_signup_role_choices for '${name}' from the catalog"
+  if [[ "$choices_json" == "[]" ]]; then
+    printf '[]'
+    return 0
+  fi
+  all_roles="$(yq eval ".apps[] | select(.name == \"${name}\") | .zitadel_roles[]?" "$CATALOG_FILE")"
+  [[ "$(printf '%s' "$choices_json" | yq -p json 'length')" -ge 2 ]] \
+    || die "zitadel_signup_role_choices for '${name}' needs at least two roles (for a single role, use zitadel_signup_roles)"
+  [[ "$(printf '%s' "$choices_json" | yq -p json '(unique | length) == length')" == true ]] \
+    || die "zitadel_signup_role_choices for '${name}' lists a role twice"
+  while IFS= read -r choice; do
+    [[ "$choice" =~ ^[A-Za-z0-9._:-]+$ ]] \
+      || die "invalid role '${choice}' in zitadel_signup_role_choices for '${name}'"
+    grep -qxF "$choice" <<<"$all_roles" \
+      || die "zitadel_signup_role_choices for '${name}' lists '${choice}', which is not in its zitadel_roles"
+    if signup_role_is_admin "$choice"; then
+      die "zitadel_signup_role_choices for '${name}' lists '${choice}', an admin role: admin roles are only granted by hand"
+    fi
+  done < <(printf '%s' "$choices_json" | yq -p json '.[]')
+  printf '%s' "$choices_json"
 }
 
 # ensure_signup_roles <client_id> — called once the app's client id is final.
 ensure_signup_roles() {
   local app_client_id="$1"
   local action_name="signupRoles_${name//[^A-Za-z0-9]/_}"
-  local roles_json all_roles want_role search_response action_id current_script
-  local flow_response trigger_ids script body
+  local roles_json choices_json all_roles want_role search_response action_id current_script
+  local flow flow_id flow_name trigger_ids script body
+  local extra_ids extra_id client_list not_ours
 
   roles_json="$(yq eval -o json -I0 "[.apps[] | select(.name == \"${name}\") | .zitadel_signup_roles[]?]" "$CATALOG_FILE")"
+  # Checked before anything is read from or written to Zitadel.
+  choices_json="$(check_signup_role_choices)" || exit 1
 
   search_response="$(zitadel_call POST /management/v1/actions/_search \
     "$(printf '{"queries":[{"actionNameQuery":{"name":"%s","method":"TEXT_QUERY_METHOD_EQUALS"}}]}' "$action_name")")" \
@@ -1463,19 +1627,19 @@ ensure_signup_roles() {
   action_id="$(printf '%s' "$search_response" | yq -p json '(.result // [])[0].id // ""')"
   current_script="$(printf '%s' "$search_response" | yq -p json '(.result // [])[0].script // ""')"
 
-  flow_response="$(zitadel_call GET "/management/v1/flows/${FLOW_INTERNAL_AUTHENTICATION}")" \
-    || die "failed to read Zitadel's Internal Authentication flow"
-  trigger_ids="$(printf '%s' "$flow_response" | yq -p json -o json -I0 \
-    "[(.flow.triggerActions // [])[] | select(.triggerType.id == \"${TRIGGER_POST_CREATION}\") | .actions[].id]")"
-
-  if [[ "$roles_json" == "[]" ]]; then
+  if [[ "$roles_json" == "[]" && "$choices_json" == "[]" ]]; then
     [[ -n "$action_id" ]] || return 0
-    if grep -qxF "$action_id" <<<"$(printf '%s' "$trigger_ids" | yq -p json '.[]')"; then
-      set_post_creation_actions "$(printf '%s' "$trigger_ids" | yq -p json -o json -I0 "[.[] | select(. != \"${action_id}\")]")"
-    fi
+    for flow in "${SIGNUP_FLOWS[@]}"; do
+      flow_id="${flow%%:*}" flow_name="${flow#*:}"
+      trigger_ids="$(post_creation_action_ids "$flow_id" "$flow_name")"
+      if grep -qxF "$action_id" <<<"$(printf '%s' "$trigger_ids" | yq -p json '.[]')"; then
+        set_post_creation_actions "$flow_id" "$flow_name" \
+          "$(printf '%s' "$trigger_ids" | yq -p json -o json -I0 "[.[] | select(. != \"${action_id}\")]")"
+      fi
+    done
     zitadel_call DELETE "/management/v1/actions/${action_id}" >/dev/null \
       || die "failed to delete the Zitadel action '${action_name}'"
-    log "removed the sign-up action '${action_name}': '${name}' has no zitadel_signup_roles"
+    log "removed the sign-up action '${action_name}': '${name}' has no zitadel_signup_roles or zitadel_signup_role_choices"
     return 0
   fi
 
@@ -1485,35 +1649,92 @@ ensure_signup_roles() {
       || die "zitadel_signup_roles for '${name}' lists '${want_role}', which is not in its zitadel_roles"
   done < <(printf '%s' "$roles_json" | yq -p json '.[]')
 
-  script="$(cat <<JS
+  # The script's test for "this sign-up did not begin at our app".
+  not_ours="request.applicationId !== \"${app_client_id}\""
+  extra_ids="$(signup_extra_client_ids)" || exit 1
+  if [[ -n "$extra_ids" ]]; then
+    client_list="\"${app_client_id}\""
+    while IFS= read -r extra_id; do client_list+=", \"${extra_id}\""; done <<<"$extra_ids"
+    not_ours="[${client_list}].indexOf(request.applicationId) === -1"
+  fi
+
+  if [[ "$choices_json" == "[]" ]]; then
+    # Byte-for-byte the script from before role choices and extra clients
+    # existed, so apps without them are not rewritten on upgrade.
+    script="$(cat <<JS
 // Managed by the platform's provisioners/zitadel.sh (catalog.yaml
 // zitadel_signup_roles for '${name}'). Changes made here are overwritten.
 function ${action_name}(ctx, api) {
   var request = ctx.v1.authRequest;
-  if (!request || request.applicationId !== "${app_client_id}") {
+  if (!request || ${not_ours}) {
     return;
   }
   api.v1.appendUserGrant({ projectID: "${project_id}", roles: ${roles_json} });
 }
 JS
 )"
+  else
+    # Everything read from the request is untrusted. Only a string from
+    # "choices" or "fallback" (both written here) is ever granted.
+    script="$(cat <<JS
+// Managed by the platform's provisioners/zitadel.sh (catalog.yaml
+// zitadel_signup_roles and zitadel_signup_role_choices for '${name}').
+// Changes made here are overwritten.
+function ${action_name}(ctx, api) {
+  var request = ctx.v1.authRequest;
+  if (!request || ${not_ours}) {
+    return;
+  }
+  var choices = ${choices_json};
+  var fallback = ${roles_json};
+  var prefix = "urn:zitadel:iam:org:project:role:";
+  var roles = fallback;
+  var asked = [];
+  var scopes = request.request && request.request.oidc ? request.request.oidc.scopes : null;
+  if (scopes && typeof scopes.length === "number") {
+    for (var i = 0; i < scopes.length; i++) {
+      var scope = scopes[i];
+      if (typeof scope === "string" && scope.indexOf(prefix) === 0) {
+        asked.push(scope.substring(prefix.length));
+      }
+    }
+  }
+  if (asked.length === 1) {
+    for (var j = 0; j < choices.length; j++) {
+      if (choices[j] === asked[0]) {
+        roles = [choices[j]];
+      }
+    }
+  }
+  if (roles.length > 0) {
+    api.v1.appendUserGrant({ projectID: "${project_id}", roles: roles });
+  }
+}
+JS
+)"
+  fi
   body="$(N="$action_name" S="$script" yq -n -o json -I0 \
     '.name = strenv(N) | .script = strenv(S) | .timeout = "10s" | .allowedToFail = true')"
 
   if [[ -z "$action_id" ]]; then
     action_id="$(zitadel_call POST /management/v1/actions "$body" | yq -p json '.id // ""')"
     [[ -n "$action_id" ]] || die "failed to create the Zitadel action '${action_name}'"
-    log "created the sign-up action '${action_name}' (roles: ${roles_json})"
+    log "created the sign-up action '${action_name}' (roles: ${roles_json}, choices: ${choices_json})"
   elif [[ "$current_script" != "$script" ]]; then
     zitadel_call PUT "/management/v1/actions/${action_id}" "$body" >/dev/null \
       || die "failed to update the Zitadel action '${action_name}'"
-    log "updated the sign-up action '${action_name}' (roles: ${roles_json})"
+    log "updated the sign-up action '${action_name}' (roles: ${roles_json}, choices: ${choices_json})"
   fi
 
-  if ! grep -qxF "$action_id" <<<"$(printf '%s' "$trigger_ids" | yq -p json '.[]')"; then
-    set_post_creation_actions "$(printf '%s' "$trigger_ids" | yq -p json -o json -I0 ". + [\"${action_id}\"]")"
-    log "'${action_name}' now runs after every self sign-up (Internal Authentication / Post Creation)"
-  fi
+  for flow in "${SIGNUP_FLOWS[@]}"; do
+    flow_id="${flow%%:*}" flow_name="${flow#*:}"
+    trigger_ids="$(post_creation_action_ids "$flow_id" "$flow_name")"
+    if ! grep -qxF "$action_id" <<<"$(printf '%s' "$trigger_ids" | yq -p json '.[]')"; then
+      set_post_creation_actions "$flow_id" "$flow_name" \
+        "$(printf '%s' "$trigger_ids" | yq -p json -o json -I0 ". + [\"${action_id}\"]")"
+      log "'${action_name}' now runs after every self sign-up (${flow_name} / Post Creation)"
+    fi
+  done
 }
 
 # --- the project id, for apps that read roles from a project-scoped claim ----
@@ -1523,6 +1744,12 @@ JS
 project_id_key=".apps[\"${name}\"].zitadel_project_id"
 if [[ "$(secrets_get "$plaintext_file" "$project_id_key")" != "$project_id" ]]; then
   secrets_set "$org_root" "$env" "$project_id_key" "$project_id"
+fi
+# The organization the project lives in, for apps that name it in their login
+# request (urn:zitadel:iam:org:id:<id>) to get its branding and sign-ups.
+org_id_key=".apps[\"${name}\"].zitadel_org_id"
+if [[ "$(secrets_get "$plaintext_file" "$org_id_key")" != "$org_id" ]]; then
+  secrets_set "$org_root" "$env" "$org_id_key" "$org_id"
 fi
 
 # --- if already provisioned in its own project, we're done -------------------
@@ -1550,26 +1777,33 @@ if [[ -n "$client_id" && "$client_id" != CHANGEME* ]]; then
     ensure_signup_roles "$client_id"
     exit 0
   fi
-  if [[ "$PROJECT_NAME" != "$LEGACY_PROJECT_NAME" ]]; then
+  # Where the app lived before: the shared quarantine-apps project, or, for
+  # an app that has just been given its own `zitadel_org`, the project of the
+  # same name in the provisioner's own organization.
+  legacy_project_name="$LEGACY_PROJECT_NAME" legacy_org_id="$org_id"
+  if [[ "$org_id" != "$own_org_id" ]]; then
+    legacy_project_name="$PROJECT_NAME" legacy_org_id="$own_org_id"
+  fi
+  if [[ "$PROJECT_NAME" != "$LEGACY_PROJECT_NAME" || "$org_id" != "$own_org_id" ]]; then
     legacy_project_id="$(zitadel_call POST /zitadel.project.v2.ProjectService/ListProjects \
-      "$(printf '{"filters":[{"projectNameFilter":{"projectName":"%s"}},{"organizationIdFilter":{"organizationId":"%s"}}]}' "$LEGACY_PROJECT_NAME" "$org_id")" \
+      "$(printf '{"filters":[{"projectNameFilter":{"projectName":"%s"}},{"organizationIdFilter":{"organizationId":"%s"}}]}' "$legacy_project_name" "$legacy_org_id")" \
       | yq -p json '.projects[0].projectId // ""')" || die "failed to list Zitadel projects"
   fi
   if [[ -n "$legacy_project_id" ]]; then
     legacy_response="$(zitadel_call POST /zitadel.application.v2.ApplicationService/ListApplications \
       "$(printf '{"filters":[{"projectIdFilter":{"projectId":"%s"}},{"nameFilter":{"name":"%s"}}]}' "$legacy_project_id" "$name")")" \
-      || die "failed to list Zitadel applications in '${LEGACY_PROJECT_NAME}'"
+      || die "failed to list Zitadel applications in '${legacy_project_name}'"
     legacy_app_id="$(printf '%s' "$legacy_response" | yq -p json '.applications[0].applicationId // ""')"
   fi
   [[ -n "$legacy_app_id" ]] \
-    || die "'${name}' has a persisted client_id but no Application in '${PROJECT_NAME}' or '${LEGACY_PROJECT_NAME}' — clear ${client_id_key} in secrets.sops.yaml to create a new one"
+    || die "'${name}' has a persisted client_id but no Application in '${PROJECT_NAME}' or '${legacy_project_name}' — clear ${client_id_key} in secrets.sops.yaml to create a new one"
   while IFS= read -r uri; do [[ -n "$uri" ]] && legacy_redirects+=("$uri"); done \
     < <(printf '%s' "$legacy_response" | yq -p json '.applications[0].oidcConfiguration.redirectUris[]?')
   while IFS= read -r uri; do [[ -n "$uri" ]] && legacy_logout_redirects+=("$uri"); done \
     < <(printf '%s' "$legacy_response" | yq -p json '.applications[0].oidcConfiguration.postLogoutRedirectUris[]?')
   # Extra allowed origins live here, not in the redirect list.
   additional_origins_json="$(printf '%s' "$legacy_response" | yq -p json -o json -I0 '.applications[0].oidcConfiguration.additionalOrigins // []')"
-  log "moving '${name}' from '${LEGACY_PROJECT_NAME}' to its own project '${PROJECT_NAME}' (new client id; ${#legacy_redirects[@]} redirect URI(s) carried over)"
+  log "moving '${name}' from '${legacy_project_name}' to its own project '${PROJECT_NAME}' (new client id; ${#legacy_redirects[@]} redirect URI(s) carried over)"
 fi
 
 # --- redirect URIs, from catalog.yaml with ${DOMAIN} substituted ------------
@@ -1686,9 +1920,9 @@ log "Zitadel OIDC application created for '${name}' in project '${PROJECT_NAME}'
 if [[ -n "$legacy_app_id" ]]; then
   zitadel_call POST /zitadel.application.v2.ApplicationService/DeleteApplication \
     "$(printf '{"applicationId":"%s","projectId":"%s"}' "$legacy_app_id" "$legacy_project_id")" >/dev/null \
-    || die "created '${name}' in '${PROJECT_NAME}' but failed to delete the old Application ${legacy_app_id} in '${LEGACY_PROJECT_NAME}' — delete it in the Console"
-  log "deleted the old '${name}' Application from '${LEGACY_PROJECT_NAME}'"
-  warn "role grants for '${name}' made on '${LEGACY_PROJECT_NAME}' do not move: grant them again with 'quarantine user grant <email> ${name} <role>'"
+    || die "created '${name}' in '${PROJECT_NAME}' but failed to delete the old Application ${legacy_app_id} in '${legacy_project_name}' — delete it in the Console"
+  log "deleted the old '${name}' Application from '${legacy_project_name}'"
+  warn "role grants for '${name}' made on '${legacy_project_name}' do not move: grant them again with 'quarantine user grant <email> ${name} <role>'"
 fi
 
 ensure_signup_roles "$new_client_id"

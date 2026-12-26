@@ -22,12 +22,19 @@
 #   quarantine app add uptime-kuma --version 1.2.3
 #   quarantine start
 #
-# observability: true starts the otel-collector + SigNoz stack (7 containers,
+# observability: true starts the otel-collector + SigNoz stack (9 containers,
 # ~1.5 GB RAM). OPT-IN: omit it, or leave it false, and `quarantine start`
 # simply does not bring it up. It is never STOPPED by this flag — turning
 # observability off is two steps, setting this false and then stopping it
 # yourself, so that a routine `quarantine start` can't tear down a stack
 # somebody brought up by hand to debug something. `quarantine status` still
-# lists it and `quarantine destroy` still removes it either way.
+# lists it and `quarantine destroy` still removes it either way. With it
+# come the server's own metrics and each container's and Postgres's
+# (docs/site/architecture.md, "Container and database metrics").
+#
+# traefik_logs: true also sends Traefik's own log and its access log (one
+# line per request) to SigNoz instead of the container's output. Only with
+# observability: true; the collector hides tokens, query strings and the
+# visitor's address (docs/site/architecture.md, "Traefik's logs").
 apps: []
 observability: false

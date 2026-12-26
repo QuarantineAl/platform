@@ -1,0 +1,100 @@
+# The metrics agent (compose.yaml, metrics-agent): every container's use of
+# CPU, memory, disk and network, and Postgres's own statistics, once a
+# minute, sent to the ingester over OTLP. Ours, not Foundry's.
+#
+# If Docker or Postgres can't be reached, only these metrics stop: the
+# ingester, and with it every app's traces and logs, keeps running.
+
+receivers:
+  # Through the allowlist proxy (compose.yaml, docker-socket-proxy), never
+  # the socket itself. Docker 29 and later refuse API versions below 1.44.
+  docker_stats:
+    endpoint: tcp://docker-socket-proxy:2375
+    api_version: "1.44"
+    collection_interval: 60s
+    timeout: 20s
+    metrics:
+      container.restarts:
+        enabled: true
+      container.uptime:
+        enabled: true
+    # Compose's service name, so a recreated container keeps its series.
+    container_labels_to_metric_labels:
+      com.docker.compose.service: compose.service
+      com.docker.compose.project: compose.project
+
+  # Postgres's statistics with a read-only role (pg_monitor) that
+  # `quarantine start` creates. All databases.
+  postgresql:
+    endpoint: postgres:5432
+    transport: tcp
+    username: quarantine_monitor
+    password: ${env:POSTGRES_MONITOR_PASSWORD}
+    collection_interval: 60s
+    tls:
+      insecure: true
+    metrics:
+      postgresql.deadlocks:
+        enabled: true
+      postgresql.database.locks:
+        enabled: true
+      postgresql.blks_hit:
+        enabled: true
+      postgresql.blks_read:
+        enabled: true
+      postgresql.temp_files:
+        enabled: true
+      postgresql.sequential_scans:
+        enabled: true
+
+processors:
+  # Drop data instead of growing past the container's memory limit.
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+  # Same names as the host metrics (ingester.yaml, resource/host), so the
+  # server, its containers and its database can be filtered together.
+  resource/host:
+    attributes:
+    - key: host.name
+      value: ${env:HOST_NAME}
+      action: upsert
+    - key: deployment.environment
+      value: ${env:DEPLOYMENT_ENVIRONMENT}
+      action: upsert
+  resource/postgres:
+    attributes:
+    - key: service.name
+      value: postgres
+      action: upsert
+  batch:
+    send_batch_size: 2000
+    timeout: 10s
+
+exporters:
+  otlp:
+    endpoint: signoz-ingester:4317
+    tls:
+      insecure: true
+    # Bounded: while the ingester is away, the oldest batches are dropped.
+    sending_queue:
+      enabled: true
+      queue_size: 100
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 5m
+
+service:
+  pipelines:
+    metrics/containers:
+      receivers: [docker_stats]
+      processors: [memory_limiter, resource/host, batch]
+      exporters: [otlp]
+    metrics/postgres:
+      receivers: [postgresql]
+      processors: [memory_limiter, resource/host, resource/postgres, batch]
+      exporters: [otlp]
+  telemetry:
+    logs:
+      encoding: json
