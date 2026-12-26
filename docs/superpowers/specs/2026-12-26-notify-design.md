@@ -228,8 +228,12 @@ about a person at once.
 - Notify sends in batches of 100 (Expo's limit per request) and keeps the
   ticket ids. A job 15 minutes later reads the receipts and deletes tokens
   Expo reports as `DeviceNotRegistered`.
-- A push carries the title, body and `href`. Tapping it opens the screen
-  for `href`, and the app refetches the list.
+- A push carries a title, a body, the notification id and `href`.
+  Tapping it opens the screen for `href`, and the app refetches the list.
+- Push text shows on the lock screen, so by default a push template may
+  use **no** params: each type lists the params its push may show
+  (`pushParams`, empty unless the app says otherwise). Wishora keeps its
+  rule that a push never says who reserved what, or who is in a group.
 - While the app is open it uses the same SSE stream as the web, through
   `expo/fetch` (it streams responses; to be confirmed in the first
   spike, otherwise it refetches on focus and on push).
