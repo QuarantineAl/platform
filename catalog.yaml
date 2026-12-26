@@ -9,8 +9,8 @@
 # Field reference:
 #   name          matches the compose `profile` name and the manifest.yaml
 #                 entry; also the basis for exported <APP>_VERSION vars
-#                 (upper-cased, hyphens -> underscores) and injected
-#                 DATABASE_URL_<APP> / OIDC_CLIENT_ID_<APP> / etc. vars.
+#                 (upper-cased, hyphens -> underscores) and the variables
+#                 the CLI injects (OIDC_CLIENT_ID_<APP>, S3_BUCKET_<APP>, ...).
 #   kind          "core" (always on, not user-removable) or "app" (third
 #                 party, catalog-managed via `quarantine app add/remove`).
 #   compose_path  path to the compose fragment, relative to repo root.
@@ -18,7 +18,12 @@
 #                 <subdomain>.${DOMAIN}.
 #   needs_db      if true, `provisioners/postgres.sh` creates a database +
 #                 role named after `name` (hyphens -> underscores) before
-#                 the app starts.
+#                 the app starts. Nothing is injected: no DATABASE_URL_<APP>.
+#                 The app gets its password through generated_secrets
+#                 ({key: db_password, env: DATABASE_PASSWORD_<APP>,
+#                 generator: alnum32}, as n8n and listmonk below do) and
+#                 builds its connection from host `postgres`, port 5432,
+#                 the database and role named as above.
 #   needs_oidc    if true, `provisioners/zitadel.sh` creates a Zitadel
 #                 project + OIDC client before the app starts, and the
 #                 CLI injects OIDC_CLIENT_ID_<APP> / OIDC_CLIENT_SECRET_<APP>.
