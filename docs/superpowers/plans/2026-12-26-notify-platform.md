@@ -96,7 +96,8 @@ environment, which drifts and leaks.
 # On the app's own host: /api/notify goes to notify, after the app says
 # who is asking. Traefik replaces X-Notify-Token on every request.
 traefik.http.routers.<app>-notify.rule: Host(`<app>.${DOMAIN}`) && PathPrefix(`/api/notify`)
-traefik.http.routers.<app>-notify.priority: "100"
+# Above the app's own /api router (Wishora's backend router uses 100).
+traefik.http.routers.<app>-notify.priority: "200"
 traefik.http.routers.<app>-notify.middlewares: <app>-notify-auth,<app>-notify-strip
 traefik.http.routers.<app>-notify.service: notify-api@docker
 traefik.http.middlewares.<app>-notify-auth.forwardauth.address: http://<app backend container>:<port>/api/auth/notify-token
