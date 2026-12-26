@@ -1,6 +1,6 @@
 # Notify: one notification service for every app
 
-Date: 2026-12-26. Status: proposed, for review. First app: Wishora
+Date: 2026-12-26. Status: approved by the owner on 2026-12-26. First app: Wishora
 (QualitechAl/wishora). Builds on the scaling design (PR #43,
 `docs/superpowers/specs/2026-12-06-scaling-design.md` on
 `docs/scaling-design`), mainly C3, C7, C8 and C9.
@@ -82,7 +82,7 @@ every 30 s), and termini was about to start the second.
                                                        ▼
                                                 notify-worker (pg-boss)
                                                   fan-out, preferences, digests
-                                                  ├─ email  ──▶ SES or Resend
+                                                  ├─ email  ──▶ SMTP (Resend now, SES later)
                                                   ├─ push   ──▶ Expo push ──▶ FCM / APNs
                                                   ├─ web push (later)
                                                   └─ SMS / WhatsApp (later)
@@ -243,9 +243,10 @@ about a person at once.
 
 ## Email in detail
 
-- One adapter interface, two adapters: SES (cheapest, already used by
-  Listmonk) and Resend (Wishora already sends with it). Each app sets its
-  sender and provider in `apps`.
+- One SMTP adapter. The provider is only settings: Resend's SMTP first
+  (what Wishora sends with today), SES's SMTP later (cheapest, already used
+  by Listmonk). Moving is a change of settings, not code (owner,
+  2026-12-26). Each app sets its sender in `apps`.
 - Digests: a delayed job per person and app gathers what is still unread
   after the digest window and sends one email.
 - Every email has a signed one-click unsubscribe link
@@ -338,7 +339,7 @@ What we watch (SigNoz), with an alert each:
 
 | Repository | Gets |
 |---|---|
-| `QuarantineAl/notify` (new, to be created) | The service (notify-api, notify-worker), its image, and two packages: `@quarantineal/notify-client` (outbox table, relay, typed publisher for apps' backends) and `@quarantineal/notify-react` (headless hooks for web and Expo: list, count, stream, read, devices). The contract and its clients change together, so they live together. |
+| `QuarantineAl/notify` (public, created 2026-12-26) | The service (notify-api, notify-worker), its image, and two packages: `@quarantineal/notify-client` (outbox table, relay, typed publisher for apps' backends) and `@quarantineal/notify-react` (headless hooks for web and Expo: list, count, stream, read, devices). The contract and its clients change together, so they live together. |
 | `QuarantineAl/platform` (core) | `notify` in `catalog.yaml` with `apps/first-party/notify/compose.yaml`; C8 SSE through Traefik; C9 machine-user delivery; the ForwardAuth label snippet for `/api/notify`; docs. Plan: `docs/superpowers/plans/2026-12-26-notify-platform.md`. |
 | `QuarantineAl/platform-quarantine` | notify on dev; Wishora on Postgres on dev; the machine user and secrets. |
 | `QualitechAl/platform` | notify on prod; Wishora on Postgres on prod; the cutover. |
@@ -369,16 +370,22 @@ Each step is one or more pull requests and leaves everything working.
 | N9 | wishora | Stop writing the old table; drop it one release later | N8 |
 | N10 | other apps | termini first (it was about to build its own) | N8 |
 
+The step-by-step list with what is done lives in QuarantineAl/notify
+`docs/ROADMAP.md`; this table is the reasoning behind it.
+
 Steps 1–6 and N1–N3 can run side by side: notify doesn't need Wishora on
 Postgres until N4.
 
-## Open questions
+## Decided (owner, 2026-12-26)
 
-1. Create `QuarantineAl/notify`? (This document assumes yes.)
-2. Can QualitechAl's builds read QuarantineAl's GitHub Packages and
-   images? A read-only package token per organization, or public packages
-   for the two clients.
-3. Email for Wishora: keep Resend, or move to SES with the others?
-4. Who owns the Firebase project and Apple account for each app
-   (QualitechAl for Wishora)?
-5. Retention numbers (90 and 180 days) and digest windows.
+1. `QuarantineAl/notify` is created: public, Apache-2.0, like this core.
+   Its image and its two packages are public, so another organization's
+   builds and servers need no token to use them.
+2. Email stays as it is today; notify sends through SMTP, and SES later is
+   a change of settings.
+3. The Firebase project and the Apple account (QualitechAl's, for
+   Wishora) come after Wishora's move to Postgres.
+4. Every other recommendation here is accepted. Retention (90 and 180
+   days) and digest windows start as written and are tuned with real use.
+
+Where each step stands: QuarantineAl/notify `docs/ROADMAP.md`.

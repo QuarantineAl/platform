@@ -16,7 +16,7 @@
   secrets). If notify needs a core feature, another app could use it too.
 - `LISTEN` needs a direct Postgres connection; never point it at PgBouncer
   (scaling pitfall 19).
-- No secret in git. Provider keys (Expo access token, SES or Resend) go into
+- No secret in git. Provider keys (the Expo access token, the SMTP login) go into
   each organization's `apps/notify.sops.env`; this plan only names them.
 
 ## Review Focus
@@ -87,7 +87,7 @@ environment, which drifts and leaks.
       `mem_limit` 256m each; `stop_grace_period` 30s so streams close
       cleanly.
 - [ ] Settings named, not set: `NOTIFY_EXPO_ACCESS_TOKEN`,
-      `NOTIFY_SES_*` or `NOTIFY_RESEND_API_KEY`, in the organization's
+      `NOTIFY_SMTP_HOST`, `NOTIFY_SMTP_USER`, `NOTIFY_SMTP_PASSWORD`, in the organization's
       `apps/notify.sops.env`.
 - [ ] Label snippet for an app's compose, in
       `docs/site/guides/apps/notifications.md`:
