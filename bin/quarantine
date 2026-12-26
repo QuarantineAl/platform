@@ -1867,11 +1867,14 @@ cmd_machine() {
 # cmd_machine_onboard — the composite: create the machine identity, then
 # grant it a role, in one call. A wrapper, not a third code path:
 # `machine add` + `machine grant` run by hand are byte-for-byte equivalent
-# to this.
+# to this. With --deliver-to <caller>, it then writes the machine user's
+# credentials into the caller's environments/<env>/apps/<caller>.sops.env
+# (_machine_deliver), so the app that calls with them gets them on the next
+# `quarantine start` without anyone copying a secret.
 cmd_machine_onboard() {
-  [[ $# -ge 1 ]] || die "usage: quarantine machine onboard <username> --grant <app> <role> [--display-name D]"
+  [[ $# -ge 1 ]] || die "usage: quarantine machine onboard <username> --grant <app> <role> [--deliver-to <caller-app>] [--display-name D]"
   local mname="$1"; shift
-  local app="" role="" display_name=""
+  local app="" role="" display_name="" caller=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1887,20 +1890,61 @@ cmd_machine_onboard() {
           || die "--grant requires <app> <role> as its next two arguments, not a flag: got '${app}' '${role}'"
         shift 3 ;;
       --display-name) display_name="${2:?--display-name requires a value}"; shift 2 ;;
+      --deliver-to)
+        caller="${2:?--deliver-to requires <caller-app>}"
+        [[ "$caller" != -* ]] || die "--deliver-to requires <caller-app> as its next argument, not a flag: got '${caller}'"
+        shift 2 ;;
       *) die "unknown argument to machine onboard: $1" ;;
     esac
   done
   [[ -n "$app" && -n "$role" ]] || die "machine onboard: --grant <app> <role> is required"
   _require_oidc_app "$app"
+  # Checked before anything is created, like --grant above.
+  [[ -z "$caller" ]] || _require_catalog_app "$caller"
+  [[ "$mname" =~ ^[A-Za-z0-9._-]+$ ]] \
+    || die "invalid username '${mname}': letters, digits, dot, underscore, hyphen only"
 
-  log "onboard 1/2: Zitadel machine identity for ${mname}"
+  local steps=2
+  [[ -n "$caller" ]] && steps=3
+  log "onboard 1/${steps}: Zitadel machine identity for ${mname}"
   local -a add_args=("$mname")
   [[ -n "$display_name" ]] && add_args+=(--display-name "$display_name")
   acquire_lock "$QUARANTINE_REPO" "$QUARANTINE_ENV"
   _zitadel machine-add "${add_args[@]}"
 
-  log "onboard 2/2: granting '${role}' on '${app}'"
+  log "onboard 2/${steps}: granting '${role}' on '${app}'"
   _zitadel machine-grant "$mname" "$app" "$role"
+
+  if [[ -n "$caller" ]]; then
+    log "onboard 3/${steps}: delivering ${mname}'s credentials to '${caller}'"
+    _machine_deliver "$mname" "$caller"
+  fi
+}
+
+# _machine_deliver <username> <caller-app> — writes MACHINE_CLIENT_ID_<USER>
+# and MACHINE_CLIENT_SECRET_<USER> (<USER>: the username upper-cased, with
+# dots and hyphens as underscores) into environments/<env>/apps/<caller>.sops.env.
+# The client id is the username; the secret is the one machine-add stored
+# in secrets.sops.yaml. Prints the commit to make, never the secret.
+_machine_deliver() {
+  local mname="$1" caller="$2" plaintext secret var rel
+  plaintext="$(secrets_decrypt_to_tmpfs "$QUARANTINE_REPO" "$QUARANTINE_ENV")"
+  trap_add "shred_file '${plaintext}'"
+  secret="$(secrets_get "$plaintext" ".machines[\"${mname}\"].client_secret")"
+  shred_file "$plaintext"
+  [[ -n "$secret" && "$secret" != CHANGEME* ]] \
+    || die "no client secret for machine user '${mname}' in secrets.sops.yaml, so nothing was delivered (run 'quarantine machine add ${mname}' to heal it, then onboard again)"
+  [[ "$secret" != *$'\n'* && "$secret" != *$'\r'* ]] || die "the client secret of '${mname}' is not one line; deliver it by hand"
+  var="$(printf '%s' "$mname" | tr '[:lower:].-' '[:upper:]__')"
+  rel="environments/${QUARANTINE_ENV}/apps/${caller}.sops.env"
+  printf 'MACHINE_CLIENT_ID_%s=%s\nMACHINE_CLIENT_SECRET_%s=%s\n' "$var" "$mname" "$var" "$secret" \
+    | appenv_set "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$caller"
+  secret=""
+  log "wrote MACHINE_CLIENT_ID_${var} and MACHINE_CLIENT_SECRET_${var} to ${rel}"
+  log "commit it through a pull request, as with secrets.sops.yaml:"
+  log "  git -C ${QUARANTINE_REPO} add ${rel}"
+  log "  git -C ${QUARANTINE_REPO} commit -m '${caller}: credentials of machine user ${mname} (${QUARANTINE_ENV})'"
+  log "the next 'quarantine start' decrypts it to apps/${caller}.env; ${caller}'s compose file loads that with env_file and the app reads the two variables itself"
 }
 
 # ---------------------------------------------------------------------------
@@ -2938,13 +2982,16 @@ Commands:
   signup on|off           Turn it on or off for the whole Zitadel instance.
                           'on' asks for confirmation on prod.
 
-  machine onboard <username> --grant <app> <role> [--display-name D]
+  machine onboard <username> --grant <app> <role> [--deliver-to <caller-app>] [--display-name D]
                           Create a Zitadel machine (service-account) user
                           and grant it a project role, in one call. For an
                           automation account with no person behind it (e.g.
                           an n8n workflow calling an app's headless API)
                           -- not an Application; see
                           provisioners/zitadel.sh's own header for why.
+                          --deliver-to also writes MACHINE_CLIENT_ID_<USER>
+                          and MACHINE_CLIENT_SECRET_<USER> into
+                          environments/<env>/apps/<caller-app>.sops.env.
   machine add <username> [--display-name D]
                           Create the machine identity alone. Idempotent by
                           username; the generated client secret is shown
