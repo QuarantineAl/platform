@@ -162,8 +162,9 @@ next to dev's real people. With notify's publisher credentials or the
 app's signing key, it could write into their bells, phones and email, or
 read their notifications. So previews get neither: no `NOTIFY_*` settings
 and no signing key. Their `/api/notify` route exists (the labels are
-shared) but their ForwardAuth answers 401, and the app keeps events in its
-outbox unsent. Notification changes are tried on dev after merge. If that
+shared) but their ForwardAuth answers 401. Without credentials the app
+doesn't write to its outbox at all and its relay doesn't run, so previews
+log no errors and raise no outbox alerts. Notification changes are tried on dev after merge. If that
 becomes too slow, a later step can give each preview its own app name,
 machine user and key (a sandbox hook like C6), never dev's.
 
@@ -366,7 +367,7 @@ What we watch (SigNoz), with an alert each:
 | Repository | Gets |
 |---|---|
 | `QuarantineAl/notify` (public, created 2026-12-26) | The service (notify-api, notify-worker), its image, and two packages: `@quarantineal/notify-client` (outbox table, relay, typed publisher for apps' backends) and `@quarantineal/notify-react` (headless hooks for web and Expo: list, count, stream, read, devices). The contract and its clients change together, so they live together. |
-| `QuarantineAl/platform` (core) | `notify` in `catalog.yaml` with `apps/first-party/notify/compose.yaml`; C8 SSE through Traefik; C9 machine-user delivery; the ForwardAuth label snippet for `/api/notify`; docs. Plan: `docs/superpowers/plans/2026-12-26-notify-platform.md`. |
+| `QuarantineAl/platform` (core) | `notify` in `catalog.yaml` with `apps/third-party/notify/compose.yaml` (the core's place for shared apps); C8 SSE through Traefik; C9 machine-user delivery; the ForwardAuth label snippet for `/api/notify`; docs. Plan: `docs/superpowers/plans/2026-12-26-notify-platform.md`. |
 | `QuarantineAl/platform-quarantine` | notify on dev; Wishora on Postgres on dev; the machine user and secrets. |
 | `QualitechAl/platform` | notify on prod; Wishora on Postgres on prod; the cutover. |
 | `QualitechAl/wishora` | Postgres migration, outbox, `/api/auth/notify-token`, the bell and the phone app on notify. |
