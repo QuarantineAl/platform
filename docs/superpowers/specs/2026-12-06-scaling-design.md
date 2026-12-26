@@ -1,8 +1,15 @@
 # Scaling first-party apps: replicas, pooled Postgres, point-in-time recovery
 
-Date: 2026-12-06. Status: draft, for discussion. Not scheduled.
+Date: 2026-12-06, brought in line with the notify design on 2026-12-26
+(core 1.17.1). Status: draft. Five capabilities are scheduled by the notify
+roadmap (QuarantineAl/notify `docs/ROADMAP.md`): C4 (step C-1), C6 (C-2),
+C5 (C-3), C9 and the SSE part of C8 (C-4). The others wait for a measured
+trigger (see *Order*).
 
 Implementation plan: `docs/superpowers/plans/2026-12-06-scaling.md`.
+Related: `docs/superpowers/specs/2026-12-26-notify-design.md` (the first
+service that needs C4–C6, C8 and C9, and the triggers for the rest) and
+its plan `docs/superpowers/plans/2026-12-26-notify-platform.md`.
 
 ## Why
 
@@ -24,22 +31,25 @@ This document says what the core must change for that, in which order, and
 which mistakes to avoid. Apps keep their own migration plans (for example,
 moving from a SQLite file to the shared Postgres) in their own repos.
 
-## Where things stand (core v1.10.1)
+## Where things stand (core 1.17.1)
+
+Places are named by file and function rather than line, so they stay
+right as the code moves.
 
 | Area | Today | Where |
 |---|---|---|
-| Host | One VM per environment. The docs' example puts dev and prod VMs on one hypervisor. Multi-node orchestration is explicitly out of scope. | `README.md:6-10`, `docs/site/guides/environments/vm-sizing.md:9-11` |
-| Containers | Every app and infra service sets `container_name`, so a service can't have more than one replica. The scaffold does the same. | `scripts/new-app.sh:121` |
-| Deploy | `quarantine app deploy` runs `docker compose up -d`: the old container stops, then the new one starts. Short outage on every deploy. | `bin/quarantine:1405-1475` |
-| Postgres | One `postgres:17.12-alpine`, `mem_limit` 1g, stock settings (`max_connections` 100), no pooler. | `infra/data/postgres/compose.yaml`, `defaults.env:20` |
-| Provisioning | Role + database per app. No `CONNECTION LIMIT`, and `PUBLIC` keeps `CONNECT` on every database. | `provisioners/postgres.sh:112-128` |
-| Backups | Nightly `pg_dumpall` plus restic. Up to 24 h of data lost; a restore is all-or-nothing (all apps and Zitadel go back together). | `provisioners/backup.sh:323-365`, `docs/site/guides/backups.md:135-140` |
-| PR sandboxes | Their own compose project, but a `needs_db` sandbox writes to the **persistent** database. No hooks around `sandbox up`/`down`. | `docs/site/guides/pr-sandboxes.md:149-151` |
-| Traefik | v3.8.0, Docker provider, default timeouts, no rate limiting, no trusted-proxy list. DNS records are DNS-only (not proxied by Cloudflare). | `infra/edge/traefik/compose.yaml`, `docs/site/guides/environments/new-environment.md:24` |
-| Valkey | Defined, but no password, no memory limit, and nothing ever starts it. | `infra/data/redis/compose.yaml`, `docs/site/architecture.md:187-188` |
+| Host | One VM per environment. The docs' example puts dev and prod VMs on one hypervisor. Multi-node orchestration is explicitly out of scope. | `README.md` (top), `docs/site/guides/environments/vm-sizing.md` |
+| Containers | Every app and infra service sets `container_name`, so a service can't have more than one replica. The scaffold does the same. | `scripts/new-app.sh` (`container_name: quarantine-${app_name}`) |
+| Deploy | `quarantine app deploy` runs `docker compose up -d` for the app's profile: the old container stops, then the new one starts. Short outage on every deploy. | `bin/quarantine` `cmd_app_deploy` |
+| Postgres | One `postgres:17.12-alpine`, `mem_limit` 1g, stock settings (`max_connections` 100), no `command:` flags, no pooler. | `infra/data/postgres/compose.yaml`, `defaults.env` (`POSTGRES_MEM_LIMIT`) |
+| Provisioning | Role + database per app. No `CONNECTION LIMIT`, no `statement_timeout`, and `PUBLIC` keeps `CONNECT` on every database. The metrics agent's role `quarantine_monitor` (`pg_monitor`) reads every database through that `PUBLIC` grant. | `provisioners/postgres.sh`; the monitor role in `bin/quarantine` (search `quarantine_monitor`) |
+| Backups | Nightly `pg_dumpall` plus restic. Up to 24 h of data lost; a restore is all-or-nothing (all apps and Zitadel go back together). `backup restore-volume` restores one volume, not one database. | `provisioners/backup.sh` (`pg_dumpall`, `do_restore`), `docs/site/guides/backups.md` |
+| PR sandboxes | `quarantine sandbox up`/`down` (since 1.8.0): their own compose project, and `down` deletes the preview's files under `pr-<n>-<app>/` in a `needs_bucket` app's bucket. But a `needs_db` sandbox writes to the **persistent** database, and it loads the same `environments/<env>/apps/<app>.env` as the persistent app, so it sees every secret set for the app. | `bin/quarantine` `cmd_sandbox`, `docs/site/guides/pr-sandboxes.md` (*Known gaps*), `lib/appenv.sh` |
+| Traefik | v3.8.3, Docker provider, default timeouts, no rate limiting, no trusted-proxy list. DNS records are DNS-only (not proxied by Cloudflare). | `infra/edge/traefik/compose.yaml`, `docs/site/guides/environments/new-environment.md` |
+| Valkey | Defined, but no password, no memory limit, and nothing ever starts it. | `infra/data/redis/compose.yaml`, `docs/site/architecture.md` (*Data: Postgres and Redis*) |
 | Garage | Single node, `replication_factor = 1`, data on the same host. Backed up as plain files while running. | `apps/third-party/garage/` |
-| Machine users | Created with `quarantine machine onboard`; the secret is stored but not delivered to the calling app. | `docs/site/guides/users/machine-users.md` |
-| Networks | `edge` is one flat network shared by all projects. A service name is a DNS alias there, so a persistent app and its sandboxes can share an alias and get round-robin traffic. | `bin/quarantine:703-708`, `docs/site/guides/apps/add-oidc.md:70` |
+| Machine users | Created with `quarantine machine onboard <user> --grant <app> <role>`; the secret is stored in `secrets.sops.yaml` but not delivered to the calling app. | `bin/quarantine` `cmd_machine_onboard`, `docs/site/guides/users/machine-users.md` |
+| Networks | `edge` is one flat network shared by all projects. A service name is a DNS alias there, so a persistent app and its sandboxes can share an alias and get round-robin traffic. | `bin/quarantine` `ensure_edge_network`, `docs/site/guides/apps/add-oidc.md` (`forwardauth.address`) |
 
 ## Goals
 
@@ -55,7 +65,8 @@ moving from a SQLite file to the shared Postgres) in their own repos.
 - `sandbox up` can give a `needs_db` app a database of its own, dropped by
   `sandbox down`.
 - Valkey, when an app opts in, starts with auth and a memory limit.
-- A machine user's secret can be delivered to the app that calls with it.
+- A machine user's secret can be delivered to the app that calls with it,
+  and never reaches that app's PR previews.
 - Everything above is opt-in. An app that changes nothing deploys exactly
   as today.
 
@@ -65,9 +76,13 @@ moving from a SQLite file to the shared Postgres) in their own repos.
   out; stage 2 below records the path, not a feature.
 - App code changes (async database calls, object storage, job queues).
   Each app plans its own.
-- A notification service in the core. It is an organization app; the core
-  only provides the building blocks (pooler, machine users, ForwardAuth,
-  optional Valkey).
+- Building a notification service here. `notify` is its own repository
+  (QuarantineAl/notify) and its own design
+  (`2026-12-26-notify-design.md`). The core ships it as a shared catalog
+  app like the others (`apps/third-party/notify`, off unless an
+  organization adds it) and gives it nothing another app couldn't use:
+  machine-user delivery (C9), SSE through Traefik (C8), and later the
+  pooler (C3) and Valkey (C7).
 - Read replicas for Postgres. Not needed at this size.
 
 ## Anti-goals
@@ -95,8 +110,8 @@ moving from a SQLite file to the shared Postgres) in their own repos.
                   └───┬───────┬────────┘
        ┌──────────────┘       │        └───────────────┐
 ┌──────▼──────┐   ┌───────────▼─────────┐   ┌──────────▼──────────┐
-│ app web ×N  │   │ app api ×N          │   │ org services        │
-│ (stateless) │   │ (stateless)         │   │ e.g. notifications  │
+│ app web ×N  │   │ app api ×N          │   │ shared apps         │
+│ (stateless) │   │ (stateless)         │   │ e.g. notify         │
 └─────────────┘   │ app worker ×1..M    │   └──────────┬──────────┘
                   └───────────┬─────────┘              │
                   ┌───────────▼────────────────────────▼──┐
@@ -223,14 +238,31 @@ side by side for a short time.
 
 - Settings through the compose `command` (`-c` flags) from `defaults.env`:
   `max_connections` (keep about 100; the pooler absorbs replicas),
-  `shared_buffers` about 25% of `POSTGRES_MEM_LIMIT`,
-  `idle_in_transaction_session_timeout`, and
+  `shared_buffers` (its own setting, `POSTGRES_SHARED_BUFFERS=256MB`, about
+  25% of `POSTGRES_MEM_LIMIT`; compose can't compute it, so the comment
+  says to raise both together), `idle_in_transaction_session_timeout`,
+  `max_slot_wal_keep_size` (pitfall 18), and
   `shared_preload_libraries=pg_stat_statements`. `pg_stat_statements` ships
-  with the stock image, so the "plain stock Postgres" rule holds.
-- Provisioner, per app role: `ALTER ROLE … CONNECTION LIMIT <n>`,
-  `ALTER ROLE … SET statement_timeout = '30s'` (overridable per app),
-  `REVOKE CONNECT ON DATABASE <db> FROM PUBLIC` then grant it to the owner.
-  Zitadel gets the same treatment with limits that fit its needs.
+  with the stock image, so the "plain stock Postgres" rule holds. A
+  preload library needs a restart, and a changed `command:` recreates the
+  container: every app and Zitadel lose the database for a few seconds on
+  that deploy ("Do this by hand").
+- Provisioner, per app role, on create and on every `quarantine start`:
+  `ALTER ROLE … CONNECTION LIMIT <n>` (catalog `db_connection_limit`,
+  default 20), `ALTER ROLE … SET statement_timeout` (catalog
+  `db_statement_timeout`, default `30s`),
+  `REVOKE CONNECT ON DATABASE <db> FROM PUBLIC` then grant it to the owner
+  **and to `quarantine_monitor`**, or the metrics agent loses every app
+  database. Zitadel gets the same treatment with limits that fit its
+  needs.
+- The role's `statement_timeout` is a default, not a cap: a migration or a
+  one-off job that needs longer sets `SET statement_timeout = 0` in its own
+  session (Wishora's SQLite-to-Postgres move script, roadmap W-A7, does).
+  The guide says so.
+- Budget the limit from the app's pools: notify needs one `LISTEN`
+  connection per notify-api copy plus the API's and pg-boss's pools, so its
+  catalog entry sets `db_connection_limit` above the default (notify
+  platform plan, Task 4).
 - `POSTGRES_MEM_LIMIT` raised when more apps move to Postgres, with the
   VM-sizing formula updated.
 
@@ -254,7 +286,14 @@ Restore drill: `quarantine backup drill` restores the latest backup into a
 throwaway Postgres container, runs `pgbackrest verify` and a sanity query
 per database, reports the time it took, and fetches `ping_url` on success.
 Monthly via the existing systemd timer pattern. A drill that has never
-passed means there is no backup.
+passed means there is no backup. QualitechAl's prod takes this release
+and passes one drill before Wishora's data moves there (roadmap Q-1).
+
+Built without an owner, switched on by one: the code and docs ship in a
+release, but each organization chooses and pays for the off-host
+repository and adds its credentials (an **Owner** step in the roadmap's
+sense). Until then `backup.sh` keeps today's nightly dump, now per
+database.
 
 ### C6. A database per PR sandbox
 
@@ -262,18 +301,31 @@ passed means there is no backup.
    `up` asks the provisioner (admin role) to `CREATE DATABASE <app>_pr_<n>
    OWNER <app>` and exports `DATABASE_NAME_<APP>=<app>_pr_<n>` into that
    sandbox's environment; `down` terminates its connections and drops it.
-   The app role never gets `CREATEDB`. The same hook can create a bucket
-   prefix or bucket for `needs_bucket` apps, so previews stop sharing the
-   persistent bucket.
+   The app role never gets `CREATEDB`. Files are already handled: since
+   1.8.0 a preview writes under `pr-<n>-<app>/` in the app's bucket and
+   `sandbox down` deletes that prefix.
 2. Schema per PR inside the app's own database, created by the app from
    `${SUBDOMAIN}`: works today without core changes (the role owns its
    database), but every app re-implements it, and a broken drop leaves
-   schemas behind in the persistent database.
+   schemas behind in the persistent database. Wishora does this **only
+   until C6 ships** (roadmap W-A5), then switches to its own database per
+   preview and drops its leftover `pr_*` schemas once.
 3. Leave it: previews write to the persistent dev database. That's the
    current behaviour and the main reason apps stay on SQLite.
 
-Leftovers: `quarantine sandbox gc` drops `*_pr_<n>` databases whose PR is
-closed (GitHub API) or older than N days.
+Opt-in, like everything here: a catalog field `sandbox_db: own` turns it
+on per app; without it a preview keeps today's behaviour. So the release is
+a minor one, and an app that relied on its previews seeing dev's data is
+not surprised. The app reads its database name from
+`DATABASE_NAME_<APP>` (default: the app's own name), which Wishora's
+Postgres code does from the start.
+
+A database per preview fixes the data, not the credentials: what a preview
+can reach with the app's secrets is C9's concern (see there).
+
+Leftovers: `quarantine sandbox gc` drops `*_pr_<n>` databases whose
+sandbox project is gone or older than `sandbox.max_age_days`. Only names
+matching `<app>_pr_<n>` for a catalog app are ever dropped.
 
 ### C7. Valkey, when an app needs it
 
@@ -289,21 +341,51 @@ closed (GitHub API) or older than N days.
 
 ### C8. Traefik for long-lived connections
 
-- Document and test SSE through Traefik: response streaming with no
-  buffering, `respondingTimeouts` on `websecure` checked against a
-  10-minute SSE stream (the v3 defaults haven't been verified for this),
-  and the `flushInterval` behaviour for `text/event-stream`.
-- Documented label snippets for `rateLimit`, `inFlightReq`, `retry`,
-  health checks and the `leasttime` strategy.
+Two parts that ship at different times:
+
+- **SSE (roadmap C-4, before notify runs).** Measure, then document:
+  a stream with one event every 25 s held for 10 minutes through Traefik
+  v3.8 (today v3.8.3) is neither buffered nor cut; check
+  `respondingTimeouts` on `websecure` (the v3 defaults haven't been
+  verified for this) and the `flushInterval` behaviour for
+  `text/event-stream`; set them only if the defaults cut the stream, and
+  write the measured numbers down. Guide page
+  `docs/site/guides/apps/live-updates.md`: SSE labels, heartbeats,
+  `Last-Event-ID`, closing streams on `SIGTERM` within
+  `stop_grace_period`, why not WebSockets. Both notify and Wishora's own
+  chat stream depend on it.
+- **Resilience snippets (with C1/C2).** Label snippets for `rateLimit`,
+  `inFlightReq`, `retry`, health checks and the `leasttime` strategy
+  (for services holding streams, like notify-api once it has copies),
+  added to the same guide when replicas exist.
 - `forwardedHeaders.trustedIPs` left empty while DNS stays unproxied.
 
 ### C9. Machine users that reach their app
 
 `quarantine machine onboard <user> --grant <app> <role> --deliver-to <caller-app>`
 also writes `MACHINE_CLIENT_ID_<USER>` and `MACHINE_CLIENT_SECRET_<USER>`
-into the caller's `apps/<caller>.sops.env`, and prints which commit to
-make. Service-to-service calls (for example an app publishing to a shared
-notification service) then need no hand-copying of secrets.
+(the user name upper-cased, hyphens to underscores) into the caller's
+`environments/<env>/apps/<caller>.sops.env`, and prints which commit to
+make. The caller's compose file loads that file with `env_file`; the
+values are not available for `${}` in the compose file, so the app reads
+the variables by these names itself. Service-to-service calls (an app
+publishing to notify) then need no hand-copying of secrets. Run once per
+app and environment; nothing is written for an environment it wasn't run
+in.
+
+**Previews must not get them.** Today `sandbox up` starts the preview from
+the same compose file, so it loads the same `<app>.env` and would hold the
+app's publisher credentials (and, for notify, the app's token-signing
+key): a pull request's code could write into dev's real people's bells.
+The notify design requires that previews get neither. Proposed fix, in the
+same release: `sandbox up` exports `QUARANTINE_PREVIEW=pr-<n>-<app>`, and
+an app whose previews must not see its secrets loads
+`apps/<app>${QUARANTINE_PREVIEW:+-preview}.env` instead of
+`apps/<app>.env`. Its previews then load `<app>-preview.env`, which holds
+only what a preview may have (often nothing; `required: false`). Tenants
+(which also override `SUBDOMAIN`) are unaffected. The start guide's
+`env_file` example and the C9 docs show this form; existing apps change
+nothing until they opt in.
 
 ### C10. Replicas in telemetry
 
@@ -317,6 +399,17 @@ Take Garage's metadata snapshot before the volume is backed up, instead of
 copying a live LMDB file. Check the exact command for Garage v2.5 when
 this is built (unverified here). Until then, document the risk in
 `backups.md`.
+
+### C12. A second Postgres server, opted into per app (later)
+
+For a write-heavy app that slows the others down on the shared server
+(notify's stage S2). A second `postgres` service in the core, started only
+when a manifest app sets `db_server: <name>` in the catalog; the
+provisioner, C4's settings, C5's backups and C6's preview databases apply
+to it the same way. Designed when notify's trigger is hit, not before.
+
+Beyond that (Valkey for live fan-out with C7, then NATS JetStream): see the
+notify design's *Scaling*; each has its own trigger and its own design.
 
 ## Pitfalls found in review, and their fixes
 
@@ -342,28 +435,50 @@ this is built (unverified here). Until then, document the risk in
 | 18 | Logical replication slots, long transactions, or a stuck archiver fill the disk with WAL | Postgres stops accepting writes | Alert on `pg_wal` size and archiver failures (`pg_stat_archiver`) in SigNoz; `max_slot_wal_keep_size` |
 | 19 | PgBouncer transaction mode breaks session features | `LISTEN`, `SET`, session advisory locks and temporary tables misbehave | Direct host kept and documented for those; `SET LOCAL` only through the pooler |
 | 20 | Health check that only says "process alive" | Traffic sent to a replica that can't reach the database | Guide: readiness checks the database with a short timeout; liveness stays cheap |
+| 21 | `REVOKE CONNECT … FROM PUBLIC` also removes the metrics agent's way in | `quarantine_monitor` can no longer read app databases; Postgres metrics go quiet without an error | C4 grants `CONNECT` to `quarantine_monitor` on every database it revokes from `PUBLIC`; a test pins it |
+| 22 | A preview loads the same `apps/<app>.env` as the persistent app | A pull request's code holds dev's publisher credentials and signing key, and can write into real people's notifications | C9: `QUARANTINE_PREVIEW` and `apps/<app>${QUARANTINE_PREVIEW:+-preview}.env` |
+| 23 | A role-wide `statement_timeout` of 30 s | A long migration or data move fails half way | `SET statement_timeout = 0` in that session; documented with C4 |
 
 ## Order
 
-Each step is useful alone and ships as its own minor release:
+Each step is useful alone and ships as its own minor release. The first
+four follow the notify roadmap (QuarantineAl/notify `docs/ROADMAP.md`),
+whose step names are used here; that file says what is done.
 
-1. C4 Postgres safety settings and `REVOKE CONNECT` (small, no new
-   components).
-2. C5 pgBackRest point-in-time recovery, per-database dumps, `backup drill`.
-3. C3 PgBouncer.
-4. C6 database per PR sandbox, `sandbox gc`.
-5. C1 + C2 replicas and rolling deploy; C8 Traefik/SSE docs; C10.
-6. C9 machine-user delivery; C7 Valkey hardening; C11 Garage snapshot.
+| Roadmap step | Capabilities | Why then |
+|---|---|---|
+| C-1 | C4 Postgres safety settings and `REVOKE CONNECT`; the `DATABASE_URL_<APP>` comment fixed (pitfall 15) | Small, no new component; protects Zitadel before Wishora moves to Postgres |
+| C-2 | C6 a database per PR sandbox (`sandbox_db: own`), `sandbox gc` | Wishora's previews stop writing into dev's database once it is on Postgres |
+| C-3 | C5 pgBackRest point-in-time recovery, per-database dumps, `backup drill` | Before prod's data moves (Q-1 needs one passing drill) |
+| C-4 | C9 machine-user delivery with `QUARANTINE_PREVIEW`; C8's SSE part | Before notify runs anywhere (C-5 needs both) |
 
-Steps 1 and 2 make sense even if no app ever runs replicas.
+C-2 and C-3 don't depend on each other or on C-1, so they can be built side
+by side; C-4 doesn't depend on any of them.
+
+Only when a measured trigger in the notify design's *Scaling* (or the same
+signal from another app) is hit, each with its own release:
+
+- C1 + C2 replicas and rolling deploy, C8's resilience snippets, C10:
+  CPU over 70% for 15 minutes on one copy, or over about 5,000 streams per
+  notify-api copy.
+- C3 PgBouncer: an app role over 80% of its `CONNECTION LIMIT`.
+- C12 a second Postgres server: one app's writes slow the others down.
+- C7 Valkey: `NOTIFY` slowing commits (over about 1,000–2,000 signals
+  per second), or an app that needs it for another reason.
+- C11 Garage snapshot: independent; whenever someone picks it up.
+
+C-1 and C-3 make sense even if no app ever runs replicas.
 
 ## Open questions
 
 - Off-host repository for pgBackRest: the same place as the restic
-  repository (SFTP/REST), or an S3 bucket elsewhere?
+  repository (SFTP/REST), or an S3 bucket elsewhere? Asked of each
+  organization's owner when they switch C5 on; the code supports both.
 - Recovery targets per environment: how much data loss (RPO) and how long a
   restore (RTO) are acceptable on prod?
 - Should C6 also cover OIDC (a client per sandbox) or keep sharing the
-  app's client, as today?
+  app's client, as today? Keep sharing for C-2; the notify design's
+  *PR previews never reach notify* already says a preview gets no app
+  credentials of its own until a later step.
 - When an organization reaches stage 2, is a second VM with
   standby and failover enough, or does it mean moving to an orchestrator?
