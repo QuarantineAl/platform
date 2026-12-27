@@ -17,6 +17,8 @@ for what is saved and the restore steps.
 | `backup status` | nothing |
 | `backup restore <snapshot\|latest> <dir>` | writes into `<dir>` only |
 | `backup restore-volume <snapshot\|latest> <volume>` | replaces that volume's content |
+| `backup restore-db <database> <snapshot\|latest>` | creates `<database>_restored` |
+| `backup restore-db <database> --swap` | renames `<database>` to `<database>_before_<time>` and `<database>_restored` to `<database>` |
 
 ```bash title="prod VM"
 quarantine backup status
@@ -55,3 +57,6 @@ backup:
 - `run` takes its own lock, so it never blocks a deploy and two runs never overlap.
 - restic and SQLite run from Docker images; nothing is installed on the host.
 - `restore-volume` refuses to run while a container uses the volume.
+- `restore-db` never touches another database. `--swap` refuses while
+  anything is connected to either database, and asks you to type the
+  database name. See [One app's database](../guides/backups.md#one-apps-database).

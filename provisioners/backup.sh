@@ -44,6 +44,8 @@
 #   backup.sh status         <org_root> <env> <secrets>
 #   backup.sh restore        <org_root> <env> <secrets> <snapshot> <dir>
 #   backup.sh restore-volume <org_root> <env> <secrets> <snapshot> <volume>
+#   backup.sh restore-db     <org_root> <env> <secrets> <database> <snapshot>
+#   backup.sh restore-db     <org_root> <env> <secrets> <database> --swap
 
 set -euo pipefail
 
@@ -618,6 +620,98 @@ fi"
   log "volume '${vol}' restored — start its container(s) again"
 }
 
+# Restores one database from a backup, next to the one in use: into
+# <database>_restored, owned by the same role. Nothing else is touched.
+# `--swap` then puts it in place, keeping the old one as
+# <database>_before_<time> until someone drops it.
+do_restore_db() {
+  [[ $# -eq 2 ]] || die "usage: quarantine backup restore-db <database> <snapshot|latest>, then quarantine backup restore-db <database> --swap"
+  local db="$1" what="$2"
+  # Room for "_before_YYYYmmddHHMMSS" within Postgres's 63 characters.
+  [[ "$db" =~ ^[a-z][a-z0-9_]{0,39}$ ]] \
+    || die "invalid database name '${db}' (lower case letters, digits and _, at most 40)"
+  docker inspect "$postgres_container" >/dev/null 2>&1 \
+    || die "postgres container not running: ${postgres_container}"
+  local restored="${db}_restored"
+  if [[ "$what" == --swap ]]; then
+    _swap_restored "$db" "$restored"
+    return
+  fi
+
+  require_ready
+  local -a pick=()
+  mapfile -t pick < <(latest_filter "$what")
+  if ! restic ls "${pick[@]}" "${what}:/staging/postgres/${db}.dump" >/dev/null 2>&1; then
+    if restic ls "${pick[@]}" "${what}:/staging/postgres/dumpall.sql" >/dev/null 2>&1; then
+      die "snapshot '${what}' predates the dumps per database: it holds one dump of every database (see 'Postgres' in docs/site/guides/backups.md)"
+    fi
+    die "database '${db}' is not in snapshot '${what}' (see 'quarantine backup list')"
+  fi
+
+  # The same owner as the database in use, or the role of that name (a
+  # database that is gone, on a new server after `quarantine start`).
+  local owner
+  owner="$(_psql_admin <<SQL
+SELECT coalesce(
+  (SELECT pg_catalog.pg_get_userbyid(datdba) FROM pg_catalog.pg_database WHERE datname = '${db}'),
+  (SELECT rolname FROM pg_catalog.pg_roles WHERE rolname = '${db}'));
+SQL
+)" || die "could not read the owner of database '${db}'"
+  [[ -n "$owner" ]] || die "no database or role named '${db}': restore the roles (globals.sql) or run 'quarantine start' first"
+  [[ "$owner" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "unexpected owner '${owner}' of database '${db}'"
+
+  log "restoring database ${db} from snapshot ${what} into ${restored} (owner ${owner})"
+  _psql_admin >/dev/null <<SQL || die "could not create ${restored}: if it is left from an earlier restore, swap it in (--swap) or drop it"
+CREATE DATABASE "${restored}" OWNER "${owner}";
+REVOKE CONNECT ON DATABASE "${restored}" FROM PUBLIC;
+GRANT CONNECT ON DATABASE "${restored}" TO "${owner}";
+SELECT 'GRANT CONNECT ON DATABASE "${restored}" TO quarantine_monitor'
+WHERE EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'quarantine_monitor')
+\gexec
+SQL
+  if ! restic dump "${pick[@]}" "$what" "/staging/postgres/${db}.dump" \
+      | docker exec -i "$postgres_container" pg_restore -U "${POSTGRES_ADMIN_USER:-postgres}" \
+          -d "$restored" --exit-on-error; then
+    _psql_admin >/dev/null <<<"DROP DATABASE IF EXISTS \"${restored}\" WITH (FORCE);" || true
+    die "restoring ${db} failed; ${restored} was dropped and ${db} is unchanged"
+  fi
+  log "restored into ${restored}; ${db} is unchanged. Look at it, then stop the app and run: quarantine backup restore-db ${db} --swap"
+}
+
+# _swap_restored <database> <restored> — renames both in one transaction.
+# Refuses while anything is connected to either: the app must be stopped.
+_swap_restored() {
+  local db="$1" restored="$2" counts before has_restored has_db connected
+  counts="$(_psql_admin <<SQL
+SELECT (SELECT count(*) FROM pg_catalog.pg_database WHERE datname = '${restored}'),
+       (SELECT count(*) FROM pg_catalog.pg_database WHERE datname = '${db}'),
+       (SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname IN ('${db}', '${restored}'));
+SQL
+)" || die "could not read the databases"
+  IFS='|' read -r has_restored has_db connected <<<"$counts"
+  [[ "$has_restored" == 1 ]] || die "no ${restored} to swap in: run 'quarantine backup restore-db ${db} <snapshot>' first"
+  (( connected == 0 )) \
+    || die "${connected} connection(s) to ${db} or ${restored}: stop the app's containers first (docker ps --filter network=quarantine-db)"
+  before="${db}_before_$(date -u +%Y%m%d%H%M%S)"
+
+  warn "this puts ${restored} in place of ${db}; the current ${db} is kept as ${before}"
+  if [[ "${QUARANTINE_ASSUME_YES:-}" != "true" ]]; then
+    confirm_typed "Type the database name to continue" "$db" || die "confirmation failed — aborted"
+  fi
+  {
+    echo "BEGIN;"
+    [[ "$has_db" == 1 ]] && echo "ALTER DATABASE \"${db}\" RENAME TO \"${before}\";"
+    echo "ALTER DATABASE \"${restored}\" RENAME TO \"${db}\";"
+    echo "COMMIT;"
+  } | _psql_admin >/dev/null || die "the swap failed; nothing was renamed"
+  if [[ "$has_db" == 1 ]]; then
+    log "${db} is the restored copy now; the old one is ${before}. Once the app looks right: docker exec quarantine-postgres psql -U ${POSTGRES_ADMIN_USER:-postgres} -c 'DROP DATABASE \"${before}\"'"
+  else
+    log "${db} is the restored copy now"
+  fi
+  log "start the app's containers again"
+}
+
 case "$mode" in
   init) do_init "$@" ;;
   run) do_run "$@" ;;
@@ -625,5 +719,6 @@ case "$mode" in
   status) do_status "$@" ;;
   restore) do_restore "$@" ;;
   restore-volume) do_restore_volume "$@" ;;
+  restore-db) do_restore_db "$@" ;;
   *) die "unknown mode: ${mode}" ;;
 esac

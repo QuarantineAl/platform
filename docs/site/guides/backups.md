@@ -132,6 +132,29 @@ This replaces everything in the volume with the backup's content, including
 the clean SQLite copies. It refuses to run while a container uses the
 volume, and asks you to type the volume name.
 
+### One app's database
+
+```bash
+quarantine backup restore-db shop latest
+```
+
+This restores `shop` from the backup into a new database, `shop_restored`,
+owned by the same role. `shop` itself, Zitadel and every other app keep
+running unchanged. Look at the copy (for example with
+`docker exec -it quarantine-postgres psql -U postgres -d shop_restored`),
+then put it in place:
+
+```bash
+docker stop quarantine-shop          # every container of the app
+quarantine backup restore-db shop --swap
+docker start quarantine-shop
+```
+
+`--swap` renames `shop` to `shop_before_<time>` and `shop_restored` to
+`shop` in one step. It refuses while anything is connected to either, and
+asks you to type the database name. The old copy stays until you drop it
+(the command prints how).
+
 ### Postgres
 
 Every database, as it was in the backup. Stop the apps that use Postgres
@@ -182,8 +205,9 @@ to adapt it.
    the new VM gets a new SSH key: add it on the backup server first.
    With `vpn: true`, put the VPN folder back now, before any `start`
    (see [VPN: Backups and restore](vpn.md#backups-and-restore)).
-3. Start only Postgres, restore the dump into it (see above), then run
-   `quarantine start`. Restoring Postgres first matters: `secrets.sops.yaml`
+3. Start only Postgres (`docker compose up -d postgres` in the
+   environment), restore every database into it (see
+   [Postgres](#postgres) above), then run `quarantine start`. Restoring Postgres first matters: `secrets.sops.yaml`
    holds a Zitadel token that only the old Zitadel database knows, so a
    start against an empty database is likely to fail.
 4. Stop the apps, restore each volume as above, and `quarantine start` again.
