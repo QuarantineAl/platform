@@ -51,11 +51,28 @@ services:
       - max_slot_wal_keep_size=${POSTGRES_MAX_SLOT_WAL_KEEP_SIZE:?set in defaults.env}
       - -c
       - shared_preload_libraries=pg_stat_statements
+      # WAL archiving for point-in-time recovery (provisioners/backup.sh,
+      # docs/site/guides/point-in-time-recovery.md). Always on, but the
+      # command does nothing until `quarantine backup pitr-init` creates the
+      # spool's `enabled` file: then each finished WAL file is copied to the
+      # spool, and `backup pitr-push` sends it off the server. Switching it
+      # on or off never restarts Postgres. ("pgbackrest" in the path is
+      # what pgBackRest looks for in archive_command.)
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=${POSTGRES_ARCHIVE_TIMEOUT:?set in defaults.env}
+      - -c
+      - 'archive_command=[ -f /var/lib/pgbackrest-spool/enabled ] || exit 0; [ -f /var/lib/pgbackrest-spool/%f ] || { cp %p /var/lib/pgbackrest-spool/%f.part && mv /var/lib/pgbackrest-spool/%f.part /var/lib/pgbackrest-spool/%f; }'
     shm_size: 128mb
     networks:
       - db
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      # For point-in-time recovery: finished WAL files on their way off the
+      # server, and the socket pgBackRest's own container connects through.
+      - postgres-wal-spool:/var/lib/pgbackrest-spool
+      - postgres-socket:/var/run/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_ADMIN_USER:-postgres} -d postgres"]
       interval: 10s
@@ -70,3 +87,5 @@ networks:
 
 volumes:
   postgres-data:
+  postgres-wal-spool:
+  postgres-socket:

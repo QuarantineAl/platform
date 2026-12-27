@@ -6,7 +6,9 @@ sidebar:
 ---
 
 `quarantine backup` saves an environment's data to a place off the VM, every
-night. This page covers setting it up, checking it, and restoring.
+night. This page covers setting it up, checking it, and restoring. To lose
+minutes of Postgres data instead of up to a day, add
+[point-in-time recovery](point-in-time-recovery.md).
 
 ## What is in a backup
 

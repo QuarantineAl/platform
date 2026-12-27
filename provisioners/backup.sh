@@ -36,6 +36,24 @@
 #     keep_monthly: 0
 #     ping_url: https://...        # optional, fetched after each good run
 #     exclude_volumes: ["pr-*"]    # optional, shell patterns
+#     # Optional: point-in-time recovery with pgBackRest, see below.
+#     pitr_repository: s3:s3.eu-central-1.example.com/my-bucket/prod
+#     pitr_s3_region: eu-central-1 # s3 only; default us-east-1
+#     pitr_s3_uri_style: host      # s3 only; "path" for some S3 services
+#     pitr_sftp_port: 22           # sftp only
+#     pitr_retention_days: 14      # full backups (and the WAL to replay them) kept
+#
+# POINT-IN-TIME RECOVERY (opt-in, docs/site/guides/point-in-time-recovery.md)
+#   With backup.pitr_repository set (by `pitr-init`), pgBackRest keeps base
+#   backups of the whole Postgres plus every WAL file in that repository,
+#   encrypted with .core.backup.pitr_cipher_pass, so Postgres can be put
+#   back as it was at any second of the last pitr_retention_days. Postgres
+#   copies each finished WAL file into its spool volume (archive_command in
+#   infra/data/postgres/compose.yaml); `pitr-push`, every minute, sends the
+#   spool off. pgBackRest runs from an image built on the server
+#   (infra/data/pgbackrest/Dockerfile), one container per command. Without
+#   pitr_repository none of this runs, and the nightly dumps above are the
+#   only Postgres backup.
 #
 # Usage:
 #   backup.sh init           <org_root> <env> <secrets> <repository>
@@ -46,6 +64,11 @@
 #   backup.sh restore-volume <org_root> <env> <secrets> <snapshot> <volume>
 #   backup.sh restore-db     <org_root> <env> <secrets> <database> <snapshot>
 #   backup.sh restore-db     <org_root> <env> <secrets> <database> --swap
+#   backup.sh pitr-init      <org_root> <env> <secrets> <repository>
+#   backup.sh pitr-push      <org_root> <env> <secrets>
+#   backup.sh pitr-backup    <org_root> <env> <secrets> [full|diff|auto]
+#   backup.sh pitr-restore   <org_root> <env> <secrets> <latest|"YYYY-MM-DD HH:MM:SS+00">
+#   backup.sh pitr-disable   <org_root> <env> <secrets>
 
 set -euo pipefail
 
@@ -113,7 +136,9 @@ declare -A DEFAULT_KEEP=([daily]=7 [weekly]=4 [monthly]=0)
 
 # Volumes never backed up as raw files: Postgres is dumped instead, SigNoz is
 # telemetry we can lose, and the last one is restic's own cache.
-DEFAULT_EXCLUDES=('*_postgres-data' '*signoz*' 'quarantine-restic-cache')
+# The WAL spool and the socket belong to point-in-time recovery, which keeps
+# its own copy.
+DEFAULT_EXCLUDES=('*_postgres-data' '*_postgres-wal-spool' '*_postgres-socket' '*signoz*' 'quarantine-restic-cache')
 
 # A run older than this many hours makes `status` fail.
 MAX_AGE_HOURS=26
@@ -132,6 +157,9 @@ last_success_file="${backup_dir}/last-success"
 postgres_container="${QUARANTINE_POSTGRES_CONTAINER:-quarantine-postgres}"
 
 repository="$(yq_get "$config_file" '.backup.repository')"
+pitr_repository="$(yq_get "$config_file" '.backup.pitr_repository')"
+pitr_ssh_dir="${QUARANTINE_KEYS_DIR}/pitr-ssh"
+last_pitr_backup_file="${backup_dir}/last-pitr-backup"
 password="$(secrets_get "$plaintext_file" '.core.backup.password')"
 [[ "$password" == CHANGEME* ]] && password=""
 
@@ -320,6 +348,230 @@ for root, _dirs, files in os.walk("/volumes"):
 print("  %d SQLite database(s) copied, %d failed" % (copied, failed))
 sys.exit(1 if failed else 0)
 '
+
+# --- point-in-time recovery: helpers ---------------------------------------
+
+# Where the postgres container keeps what pgBackRest needs. Its image runs
+# Postgres as uid 70 ("postgres"), and so does the pgBackRest image.
+PG_DATA=/var/lib/postgresql/data
+PG_SOCKET=/var/run/postgresql
+SPOOL=/var/lib/pgbackrest-spool
+PG_UID=70
+# Postgres copies a WAL file to the spool, a push sends it and removes it.
+# A lock keeps two pushes (the timer's and a backup's) from overlapping.
+PITR_PUSH_SCRIPT='set -eu
+cd /var/lib/pgbackrest-spool
+exec 9>>.push.lock
+flock 9
+for f in $(ls | grep -v -e "^enabled$" -e "\.part$" | sort); do
+  pgbackrest archive-push "/var/lib/pgbackrest-spool/$f"
+  rm -f "$f"
+done'
+# Run with PITR_PUSH set: pushes every few seconds while a command that
+# waits for WAL (backup, check) runs, then once more.
+PITR_WITH_PUSHER='( while :; do sh -c "$PITR_PUSH" >/dev/null 2>&1 || true; sleep 3; done ) &
+pusher=$!
+rc=0
+"$@" || rc=$?
+kill "$pusher" 2>/dev/null || true
+sh -c "$PITR_PUSH" || rc=1
+exit "$rc"'
+
+# pitr-restore's steps, in the pgBackRest container. Postgres replays the
+# WAL there (the postgres image cannot fetch WAL), and keeps archiving while
+# it does: its new timeline must reach the repository too. Then the
+# recovery settings are removed, so the postgres container starts normally.
+read -r -d '' PITR_RESTORE_SCRIPT <<'SCRIPT' || true
+set -eu
+if [ "$PITR_TYPE" = time ]; then
+  pgbackrest restore --delta --type=time "--target=$PITR_TARGET" --target-action=promote
+else
+  pgbackrest restore --delta --type=default
+fi
+cat >> "$PGBACKREST_PG1_PATH/postgresql.auto.conf" <<'CONF'
+archive_mode = 'on'
+archive_command = '[ -f /var/lib/pgbackrest-spool/enabled ] || exit 0; [ -f /var/lib/pgbackrest-spool/%f ] || { cp %p /var/lib/pgbackrest-spool/%f.part && mv /var/lib/pgbackrest-spool/%f.part /var/lib/pgbackrest-spool/%f; }'
+CONF
+if ! pg_ctl -D "$PGBACKREST_PG1_PATH" -w -t 86400 -l /tmp/recovery.log start \
+    -o "-c listen_addresses= -c unix_socket_directories=/tmp -c max_connections=$PITR_MAX_CONNECTIONS"; then
+  tail -n 30 /tmp/recovery.log >&2
+  exit 1
+fi
+until [ "$(psql -h /tmp -U "$PGBACKREST_PG1_USER" -d postgres -Atc 'SELECT pg_is_in_recovery()')" = f ]; do
+  sleep 2
+done
+psql -h /tmp -U "$PGBACKREST_PG1_USER" -d postgres -v ON_ERROR_STOP=1 -q <<'SQL'
+ALTER SYSTEM RESET archive_mode;
+ALTER SYSTEM RESET archive_command;
+ALTER SYSTEM RESET restore_command;
+ALTER SYSTEM RESET recovery_target;
+ALTER SYSTEM RESET recovery_target_time;
+ALTER SYSTEM RESET recovery_target_action;
+ALTER SYSTEM RESET recovery_target_timeline;
+SQL
+pg_ctl -D "$PGBACKREST_PG1_PATH" -w -t 600 stop -m fast
+SCRIPT
+
+require_pitr() {
+  [[ -n "$pitr_repository" ]] \
+    || die "point-in-time recovery is off: run 'quarantine backup pitr-init <repository>' first"
+  docker inspect "$postgres_container" >/dev/null 2>&1 \
+    || die "postgres container not running: ${postgres_container}"
+}
+
+# _pg_volume <path> — the volume the postgres container mounts at <path>.
+_pg_volume() {
+  docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$1\"}}{{.Name}}{{end}}{{end}}" "$postgres_container"
+}
+
+# pitr_image — prints the pgBackRest image for the running Postgres image,
+# building it first when it is missing (a new server, a Postgres upgrade).
+pitr_image() {
+  local base name tag
+  base="$(docker inspect -f '{{.Config.Image}}' "$postgres_container")" \
+    || die "postgres container not running: ${postgres_container}"
+  name="${base##*/}"
+  tag="latest"; [[ "$name" == *:* ]] && tag="${name#*:}"
+  tag="quarantine-pgbackrest:$(printf '%s' "$tag" | tr -c 'A-Za-z0-9_.-' '-')"
+  if ! docker image inspect "$tag" >/dev/null 2>&1; then
+    log "building ${tag}: pgBackRest on ${base}"
+    docker build -q --build-arg "POSTGRES_IMAGE=${base}" -t "$tag" "${CORE_ROOT}/infra/data/pgbackrest" >&2 \
+      || die "could not build ${tag}"
+  fi
+  printf '%s\n' "$tag"
+}
+
+# pitr_env — exports pgBackRest's settings (PGBACKREST_<OPTION>, which it
+# reads like its config file) from the host config and the secrets, and
+# lists their names in PITR_ENV_NAMES for `docker run -e`. Secrets travel
+# as environment variables, never on a command line or in a file.
+PITR_ENV_NAMES=()
+_pitr_set() { export "PGBACKREST_$1=$2"; PITR_ENV_NAMES+=("PGBACKREST_$1"); }
+pitr_env() {
+  local cipher days rest endpoint bucket path region style key secret user host port
+  PITR_ENV_NAMES=(PITR_PUSH PITR_TYPE PITR_TARGET PITR_MAX_CONNECTIONS)
+  export PITR_PUSH="$PITR_PUSH_SCRIPT"
+  cipher="$(secrets_get "$plaintext_file" '.core.backup.pitr_cipher_pass')"
+  [[ -n "$cipher" && "$cipher" != CHANGEME* ]] \
+    || die "no .core.backup.pitr_cipher_pass in secrets.sops.yaml: run 'quarantine backup pitr-init <repository>'"
+  days="$(yq_get "$config_file" '.backup.pitr_retention_days')"
+  days="${days:-14}"
+  [[ "$days" =~ ^[1-9][0-9]{0,3}$ ]] || die "backup.pitr_retention_days must be a number of days, got '${days}'"
+  _pitr_set STANZA quarantine
+  _pitr_set PG1_PATH "$PG_DATA"
+  _pitr_set PG1_SOCKET_PATH "$PG_SOCKET"
+  _pitr_set PG1_USER "${POSTGRES_ADMIN_USER:-postgres}"
+  _pitr_set REPO1_CIPHER_TYPE aes-256-cbc
+  _pitr_set REPO1_CIPHER_PASS "$cipher"
+  _pitr_set REPO1_RETENTION_FULL_TYPE time
+  _pitr_set REPO1_RETENTION_FULL "$days"
+  _pitr_set START_FAST y
+  _pitr_set LOG_LEVEL_CONSOLE warn
+  _pitr_set LOG_LEVEL_FILE off
+  _pitr_set LOCK_PATH /tmp/pgbackrest
+  case "$pitr_repository" in
+    s3:*)
+      # s3:<endpoint>/<bucket>[/<path>], like restic's s3: addresses.
+      rest="${pitr_repository#s3:}"; rest="${rest#https://}"
+      [[ "$rest" =~ ^([A-Za-z0-9.:-]+)/([a-z0-9][a-z0-9.-]{1,62})(/[A-Za-z0-9._/-]*)?$ ]] \
+        || die "backup.pitr_repository: expected s3:<endpoint>/<bucket>[/<path>], got '${pitr_repository}'"
+      endpoint="${BASH_REMATCH[1]}"; bucket="${BASH_REMATCH[2]}"; path="${BASH_REMATCH[3]:-/${env}}"
+      region="$(yq_get "$config_file" '.backup.pitr_s3_region')"
+      style="$(yq_get "$config_file" '.backup.pitr_s3_uri_style')"
+      key="$(secrets_get "$plaintext_file" '.core.backup.pitr_s3_key')"
+      secret="$(secrets_get "$plaintext_file" '.core.backup.pitr_s3_key_secret')"
+      [[ -n "$key" && -n "$secret" && "$key" != CHANGEME* && "$secret" != CHANGEME* ]] \
+        || die "no .core.backup.pitr_s3_key / pitr_s3_key_secret in secrets.sops.yaml (see docs/site/guides/point-in-time-recovery.md)"
+      _pitr_set REPO1_TYPE s3
+      _pitr_set REPO1_S3_ENDPOINT "$endpoint"
+      _pitr_set REPO1_S3_BUCKET "$bucket"
+      _pitr_set REPO1_S3_REGION "${region:-us-east-1}"
+      _pitr_set REPO1_S3_URI_STYLE "${style:-host}"
+      _pitr_set REPO1_S3_KEY "$key"
+      _pitr_set REPO1_S3_KEY_SECRET "$secret"
+      _pitr_set REPO1_PATH "$path"
+      ;;
+    sftp:*)
+      # sftp:<user>@<host>:/<path>, like restic's sftp: addresses.
+      [[ "${pitr_repository#sftp:}" =~ ^([a-z_][a-z0-9_.-]*)@([A-Za-z0-9.-]+):(/[A-Za-z0-9._/-]*)$ ]] \
+        || die "backup.pitr_repository: expected sftp:<user>@<host>:/<path>, got '${pitr_repository}'"
+      user="${BASH_REMATCH[1]}"; host="${BASH_REMATCH[2]}"; path="${BASH_REMATCH[3]}"
+      port="$(yq_get "$config_file" '.backup.pitr_sftp_port')"
+      port="${port:-22}"
+      [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || die "backup.pitr_sftp_port must be a port number, got '${port}'"
+      _pitr_set REPO1_TYPE sftp
+      _pitr_set REPO1_SFTP_HOST "$host"
+      _pitr_set REPO1_SFTP_HOST_PORT "$port"
+      _pitr_set REPO1_SFTP_HOST_USER "$user"
+      _pitr_set REPO1_SFTP_PRIVATE_KEY_FILE /ssh/id_ed25519
+      _pitr_set REPO1_SFTP_PUBLIC_KEY_FILE /ssh/id_ed25519.pub
+      # Only the host key pitr-init recorded is accepted.
+      _pitr_set REPO1_SFTP_HOST_KEY_CHECK_TYPE strict
+      _pitr_set REPO1_SFTP_KNOWN_HOST /ssh/known_hosts
+      _pitr_set REPO1_PATH "$path"
+      ;;
+    /*)
+      # A path on this host (another disk): mounted at /repo.
+      _pitr_set REPO1_TYPE posix
+      _pitr_set REPO1_PATH /repo
+      ;;
+    *) die "backup.pitr_repository must be s3:<endpoint>/<bucket>[/<path>], sftp:<user>@<host>:/<path> or an absolute path, got '${pitr_repository}'" ;;
+  esac
+}
+
+# pitr_run [--data-rw] <script> [args...] — runs the sh script in a
+# pgBackRest container as postgres, with the postgres container's data
+# (read-only unless --data-rw), spool and socket, and pitr_env's settings.
+# Call pitr_env first.
+pitr_run() {
+  local data_mode=ro image data spool socket name
+  [[ "${1:-}" == --data-rw ]] && { data_mode=rw; shift; }
+  image="$(pitr_image)"
+  data="$(_pg_volume "$PG_DATA")"
+  spool="$(_pg_volume "$SPOOL")"
+  socket="$(_pg_volume "$PG_SOCKET")"
+  [[ -n "$data" && -n "$spool" && -n "$socket" ]] \
+    || die "the postgres container has no WAL spool or socket volume yet: run 'quarantine start' with this release first"
+  local -a args=(run --rm -i --user postgres --hostname "quarantine-${env}"
+    -v "${data}:${PG_DATA}:${data_mode}" -v "${spool}:${SPOOL}" -v "${socket}:${PG_SOCKET}")
+  [[ "$pitr_repository" == /* ]] && args+=(-v "${pitr_repository}:/repo")
+  [[ "$pitr_repository" == sftp:* ]] && args+=(-v "${pitr_ssh_dir}:/ssh:ro")
+  for name in "${PITR_ENV_NAMES[@]}"; do args+=(-e "$name"); done
+  docker "${args[@]}" "$image" sh -c "$1" sh "${@:2}"
+}
+
+# _secret_put <key> <value> — stores a new secret in secrets.sops.yaml and
+# in this run's plaintext copy.
+_secret_put() {
+  secrets_set "$org_root" "$env" "$1" "$2"
+  V="$2" yq -i "${1} = strenv(V)" "$plaintext_file"
+}
+
+# _install_unit <name> <description> <command args> <timer lines...> — a
+# systemd service running `quarantine <command args>`, and its timer.
+_install_unit() {
+  local name="$1" description="$2" command="$3"; shift 3
+  cat > "/etc/systemd/system/${name}.service" <<EOF
+[Unit]
+Description=${description} (${env})
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=QUARANTINE_CONFIG_FILE=${config_file}
+ExecStart=/usr/local/bin/quarantine ${command}
+EOF
+  {
+    printf '[Unit]\nDescription=%s\n\n[Timer]\n' "$description"
+    printf '%s\n' "$@"
+    printf '\n[Install]\nWantedBy=timers.target\n'
+  } > "/etc/systemd/system/${name}.timer"
+}
+
+_has_systemd() {
+  [[ -d /run/systemd/system && "$(id -u)" == "0" ]]
+}
 
 # --- init ------------------------------------------------------------------
 
@@ -525,20 +777,58 @@ do_list() {
   restic snapshots --tag "$env"
 }
 
+# _iso_to_epoch <YYYY-MM-DDTHH:MM:SSZ> — GNU date first, BSD date (macOS)
+# as the fallback.
+_iso_to_epoch() {
+  date -u -d "$1" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$1" +%s
+}
+
+# WAL waiting in the spool longer than this makes `status` fail: the
+# pushes, every minute, are failing.
+MAX_SPOOL_WAIT_MINUTES=15
+
 do_status() {
   require_ready
   if [[ ! -f "$last_success_file" ]]; then
     die "no successful backup recorded on this host"
   fi
-  local last now then_s age_hours
+  local last now age_hours oldest wait_s
+  local -a problems=()
   last="$(cat "$last_success_file")"
   now="$(date -u +%s)"
-  # GNU date first, BSD date (macOS) as the fallback.
-  then_s="$(date -u -d "$last" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$last" +%s)"
-  age_hours=$(( (now - then_s) / 3600 ))
+  age_hours=$(( (now - $(_iso_to_epoch "$last")) / 3600 ))
   printf 'last successful backup: %s (%s hour(s) ago)\n' "$last" "$age_hours"
   printf 'repository: %s\n' "$repository"
-  (( age_hours <= MAX_AGE_HOURS )) || die "last successful backup is older than ${MAX_AGE_HOURS} hours"
+  (( age_hours <= MAX_AGE_HOURS )) || problems+=("last successful backup is older than ${MAX_AGE_HOURS} hours")
+
+  if [[ -n "$pitr_repository" ]]; then
+    printf 'point-in-time recovery: %s\n' "$pitr_repository"
+    if ! docker exec "$postgres_container" test -f "${SPOOL}/enabled"; then
+      problems+=("WAL archiving is off (no ${SPOOL}/enabled): run 'quarantine backup pitr-init ${pitr_repository}'")
+    fi
+    # The oldest WAL file still waiting to be sent, and for how long.
+    oldest="$(docker exec "$postgres_container" sh -c \
+      "cd ${SPOOL} && ls | grep -v -e '^enabled\$' -e '\\.part\$' | sort | head -n 1" 2>/dev/null || true)"
+    if [[ -n "$oldest" ]]; then
+      wait_s="$(docker exec "$postgres_container" sh -c "echo \$(( \$(date +%s) - \$(stat -c %Y '${SPOOL}/${oldest}') ))" 2>/dev/null || echo 0)"
+      printf 'WAL waiting to be sent since: %s minute(s)\n' "$(( wait_s / 60 ))"
+      (( wait_s <= MAX_SPOOL_WAIT_MINUTES * 60 )) \
+        || problems+=("WAL has waited more than ${MAX_SPOOL_WAIT_MINUTES} minutes to be sent: pitr-push is failing (journalctl -u quarantine-pitr-push)")
+    fi
+    if [[ -f "$last_pitr_backup_file" ]]; then
+      last="$(cat "$last_pitr_backup_file")"
+      age_hours=$(( (now - $(_iso_to_epoch "$last")) / 3600 ))
+      printf 'last base backup: %s (%s hour(s) ago)\n' "$last" "$age_hours"
+      (( age_hours <= MAX_AGE_HOURS )) || problems+=("last base backup is older than ${MAX_AGE_HOURS} hours")
+    else
+      problems+=("no base backup recorded on this host: run 'quarantine backup pitr-backup full'")
+    fi
+  fi
+
+  (( ${#problems[@]} == 0 )) && return 0
+  local p
+  for p in "${problems[@]}"; do warn "$p"; done
+  die "backup status: ${#problems[@]} problem(s)"
 }
 
 # --- restore ---------------------------------------------------------------
@@ -712,6 +1002,187 @@ SQL
   log "start the app's containers again"
 }
 
+# --- point-in-time recovery: commands --------------------------------------
+
+# One-time setup: the repository, the encryption password, the stanza
+# (pgBackRest's name for this Postgres), archiving on, and the timers. The
+# first full backup is left to the operator (`pitr-backup full`).
+do_pitr_init() {
+  [[ $# -eq 1 ]] || die "usage: quarantine backup pitr-init <repository>   (s3:<endpoint>/<bucket>[/<path>], sftp:<user>@<host>:/<path>, or a path on another disk)"
+  acquire_lock "$org_root" "${env}-backup"
+  docker inspect "$postgres_container" >/dev/null 2>&1 \
+    || die "postgres container not running: ${postgres_container}"
+  pitr_repository="$1"
+  mkdir -p "$backup_dir"
+  chmod 700 "$backup_dir"
+
+  if [[ -z "$(secrets_get "$plaintext_file" '.core.backup.pitr_cipher_pass')" ]]; then
+    log "generating the encryption password (.core.backup.pitr_cipher_pass)"
+    _secret_put '.core.backup.pitr_cipher_pass' "$(gen_password 64)"
+    warn "secrets.sops.yaml changed on this host — commit it through a PR before the next deploy"
+  fi
+  case "$pitr_repository" in
+    s3:*)
+      # The key comes from the environment of this one command, so it is
+      # never typed on a command line (docs/site/guides/point-in-time-recovery.md).
+      if [[ -z "$(secrets_get "$plaintext_file" '.core.backup.pitr_s3_key')" ]]; then
+        [[ -n "${PITR_S3_KEY:-}" && -n "${PITR_S3_KEY_SECRET:-}" ]] \
+          || die "set PITR_S3_KEY and PITR_S3_KEY_SECRET for this command: the S3 key is stored in secrets.sops.yaml"
+        _secret_put '.core.backup.pitr_s3_key' "$PITR_S3_KEY"
+        _secret_put '.core.backup.pitr_s3_key_secret' "$PITR_S3_KEY_SECRET"
+        warn "secrets.sops.yaml changed on this host — commit it through a PR before the next deploy"
+      fi
+      ;;
+    sftp:*)
+      require_cmd ssh-keygen ssh-keyscan
+      mkdir -p "$pitr_ssh_dir"
+      chmod 700 "$pitr_ssh_dir"
+      [[ -f "${pitr_ssh_dir}/id_ed25519" ]] \
+        || ssh-keygen -q -t ed25519 -N '' -C "quarantine-pitr-${env}" -f "${pitr_ssh_dir}/id_ed25519"
+      ;;
+    /*)
+      mkdir -p "$pitr_repository"
+      chown "${PG_UID}:${PG_UID}" "$pitr_repository"
+      chmod 700 "$pitr_repository"
+      ;;
+  esac
+  pitr_env
+  if [[ "$pitr_repository" == sftp:* ]]; then
+    # The server's key as seen now is the one accepted from then on.
+    if [[ ! -s "${pitr_ssh_dir}/known_hosts" ]]; then
+      ssh-keyscan -p "$PGBACKREST_REPO1_SFTP_HOST_PORT" "$PGBACKREST_REPO1_SFTP_HOST" > "${pitr_ssh_dir}/known_hosts" 2>/dev/null \
+        || die "could not reach ${PGBACKREST_REPO1_SFTP_HOST}:${PGBACKREST_REPO1_SFTP_HOST_PORT} for its host key"
+    fi
+    chown -R "${PG_UID}:${PG_UID}" "$pitr_ssh_dir"
+    log "SSH public key for the backup server (add it to ${PGBACKREST_REPO1_SFTP_HOST_USER}'s authorized_keys there, then run pitr-init again):"
+    cat "${pitr_ssh_dir}/id_ed25519.pub" >&2
+  fi
+  yq_set_inplace "$config_file" '.backup.pitr_repository' "$pitr_repository"
+
+  log "switching WAL archiving on"
+  docker exec -u 0 "$postgres_container" chown postgres:postgres "$SPOOL"
+  docker exec -u postgres "$postgres_container" touch "${SPOOL}/enabled"
+  # check waits until a WAL file reaches the repository.
+  if ! pitr_run "set -e
+pgbackrest stanza-create
+${PITR_WITH_PUSHER}" pgbackrest check; then
+    docker exec -u postgres "$postgres_container" sh -c "rm -f ${SPOOL}/enabled; cd ${SPOOL} && rm -f 0* *.part *.history *.backup" || true
+    yq -i 'del(.backup.pitr_repository)' "$config_file"
+    die "point-in-time recovery is NOT on: see the error above, then run 'quarantine backup pitr-init ${pitr_repository}' again"
+  fi
+  log "WAL now goes to ${pitr_repository}"
+
+  if _has_systemd; then
+    _install_unit quarantine-pitr-push "quarantine: send WAL off the server" "backup pitr-push" \
+      'OnBootSec=2min' 'OnUnitActiveSec=1min' 'AccuracySec=10s'
+    _install_unit quarantine-pitr-backup "quarantine: base backup for point-in-time recovery" "backup pitr-backup" \
+      'OnCalendar=*-*-* 03:15:00' 'RandomizedDelaySec=15min' 'Persistent=true'
+    systemctl daemon-reload
+    systemctl enable --now quarantine-pitr-push.timer quarantine-pitr-backup.timer >/dev/null
+    log "scheduled: WAL every minute, a base backup every night (systemctl list-timers 'quarantine-pitr-*')"
+  else
+    warn "no systemd here (or not root) — schedule 'quarantine backup pitr-push' every minute and 'quarantine backup pitr-backup' every night yourself"
+  fi
+  log "next: take the first full backup now (quarantine backup pitr-backup full), then run quarantine backup drill"
+}
+
+# Sends the WAL files waiting in the spool to the repository.
+do_pitr_push() {
+  [[ $# -eq 0 ]] || die "usage: quarantine backup pitr-push"
+  require_pitr
+  pitr_env
+  pitr_run "$PITR_PUSH_SCRIPT" || die "could not send WAL to ${pitr_repository}: it waits in the spool until a push works"
+}
+
+# A base backup: full once a week (auto, the default), a differential one
+# (what changed since the last full) the other nights.
+do_pitr_backup() {
+  [[ $# -le 1 ]] || die "usage: quarantine backup pitr-backup [full|diff|auto]"
+  local type="${1:-auto}" info last_full now
+  [[ "$type" =~ ^(full|diff|auto)$ ]] || die "usage: quarantine backup pitr-backup [full|diff|auto]"
+  require_pitr
+  acquire_lock "$org_root" "${env}-pitr-backup"
+  pitr_env
+  if [[ "$type" == auto ]]; then
+    info="$(pitr_run 'pgbackrest info --output=json')" || die "could not read the backups in ${pitr_repository}"
+    last_full="$(yq -p json '([.[0].backup[]? | select(.type == "full") | .timestamp.stop] | max) // 0' <<<"$info")"
+    now="$(date +%s)"
+    type="diff"
+    (( now - last_full >= 6 * 86400 + 12 * 3600 )) && type=full
+  fi
+  log "taking a ${type} base backup"
+  pitr_run "$PITR_WITH_PUSHER" pgbackrest backup "--type=${type}" \
+    || die "the ${type} base backup failed"
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$last_pitr_backup_file"
+  log "base backup done"
+}
+
+# Puts the whole Postgres back as it was at <target>. Every database goes
+# back, Zitadel's included: the operator types the environment name.
+do_pitr_restore() {
+  [[ $# -eq 1 ]] || die 'usage: quarantine backup pitr-restore <latest|"YYYY-MM-DD HH:MM:SS+00">'
+  local target="$1" type max_conn health i
+  if [[ "$target" == latest ]]; then
+    type="default"
+  elif [[ "$target" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}(:?[0-9]{2})?$ ]]; then
+    type="time"
+  else
+    die "the time must be like \"2026-12-24 15:04:05+00\" (with its offset from UTC), or latest"
+  fi
+  require_pitr
+  acquire_lock "$org_root" "${env}-backup"
+  pitr_env
+  # Recovery needs at least the connections the server had.
+  max_conn="$(docker inspect -f '{{json .Config.Cmd}}' "$postgres_container" \
+    | grep -o 'max_connections=[0-9]*' | head -n 1 | cut -d= -f2)"
+  max_conn="${max_conn:-100}"
+
+  warn "this puts EVERY database back as it was at ${target}: Zitadel and every app. What was written after that is gone."
+  warn "To get one app's database back instead, use 'quarantine backup restore-db'."
+  if [[ "${QUARANTINE_ASSUME_YES:-}" != "true" ]]; then
+    confirm_typed "Type the environment name to continue" "$env" || die "confirmation failed — aborted"
+  fi
+
+  log "sending the last WAL files"
+  pitr_run "$PITR_PUSH_SCRIPT" || warn "could not send the last WAL files: what they hold cannot be restored"
+  log "stopping ${postgres_container}"
+  docker stop -t 60 "$postgres_container" >/dev/null
+  # Replays in the pgBackRest container: the postgres image cannot fetch
+  # WAL. The restored server keeps archiving (its new timeline must reach
+  # the repository too), then the recovery settings are removed again.
+  log "restoring (this takes as long as copying the data plus replaying the WAL)"
+  if ! PITR_TYPE="$type" PITR_TARGET="$target" PITR_MAX_CONNECTIONS="$max_conn" \
+      pitr_run --data-rw "$PITR_RESTORE_SCRIPT"; then
+    die "the restore failed and ${postgres_container} is stopped. A time after the newest WAL cannot be reached: try an earlier one, or latest"
+  fi
+  log "starting ${postgres_container}"
+  docker start "$postgres_container" >/dev/null
+  for (( i = 0; i < 60; i++ )); do
+    health="$(docker inspect -f '{{.State.Health.Status}}' "$postgres_container" 2>/dev/null || true)"
+    [[ "$health" == healthy ]] && break
+    sleep 2
+  done
+  [[ "$health" == healthy ]] || die "${postgres_container} did not become healthy: docker logs ${postgres_container}"
+  log "Postgres is back as it was at ${target}"
+  log "next: restart the apps (docker restart \$(docker ps -q --filter network=quarantine-db)), then take a full backup: quarantine backup pitr-backup full"
+}
+
+# Switches point-in-time recovery off. The repository keeps its backups.
+do_pitr_disable() {
+  [[ $# -eq 0 ]] || die "usage: quarantine backup pitr-disable"
+  require_pitr
+  acquire_lock "$org_root" "${env}-backup"
+  docker exec -u postgres "$postgres_container" rm -f "${SPOOL}/enabled"
+  docker exec -u postgres "$postgres_container" sh -c "cd ${SPOOL} && rm -f 0* *.part *.history *.backup" || true
+  if _has_systemd; then
+    systemctl disable --now quarantine-pitr-push.timer quarantine-pitr-backup.timer >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/quarantine-pitr-{push,backup}.{service,timer}
+    systemctl daemon-reload
+  fi
+  yq -i 'del(.backup.pitr_repository)' "$config_file"
+  log "point-in-time recovery is off; the backups in ${pitr_repository} stay until you delete them"
+}
+
 case "$mode" in
   init) do_init "$@" ;;
   run) do_run "$@" ;;
@@ -720,5 +1191,10 @@ case "$mode" in
   restore) do_restore "$@" ;;
   restore-volume) do_restore_volume "$@" ;;
   restore-db) do_restore_db "$@" ;;
+  pitr-init) do_pitr_init "$@" ;;
+  pitr-push) do_pitr_push "$@" ;;
+  pitr-backup) do_pitr_backup "$@" ;;
+  pitr-restore) do_pitr_restore "$@" ;;
+  pitr-disable) do_pitr_disable "$@" ;;
   *) die "unknown mode: ${mode}" ;;
 esac

@@ -16,11 +16,27 @@ export STUB_LOG="$base/docker.log" STUB_BASE="$base"
 # database's owner), $COUNTS (what a swap finds), $FAIL_RESTORE and $NO_PG
 # (no postgres container). restic finds the paths in $SNAP_FILES, and an
 # upload copies what it would send, so the test can look at it.
+# For point-in-time recovery: the postgres container's mounts (none with
+# $NO_SPOOL), image and command; $IMAGE_BUILT (the pgBackRest image
+# exists), $FAIL_PITR (a pgBackRest container fails), $PITR_INFO
+# (`pgbackrest info`), $SPOOL_ENABLED, $SPOOL_OLDEST and $SPOOL_WAIT.
 cat > "$stubs/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_LOG"
 case "$1" in
-  inspect) [[ -z "${NO_PG:-}" ]]; exit ;;
+  inspect)
+    [[ -z "${NO_PG:-}" ]] || exit 1
+    case "$*" in
+      *'.Destination "/var/lib/postgresql/data"'*) echo "quarantine-dev_postgres-data" ;;
+      *'.Destination "/var/lib/pgbackrest-spool"'*) [[ -n "${NO_SPOOL:-}" ]] || echo "quarantine-dev_postgres-wal-spool" ;;
+      *'.Destination "/var/run/postgresql"'*) [[ -n "${NO_SPOOL:-}" ]] || echo "quarantine-dev_postgres-socket" ;;
+      *'.Config.Image'*) echo "postgres:17.12-alpine" ;;
+      *'.Config.Cmd'*) echo '["postgres","-c","max_connections=150","-c","shared_buffers=256MB"]' ;;
+      *'.State.Health.Status'*) echo healthy ;;
+    esac
+    exit 0 ;;
+  image) [[ -n "${IMAGE_BUILT:-}" ]]; exit ;;
+  build|stop|start) exit 0 ;;
   volume) exit 0 ;;
   exec)
     args="$*"
@@ -37,6 +53,9 @@ case "$1" in
       [[ -z "${FAIL_RESTORE:-}" ]]; exit
     fi
     if [[ "$args" == *"pg_dumpall"* ]]; then echo "-- roles"; exit 0; fi
+    if [[ "$args" == *"test -f /var/lib/pgbackrest-spool/enabled"* ]]; then [[ -n "${SPOOL_ENABLED:-}" ]]; exit; fi
+    if [[ "$args" == *"ls | grep"* ]]; then printf '%s\n' "${SPOOL_OLDEST:-}"; exit 0; fi
+    if [[ "$args" == *"stat -c"* ]]; then printf '%s\n' "${SPOOL_WAIT:-0}"; exit 0; fi
     if [[ "$args" == *"pg_dump "* ]]; then
       db="${args##* -d }"
       [[ "$db" == "${FAIL_DUMP:-}" ]] && exit 1
@@ -45,6 +64,16 @@ case "$1" in
     exit 0 ;;
   run)
     args="$*"
+    if [[ "$args" == *"quarantine-pgbackrest:"* ]]; then
+      printf -- '--- PITR ENV repo=%s path=%s endpoint=%s bucket=%s region=%s style=%s key=%s cipher=%s type=%s target=%s maxconn=%s\n' \
+        "${PGBACKREST_REPO1_TYPE:-}" "${PGBACKREST_REPO1_PATH:-}" "${PGBACKREST_REPO1_S3_ENDPOINT:-}" \
+        "${PGBACKREST_REPO1_S3_BUCKET:-}" "${PGBACKREST_REPO1_S3_REGION:-}" "${PGBACKREST_REPO1_S3_URI_STYLE:-}" \
+        "${PGBACKREST_REPO1_S3_KEY:-}" "${PGBACKREST_REPO1_CIPHER_PASS:+set}" "${PITR_TYPE:-}" "${PITR_TARGET:-}" \
+        "${PITR_MAX_CONNECTIONS:-}" >> "$STUB_LOG"
+      [[ -z "${FAIL_PITR:-}" ]] || exit 1
+      [[ "$args" == *"pgbackrest info"* ]] && printf '%s\n' "${PITR_INFO:-[]}"
+      exit 0
+    fi
     if [[ "$args" == *" ls "* ]]; then
       path="${args##*:}"
       [[ " ${SNAP_FILES:-} " == *" ${path} "* ]]; exit
@@ -151,3 +180,114 @@ COUNTS='1|0|0' QUARANTINE_ASSUME_YES=true backup restore-db shop --swap >/dev/nu
 sql="$(cat "$STUB_LOG")"
 [[ "$sql" != *'RENAME TO "shop_before_'* ]] || fail "nothing to keep when shop does not exist"
 assert_contains "$sql" 'ALTER DATABASE "shop_restored" RENAME TO "shop";' "the copy becomes shop"
+
+# --- point-in-time recovery --------------------------------------------------
+# Off by default: nothing about pgBackRest runs.
+reset
+DBS=$'shop\n' backup run >/dev/null 2>&1 || fail "backup run fails without pitr_repository"
+[[ "$(cat "$STUB_LOG")" != *pgbackrest* ]] || fail "no pgBackRest without pitr_repository"
+out="$(backup pitr-push 2>&1)" && fail "pitr-push works without pitr_repository"
+assert_contains "$out" "point-in-time recovery is off" "says how to switch it on"
+
+# pitr-init with a path on another disk (the encryption password already in
+# the secrets): builds the image, switches archiving on, creates the stanza
+# and checks that WAL reaches the repository.
+printf 'core:\n  backup:\n    password: testpassword\n    pitr_cipher_pass: cipher-SECRET-1\n    pitr_s3_key: AKIDTEST\n    pitr_s3_key_secret: s3-SECRET-2\n' > "$secrets"
+pitr_repo="$base/pitr-repo"
+reset
+out="$(backup pitr-init "$pitr_repo" 2>&1)" || fail "pitr-init fails: $out"
+log="$(cat "$STUB_LOG")"
+assert_contains "$log" "build -q --build-arg POSTGRES_IMAGE=postgres:17.12-alpine -t quarantine-pgbackrest:17.12-alpine $root/infra/data/pgbackrest" \
+  "builds pgBackRest on the server's own Postgres image"
+assert_contains "$log" "exec -u 0 quarantine-postgres chown postgres:postgres /var/lib/pgbackrest-spool" "the spool belongs to postgres"
+assert_contains "$log" "exec -u postgres quarantine-postgres touch /var/lib/pgbackrest-spool/enabled" "switches archiving on"
+assert_contains "$log" "pgbackrest stanza-create" "creates the stanza"
+assert_contains "$log" "pgbackrest check" "and checks that WAL reaches the repository"
+assert_contains "$log" "-v quarantine-dev_postgres-data:/var/lib/postgresql/data:ro" "reads the data, read-only"
+assert_contains "$log" "-v quarantine-dev_postgres-wal-spool:/var/lib/pgbackrest-spool -v quarantine-dev_postgres-socket:/var/run/postgresql" "with the spool and the socket"
+assert_contains "$log" "-v ${pitr_repo}:/repo" "a local repository is mounted"
+assert_contains "$log" "repo=posix path=/repo" "as a posix repository"
+assert_contains "$log" "cipher=set" "encrypted with the password from the secrets"
+[[ "$log" != *cipher-SECRET-1* ]] || fail "the encryption password is never on a command line"
+assert_eq "$pitr_repo" "$(yq '.backup.pitr_repository' "$config")" "the repository is saved in the host config"
+
+# A failed check leaves archiving off and the config as it was.
+yq -i 'del(.backup.pitr_repository)' "$config"
+reset
+out="$(FAIL_PITR=1 IMAGE_BUILT=1 backup pitr-init "$pitr_repo" 2>&1)" && fail "pitr-init succeeds although the check failed"
+assert_contains "$out" "point-in-time recovery is NOT on" "says it is not on"
+assert_contains "$(cat "$STUB_LOG")" "rm -f /var/lib/pgbackrest-spool/enabled" "archiving goes off again"
+assert_eq "null" "$(yq '.backup.pitr_repository' "$config")" "and the repository is not saved"
+# Before `quarantine start` with this release there is no spool volume.
+reset
+out="$(NO_SPOOL=1 IMAGE_BUILT=1 backup pitr-init "$pitr_repo" 2>&1)" && fail "pitr-init without a spool volume succeeds"
+assert_contains "$out" "run 'quarantine start' with this release first" "says to run start first"
+
+# s3: addresses, with the key from the secrets.
+yq -i '.backup.pitr_repository = "s3:https://s3.eu-central-1.example.com/my-bucket/prod" | .backup.pitr_s3_region = "eu-central-1"' "$config"
+reset
+IMAGE_BUILT=1 backup pitr-push >/dev/null 2>&1 || fail "pitr-push to s3 fails"
+log="$(cat "$STUB_LOG")"
+assert_contains "$log" "repo=s3 path=/prod endpoint=s3.eu-central-1.example.com bucket=my-bucket region=eu-central-1 style=host key=AKIDTEST" \
+  "s3:<endpoint>/<bucket>/<path> becomes pgBackRest's settings"
+[[ "$log" != *s3-SECRET-2* ]] || fail "the S3 secret is never on a command line"
+assert_contains "$log" 'pgbackrest archive-push "/var/lib/pgbackrest-spool/$f"' "pushes what waits in the spool"
+yq -i '.backup.pitr_repository = "s3:my-bucket"' "$config"
+out="$(IMAGE_BUILT=1 backup pitr-push 2>&1)" && fail "a malformed s3: address is accepted"
+assert_contains "$out" "expected s3:<endpoint>/<bucket>[/<path>]" "says what an s3: address looks like"
+yq -i ".backup.pitr_repository = \"${pitr_repo}\"" "$config"
+
+# pitr-backup: full when the last full one is a week old, otherwise diff.
+now="$(date +%s)"
+reset
+PITR_INFO="[{\"backup\":[{\"type\":\"full\",\"timestamp\":{\"stop\":$((now - 8 * 86400))}}]}]" IMAGE_BUILT=1 \
+  backup pitr-backup >/dev/null 2>&1 || fail "pitr-backup fails"
+assert_contains "$(cat "$STUB_LOG")" "pgbackrest backup --type=full" "a full backup after a week"
+[[ -f "$base/backups/last-pitr-backup" ]] || fail "a good base backup is recorded"
+reset
+PITR_INFO="[{\"backup\":[{\"type\":\"full\",\"timestamp\":{\"stop\":$((now - 86400))}}]}]" IMAGE_BUILT=1 \
+  backup pitr-backup >/dev/null 2>&1 || fail "pitr-backup fails"
+assert_contains "$(cat "$STUB_LOG")" "pgbackrest backup --type=diff" "a differential one the other nights"
+reset
+PITR_INFO='[]' IMAGE_BUILT=1 backup pitr-backup >/dev/null 2>&1 || fail "pitr-backup fails"
+assert_contains "$(cat "$STUB_LOG")" "pgbackrest backup --type=full" "the first one is full"
+assert_fails "pitr-backup takes full, diff or auto" env IMAGE_BUILT=1 "$root/provisioners/backup.sh" pitr-backup "$repo" dev "$secrets" weekly
+
+# status: archiving on, nothing waiting long, a recent base backup.
+date -u +%Y-%m-%dT%H:%M:%SZ > "$base/backups/last-success"
+out="$(SPOOL_ENABLED=1 backup status 2>&1)" || fail "status with everything fine fails: $out"
+assert_contains "$out" "point-in-time recovery: ${pitr_repo}" "status names the PITR repository"
+out="$(backup status 2>&1)" && fail "status passes with archiving off"
+assert_contains "$out" "WAL archiving is off" "says archiving is off"
+out="$(SPOOL_ENABLED=1 SPOOL_OLDEST=000000010000000000000007 SPOOL_WAIT=1500 backup status 2>&1)" && fail "status passes with WAL stuck"
+assert_contains "$out" "pitr-push is failing" "says WAL is not leaving the server"
+rm -f "$base/backups/last-pitr-backup"
+out="$(SPOOL_ENABLED=1 backup status 2>&1)" && fail "status passes without a base backup"
+assert_contains "$out" "no base backup recorded" "says there is no base backup"
+
+# pitr-restore: every database back, only after typing the environment name.
+reset
+out="$(QUARANTINE_ASSUME_YES=true IMAGE_BUILT=1 backup pitr-restore latest 2>&1)" || fail "pitr-restore latest fails: $out"
+log="$(cat "$STUB_LOG")"
+assert_contains "$out" "EVERY database" "warns that every database goes back"
+assert_contains "$log" "stop -t 60 quarantine-postgres" "stops Postgres first"
+assert_contains "$log" "-v quarantine-dev_postgres-data:/var/lib/postgresql/data:rw" "restores into the data volume"
+assert_contains "$log" "type=default target=latest maxconn=150" "to the end of the WAL, with the server's max_connections"
+assert_contains "$log" "pgbackrest restore --delta" "with pgBackRest"
+[[ "$log" == *"stop -t 60"*"data:rw"*"start quarantine-postgres"* ]] || fail "stop, restore, start, in that order"
+reset
+QUARANTINE_ASSUME_YES=true IMAGE_BUILT=1 backup pitr-restore "2026-12-24 15:04:05+00" >/dev/null 2>&1 || fail "pitr-restore to a time fails"
+assert_contains "$(cat "$STUB_LOG")" "type=time target=2026-12-24 15:04:05+00" "to the time given"
+assert_fails "a time without its offset is refused" env QUARANTINE_ASSUME_YES=true "$root/provisioners/backup.sh" pitr-restore "$repo" dev "$secrets" "2026-12-24 15:04"
+reset
+out="$(QUARANTINE_ASSUME_YES=true IMAGE_BUILT=1 FAIL_PITR=1 backup pitr-restore latest 2>&1)" && fail "a failed restore succeeds"
+assert_contains "$out" "the restore failed and quarantine-postgres is stopped" "says Postgres is stopped"
+[[ "$(cat "$STUB_LOG")" != *"start quarantine-postgres"* ]] || fail "a half-restored Postgres is not started"
+out="$(IMAGE_BUILT=1 backup pitr-restore latest 2>&1 </dev/null)" && fail "pitr-restore without the typed name succeeds"
+assert_contains "$out" "confirmation failed" "asks for the environment name"
+
+# pitr-disable: archiving off, the repository forgotten.
+reset
+backup pitr-disable >/dev/null 2>&1 || fail "pitr-disable fails"
+assert_contains "$(cat "$STUB_LOG")" "exec -u postgres quarantine-postgres rm -f /var/lib/pgbackrest-spool/enabled" "archiving goes off"
+assert_eq "null" "$(yq '.backup.pitr_repository' "$config")" "the repository is no longer configured"

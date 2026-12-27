@@ -18,6 +18,11 @@ for what is saved and the restore steps.
 | `backup restore <snapshot\|latest> <dir>` | writes into `<dir>` only |
 | `backup restore-volume <snapshot\|latest> <volume>` | replaces that volume's content |
 | `backup restore-db <database> <snapshot\|latest>` | creates `<database>_restored` |
+| `backup pitr-init <repository>` | `secrets.sops.yaml` (first time), `quarantine.yaml`, Postgres archiving, two systemd timers |
+| `backup pitr-backup [full\|diff\|auto]` | adds a base backup to the PITR repository |
+| `backup pitr-push` | sends waiting WAL to the PITR repository |
+| `backup pitr-restore <latest\|"YYYY-MM-DD HH:MM:SS+00">` | puts **every** database back as it was at that time |
+| `backup pitr-disable` | Postgres archiving, the timers, `quarantine.yaml` |
 | `backup restore-db <database> --swap` | renames `<database>` to `<database>_before_<time>` and `<database>_restored` to `<database>` |
 
 ```bash title="prod VM"
@@ -30,7 +35,10 @@ repository: rest:http://10.0.0.1:8000/prod
 ```
 
 `status` exits with an error when the last good backup is older than 26
-hours, so it can be used as a health check.
+hours, so it can be used as a health check. With point-in-time recovery on,
+it also fails when archiving is off, when WAL has waited more than 15
+minutes to leave the server, or when the last base backup is older than 26
+hours. See [Point-in-time recovery](../guides/point-in-time-recovery.md).
 
 ## Repository
 

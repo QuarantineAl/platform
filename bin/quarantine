@@ -2069,6 +2069,7 @@ cmd_backup() {
   [[ $# -gt 0 ]] && shift
   case "$subcmd" in
     init|run|list|status|restore|restore-volume|restore-db) ;;
+    pitr-init|pitr-push|pitr-backup|pitr-restore|pitr-disable) ;;
     *) usage >&2; die "unknown 'backup' subcommand: ${subcmd}" ;;
   esac
   local plaintext
@@ -3136,6 +3137,15 @@ Commands:
   backup restore-db <database> --swap
                           Put <database>_restored in place (stop the app
                           first); the old one is kept.
+  backup pitr-init <repository>
+                          Point-in-time recovery for Postgres: base backups
+                          and WAL in an s3:, sftp: or local repository.
+  backup pitr-backup [full|diff|auto]
+                          Take a base backup now (the nightly timer does).
+  backup pitr-push        Send waiting WAL off the server (every minute).
+  backup pitr-restore <latest|"YYYY-MM-DD HH:MM:SS+00">
+                          Put EVERY database back as it was at that time.
+  backup pitr-disable     Switch point-in-time recovery off.
 
   host setup              One-time server setup: caps each container's log
                           (3 files of 10 MB), caps the system journal
