@@ -5,6 +5,68 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.20.0
+
+### Added
+
+- `quarantine backup restore-db <database> <snapshot|latest>` puts one
+  database back from the nightly backup, next to the one in use, as
+  `<database>_restored`; `restore-db <database> --swap` then swaps it in
+  and keeps the old one as `<database>_before_<time>`. See
+  [One app's database](docs/site/guides/backups.md#one-apps-database) (#96).
+- Point-in-time recovery for Postgres with pgBackRest, opt-in:
+  `quarantine backup pitr-init <repository>` (S3, SFTP or a path on another
+  disk) sends WAL off the server every minute and takes a base backup every
+  night; `backup pitr-restore <time|latest>` puts every database back as it
+  was at that second; `backup pitr-disable` switches it off. The image is
+  built on the server from its own Postgres image plus Alpine's `pgbackrest`.
+  See [Point-in-time recovery](docs/site/guides/point-in-time-recovery.md) (#96).
+- `quarantine backup drill` restores the latest nightly dumps (and, with
+  point-in-time recovery on, the latest base backup and its WAL) in
+  throwaway containers and checks every database. It runs monthly;
+  `backup status` warns when none has passed in 45 days, and
+  `backup.drill_ping_url` is pinged when one passes. See
+  [Test a restore](docs/site/guides/backups.md#test-a-restore) (#96).
+- The metrics agent reports WAL archiving (`postgresql.archiver.archived`,
+  `postgresql.archiver.failed`) and the size of `pg_wal` (#96).
+
+### Changed
+
+- The nightly backup keeps Postgres as one dump per database
+  (`staging/postgres/<database>.dump`, `pg_dump -Fc`) plus the roles
+  (`globals.sql`) instead of one `pg_dumpall`. PR previews' databases are
+  left out. One database that cannot be dumped no longer stops the others;
+  the backup still fails. Restoring every database changed: see
+  [Postgres](docs/site/guides/backups.md#postgres). Backups taken before
+  1.20.0 keep their `dumpall.sql` (#96).
+- Postgres runs with `archive_mode=on`. Its `archive_command` does nothing
+  until `backup pitr-init` switches point-in-time recovery on, and it has
+  two new volumes, for the WAL spool and its socket (#96).
+- `backup status` also reports point-in-time recovery (archiving on, WAL
+  waiting to be sent, the last base backup) and the last passed drill (#96).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+1. Postgres restarts once on the first `quarantine start` with this release
+   (archive settings and new volumes). Take the update when a restart of a
+   few seconds is acceptable.
+2. Schedule the monthly drill on each server with a backup: run
+   `quarantine backup init <its repository>` again (it keeps the repository
+   and the nightly timer, and adds `quarantine-backup-drill`).
+3. Take a backup in the new format, then check it restores:
+   `quarantine backup run && quarantine backup drill`.
+4. Optional, point-in-time recovery: choose an off-host repository and run
+   `PITR_S3_KEY=<key id> PITR_S3_KEY_SECRET=<secret> quarantine backup pitr-init s3:<endpoint>/<bucket>/<environment>`
+   (or `sftp:<user>@<host>:/<path>`). Commit the changed
+   `secrets.sops.yaml` through a PR, then run
+   `quarantine backup pitr-backup full` and `quarantine backup drill`.
+5. Optional: set `backup.drill_ping_url` in
+   `/opt/quarantine/quarantine.yaml` to a push monitor.
+
 ## 1.19.0
 
 ### Added
