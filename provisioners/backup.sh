@@ -1335,7 +1335,7 @@ do_pitr_backup() {
   acquire_lock "$org_root" "${env}-pitr-backup"
   pitr_env
   if [[ "$type" == auto ]]; then
-    info="$(pitr_run 'pgbackrest info --output=json')" || die "could not read the backups in ${pitr_repository}"
+    info="$(pitr_run 'pgbackrest --log-level-console=off --log-level-stderr=warn info --output=json')" || die "could not read the backups in ${pitr_repository}"
     last_full="$(yq -p json '([.[0].backup[]? | select(.type == "full") | .timestamp.stop] | max) // 0' <<<"$info")"
     now="$(date +%s)"
     type="diff"

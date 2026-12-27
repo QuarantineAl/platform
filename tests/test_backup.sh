@@ -71,7 +71,7 @@ case "$1" in
         "${PGBACKREST_REPO1_S3_KEY:-}" "${PGBACKREST_REPO1_CIPHER_PASS:+set}" "${PITR_TYPE:-}" "${PITR_TARGET:-}" \
         "${PITR_MAX_CONNECTIONS:-}" >> "$STUB_LOG"
       [[ -z "${FAIL_PITR:-}" ]] || exit 1
-      [[ "$args" == *"pgbackrest info"* ]] && printf '%s\n' "${PITR_INFO:-[]}"
+      [[ "$args" == *"pgbackrest --log-level-console=off --log-level-stderr=warn info --output=json"* ]] && printf '%s\n' "${PITR_INFO:-[]}"
       exit 0
     fi
     if [[ "$args" == *" ls "*" /staging/postgres" ]]; then
