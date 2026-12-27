@@ -996,7 +996,7 @@ SQL
 
   log "restoring database ${db} from snapshot ${what} into ${restored} (owner ${owner})"
   _psql_admin >/dev/null <<SQL || die "could not create ${restored}: if it is left from an earlier restore, swap it in (--swap) or drop it"
-CREATE DATABASE "${restored}" OWNER "${owner}";
+CREATE DATABASE "${restored}" OWNER "${owner}" TEMPLATE template0;
 REVOKE CONNECT ON DATABASE "${restored}" FROM PUBLIC;
 GRANT CONNECT ON DATABASE "${restored}" TO "${owner}";
 SELECT 'GRANT CONNECT ON DATABASE "${restored}" TO quarantine_monitor'

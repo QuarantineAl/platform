@@ -146,7 +146,7 @@ reset
 out="$(SNAP_FILES="/staging/postgres/shop.dump" OWNER=shop backup restore-db shop latest 2>&1)" \
   || fail "restore-db fails: $out"
 log="$(cat "$STUB_LOG")"
-assert_contains "$log" 'CREATE DATABASE "shop_restored" OWNER "shop";' "into <db>_restored, owned like the original"
+assert_contains "$log" 'CREATE DATABASE "shop_restored" OWNER "shop" TEMPLATE template0;' "into an empty <db>_restored, owned like the original"
 assert_contains "$log" 'REVOKE CONNECT ON DATABASE "shop_restored" FROM PUBLIC;' "closed to other roles"
 assert_contains "$log" "ls --tag dev,complete latest /staging/postgres" "latest means the newest complete backup"
 assert_contains "$log" "--- RESTORE dumpdata /staging/postgres/shop.dump" "the dump goes straight into pg_restore"
