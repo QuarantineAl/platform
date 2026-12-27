@@ -16,7 +16,7 @@ catalog entry. To get a token, see [Machine users](../guides/users/machine-users
 
 | Command | Mutates | Env lock |
 |---|---|---|
-| `machine onboard <username> --grant <app> <role> [--display-name D]` | creates user + secret + grant | yes |
+| `machine onboard <username> --grant <app> <role> [--deliver-to <caller-app>] [--display-name D]` | creates user + secret + grant; with `--deliver-to`, also writes the caller's `apps/<caller-app>.sops.env` | yes |
 | `machine add <username> [--display-name D]` | creates user + secret | yes |
 | `machine list [--query S] [--json]` | nothing | no |
 | `machine show <username> [--json]` | nothing (prints the secret) | no |
@@ -29,12 +29,17 @@ Usernames may contain letters, digits, `.`, `_` and `-`.
 ## machine onboard
 
 ```text
-quarantine machine onboard <username> --grant <app> <role> [--display-name D]
+quarantine machine onboard <username> --grant <app> <role> [--deliver-to <caller-app>] [--display-name D]
 ```
 
 Runs `machine add` then `machine grant` in one call. `--grant` is required and
 must be followed by two non-flag arguments; this is checked before anything is
 created. The role must already exist (`quarantine app add-role`).
+
+`--deliver-to <caller-app>` then hands the credentials to the app that will
+call with them (see [Deliver the credentials to an app](#deliver-the-credentials-to-an-app)).
+The caller must be in the catalog; that is checked before anything is created
+too.
 
 ```bash title="An account for an n8n workflow that calls billing (prod server)"
 quarantine app add-role billing billing:api --display-name "Call the billing API"
@@ -53,6 +58,48 @@ quarantine machine onboard n8n-automation --grant billing billing:api \
 ```
 
 Then commit `environments/<env>/secrets.sops.yaml` (it now holds the secret).
+
+### Deliver the credentials to an app
+
+When the caller is one of your own apps (here `shop`, calling `billing`'s
+API), `--deliver-to` writes two variables into that app's own secrets file,
+`environments/<env>/apps/<caller-app>.sops.env`. The file is created when
+missing, and its other keys are kept:
+
+| Variable | Value |
+|---|---|
+| `MACHINE_CLIENT_ID_<USER>` | the username (the client id) |
+| `MACHINE_CLIENT_SECRET_<USER>` | the stored client secret |
+
+`<USER>` is the username upper-cased, with `.` and `-` turned into `_`
+(`shop-billing` becomes `SHOP_BILLING`). With `--deliver-to`, the secret is
+not printed (step 1 says it was stored instead) and never goes into a
+command's arguments. If another machine user already wrote the same variable
+names (`shop.billing` and `shop-billing` both become `SHOP_BILLING`), it
+stops and writes nothing.
+
+```bash title="dev server: let shop call billing's API"
+quarantine machine onboard shop-billing --grant billing billing:api --deliver-to shop
+```
+
+```text title="Expected output, after the lines above"
+[quarantine] onboard 3/3: delivering shop-billing's credentials to 'shop'
+[quarantine] wrote MACHINE_CLIENT_ID_SHOP_BILLING and MACHINE_CLIENT_SECRET_SHOP_BILLING to environments/dev/apps/shop.sops.env
+[quarantine] commit it through a pull request, as with secrets.sops.yaml:
+[quarantine]   git -C /opt/quarantine/org add environments/dev/apps/shop.sops.env
+[quarantine]   git -C /opt/quarantine/org commit -m 'shop: credentials of machine user shop-billing (dev)'
+```
+
+Commit both files it changed (`secrets.sops.yaml` and the app's
+`.sops.env`). The next `quarantine start` decrypts the app's file to
+`apps/<caller-app>.env`. The app's compose file loads that file with
+`env_file` ([Secrets](../guides/secrets.md#secrets-you-supply-for-one-app)),
+so the values reach the container but are not there for `${}` in the compose
+file: the app reads `MACHINE_CLIENT_ID_SHOP_BILLING` and
+`MACHINE_CLIENT_SECRET_SHOP_BILLING` by these names itself.
+
+Run it once per app and environment: each environment has its own Zitadel and
+its own machine user. Running it again rewrites the same two variables.
 
 ## machine add
 

@@ -536,6 +536,11 @@ under the `billing` service in `apps/first-party/billing/compose.yaml`:
         required: false
 ```
 
+If `billing` gets PR previews, they load the same file. To keep them away
+from the real payment key, write the path as
+`apps/billing${QUARANTINE_PREVIEW:+-preview}.env`
+([Keep secrets out of PR previews](../secrets.md#keep-secrets-out-of-pr-previews)).
+
 Commit, push and open a pull request:
 
 ```bash title="Laptop, in qualisoft-platform"

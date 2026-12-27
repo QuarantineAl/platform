@@ -1234,6 +1234,19 @@ fi
 # the OIDC "ensure" mode's own defensive branch further down) regenerates a
 # secret rather than leaving a machine user nobody can ever authenticate as.
 # =============================================================================
+# _machine_secret_shown <username> <secret> — prints a new secret once, as
+# machine-add always has, unless QUARANTINE_MACHINE_SECRET_QUIET=1:
+# `machine onboard --deliver-to` sets it, because it hands the secret to the
+# calling app and it must not land in a terminal or a CI log.
+_machine_secret_shown() {
+  if [[ "${QUARANTINE_MACHINE_SECRET_QUIET:-}" == 1 ]]; then
+    log "client_secret persisted to secrets.sops.yaml (not shown: it is delivered to the calling app)"
+    return 0
+  fi
+  warn "client_secret (shown once, now persisted to secrets.sops.yaml — retrieve again later with 'quarantine machine show ${1}'):"
+  warn "  ${2}"
+}
+
 if [[ "$MODE" == "machine-add" ]]; then
   existing_id="$(resolve_machine_id "$username")"
   if [[ -n "$existing_id" ]]; then
@@ -1250,8 +1263,7 @@ if [[ "$MODE" == "machine-add" ]]; then
     [[ -n "$new_secret" ]] || die "AddSecret did not return a clientSecret: ${secret_response}"
     secrets_set "$org_root" "$env" "$(machine_secret_key "$username")" "$new_secret"
     log "Zitadel machine user '${username}' ready — client_id=${username}"
-    warn "client_secret (shown once, now persisted to secrets.sops.yaml — retrieve again later with 'quarantine machine show ${username}'):"
-    warn "  ${new_secret}"
+    _machine_secret_shown "$username" "$new_secret"
     exit 0
   fi
 
@@ -1285,8 +1297,7 @@ if [[ "$MODE" == "machine-add" ]]; then
   secrets_set "$org_root" "$env" "$(machine_secret_key "$username")" "$new_secret"
 
   log "Zitadel machine user '${username}' ready — client_id=${username}"
-  warn "client_secret (shown once, now persisted to secrets.sops.yaml — retrieve again later with 'quarantine machine show ${username}'):"
-  warn "  ${new_secret}"
+  _machine_secret_shown "$username" "$new_secret"
   exit 0
 fi
 

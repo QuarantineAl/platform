@@ -235,3 +235,12 @@ printf 'TRAEFIK_HTTPS_PORT=3202\nBLANK_VERSION=1\n' > "$kinds/environments/dev/s
 ( settings_check "$root/defaults.env" "$kinds/environments/dev/settings.env" settings.env \
   "$kinds/catalog.yaml" "$kinds/environments/dev/manifest.yaml" "$HARNESS_TMP/check.env" ) 2>/dev/null \
   || fail "settings_check allows a default and an unpinned app's version"
+
+# QUARANTINE_PREVIEW is set only by `quarantine sandbox up`: in .env it
+# would make the app's own deployment load its previews' secrets file.
+preview_target="$(mktemp "$HARNESS_TMP/env.XXXXXX")"
+preview_src="$(mktemp "$HARNESS_TMP/settings.XXXXXX")"
+printf 'DOMAIN=x\n' > "$preview_target"
+printf 'QUARANTINE_PREVIEW=pr-1-shop\n' > "$preview_src"
+out="$( (envfile_append "$preview_src" "$preview_target" settings.env) 2>&1 )" && fail "settings.env may not set QUARANTINE_PREVIEW"
+assert_contains "$out" "QUARANTINE_PREVIEW is set only for PR previews" "says why QUARANTINE_PREVIEW is refused"

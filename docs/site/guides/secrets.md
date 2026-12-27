@@ -168,6 +168,37 @@ env_file:
 Commit the `.sops.env` file through a pull request, like `secrets.sops.yaml`
 below.
 
+### Keep secrets out of PR previews
+
+A [PR preview](pr-sandboxes.md) starts from the same compose file, so with
+the `env_file` above it loads the same `<app>.env` and holds every secret in
+it. That is wrong for credentials that act on real people's data, such as a
+machine user's secret delivered by
+[`machine onboard --deliver-to`](../cli/machine.md#deliver-the-credentials-to-an-app)
+or a key the app signs tokens with: a pull request's code could use them
+against the environment's real users.
+
+`quarantine sandbox up` sets `QUARANTINE_PREVIEW` (to `pr-<n>-<app>`) for a
+preview and for nothing else. Load the file by this name instead:
+
+```yaml
+env_file:
+  - path: ../../../environments/${QUARANTINE_ENV}/apps/<app>${QUARANTINE_PREVIEW:+-preview}.env
+    required: false
+```
+
+The app's own deployment still loads `<app>.env`. Its previews load
+`<app>-preview.env`, which holds only what a preview may have: create
+`environments/<env>/apps/<app>-preview.sops.env` for that, or leave it out
+and previews get no secrets from a file at all. `QUARANTINE_PREVIEW` cannot be
+set in `settings.env`.
+
+This only changes which file the preview loads. A preview still starts with
+the environment's `.env`, so a value the compose file takes with `${}` (a
+`generated_secrets` value, for example) reaches the preview too. Keep
+anything a preview must not hold in the app's `.sops.env`, read through
+`env_file`.
+
 ## Committing generated secrets
 
 The VM writes to the tracked `secrets.sops.yaml` (and `manifest.yaml`) whenever

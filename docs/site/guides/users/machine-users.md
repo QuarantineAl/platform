@@ -32,6 +32,16 @@ quarantine machine show n8n-automation
 Put it straight into the consuming system's credential store (n8n
 Credentials, a CI secret); never into a page, ticket or chat.
 
+When the caller is one of your own apps on the same server, let the CLI put
+it there instead: `--deliver-to <app>` writes `MACHINE_CLIENT_ID_<USER>` and
+`MACHINE_CLIENT_SECRET_<USER>` into that app's
+`environments/<env>/apps/<app>.sops.env`, and nobody copies the secret by
+hand. See [machine onboard](../../cli/machine.md#deliver-the-credentials-to-an-app).
+
+```bash title="dev server"
+quarantine machine onboard shop-billing --grant billing billing:api --deliver-to shop
+```
+
 ## 2. Get an access token
 
 Zitadel's token endpoint is `https://auth.<domain>/oauth/v2/token` and accepts
@@ -105,4 +115,5 @@ quarantine machine onboard n8n-automation --grant billing billing:api --display-
 
 After `machine remove` the user no longer exists, so `onboard` creates a new
 user and overwrites the stored secret with the new one. Commit
-`secrets.sops.yaml` afterwards.
+`secrets.sops.yaml` afterwards. If the secret was delivered to an app, pass
+the same `--deliver-to <app>` again and commit that app's `.sops.env` too.
