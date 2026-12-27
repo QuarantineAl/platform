@@ -50,7 +50,8 @@ render_labels() {
 check_rendered() {
   local name="$1" host="$2" out
   out="$(render_labels "${@:3}")"
-  assert_contains "$out" "traefik.http.routers.${name}-notify.rule = Host(\`${host}\`) && PathPrefix(\`/api/notify/v1/me\`)" \
+  assert_eq "traefik.http.routers.${name}-notify.rule = Host(\`${host}\`) && PathPrefix(\`/api/notify/v1/me\`)" \
+    "$(grep "^traefik.http.routers.${name}-notify.rule = " <<< "$out")" \
     "$name: only /api/notify/v1/me on its own host"
   assert_contains "$out" "traefik.http.routers.${name}-notify.middlewares = ${name}-notify-auth,${name}-notify-clean,${name}-notify-strip" \
     "$name: the app is asked first, then the cookie and token are removed, then the prefix"
