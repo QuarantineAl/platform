@@ -964,8 +964,13 @@ do_restore_db() {
   require_ready
   local -a pick=()
   mapfile -t pick < <(latest_filter "$what")
-  if ! restic ls "${pick[@]}" "${what}:/staging/postgres/${db}.dump" >/dev/null 2>&1; then
-    if restic ls "${pick[@]}" "${what}:/staging/postgres/dumpall.sql" >/dev/null 2>&1; then
+  # restic's <snapshot>:<path> form takes directories only: list the
+  # directory and look for the file.
+  local files
+  files="$(restic ls "${pick[@]}" "$what" /staging/postgres 2>/dev/null)" \
+    || die "could not list snapshot '${what}' (see 'quarantine backup list')"
+  if ! grep -Fxq "/staging/postgres/${db}.dump" <<<"$files"; then
+    if grep -Fxq /staging/postgres/dumpall.sql <<<"$files"; then
       die "snapshot '${what}' predates the dumps per database: it holds one dump of every database (see 'Postgres' in docs/site/guides/backups.md)"
     fi
     die "database '${db}' is not in snapshot '${what}' (see 'quarantine backup list')"

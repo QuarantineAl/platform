@@ -74,6 +74,12 @@ case "$1" in
       [[ "$args" == *"pgbackrest info"* ]] && printf '%s\n' "${PITR_INFO:-[]}"
       exit 0
     fi
+    if [[ "$args" == *" ls "*" /staging/postgres" ]]; then
+      [[ -z "${FAIL_LS:-}" ]] || exit 1
+      printf 'snapshot abc of [/staging] filtered by [/staging/postgres]:\n/staging/postgres\n'
+      for f in ${SNAP_FILES:-}; do printf '%s\n' "$f"; done
+      exit 0
+    fi
     if [[ "$args" == *" ls "* ]]; then
       path="${args##*:}"
       [[ " ${SNAP_FILES:-} " == *" ${path} "* ]]; exit
@@ -142,7 +148,7 @@ out="$(SNAP_FILES="/staging/postgres/shop.dump" OWNER=shop backup restore-db sho
 log="$(cat "$STUB_LOG")"
 assert_contains "$log" 'CREATE DATABASE "shop_restored" OWNER "shop";' "into <db>_restored, owned like the original"
 assert_contains "$log" 'REVOKE CONNECT ON DATABASE "shop_restored" FROM PUBLIC;' "closed to other roles"
-assert_contains "$log" "ls --tag dev,complete latest:/staging/postgres/shop.dump" "latest means the newest complete backup"
+assert_contains "$log" "ls --tag dev,complete latest /staging/postgres" "latest means the newest complete backup"
 assert_contains "$log" "--- RESTORE dumpdata /staging/postgres/shop.dump" "the dump goes straight into pg_restore"
 assert_contains "$log" "pg_restore -U postgres -d shop_restored --exit-on-error" "into the new database only"
 [[ "$log" != *"RENAME"* && "$log" != *"DROP DATABASE"* ]] || fail "nothing is renamed or dropped without --swap"
@@ -161,6 +167,8 @@ out="$(SNAP_FILES="" backup restore-db shop latest 2>&1)" && fail "restore-db of
 assert_contains "$out" "database 'shop' is not in snapshot 'latest'" "says it is not there"
 out="$(SNAP_FILES="/staging/postgres/dumpall.sql" backup restore-db shop latest 2>&1)" && fail "restore-db from an old snapshot succeeds"
 assert_contains "$out" "predates the dumps per database" "says why an old backup cannot be used"
+out="$(FAIL_LS=1 backup restore-db shop latest 2>&1)" && fail "restore-db succeeds although the snapshot cannot be listed"
+assert_contains "$out" "could not list snapshot 'latest'" "says the snapshot could not be listed"
 out="$(SNAP_FILES="/staging/postgres/shop.dump" OWNER="" backup restore-db shop latest 2>&1)" && fail "restore-db without an owner succeeds"
 assert_contains "$out" "no database or role named 'shop'" "needs the role first"
 assert_fails "a name that is not a database's is refused" backup restore-db 'shop;drop' latest
