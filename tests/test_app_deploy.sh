@@ -79,7 +79,7 @@ mkdir -p "$org/apps/first-party/shop-db" "$org/environments/dev/overrides" "$org
 printf 'services: {}\n' > "$org/apps/first-party/shop/compose.yaml"
 printf 'services: {}\n' > "$org/apps/first-party/shop-id/compose.yaml"
 printf 'services: {}\n' > "$org/apps/first-party/shop-files/compose.yaml"
-printf 'services: {}\n' > "$org/apps/first-party/shop-db/compose.yaml"
+printf '# DATABASE_NAME: ${DATABASE_NAME_SHOP_DB:-shop_db}\nservices: {}\n' > "$org/apps/first-party/shop-db/compose.yaml"
 printf 'services: {}\n' > "$org/environments/dev/overrides/shop.yaml"
 cat > "$org/catalog.org.yaml" <<'EOF'
 apps:
@@ -98,6 +98,17 @@ apps:
   - name: shop-shared-db
     compose_path: apps/first-party/shop-db/compose.yaml
     needs_db: true
+  - name: shop-typo-db
+    compose_path: apps/first-party/shop-db/compose.yaml
+    needs_db: true
+    sandbox_db: true
+  - name: shop-no-db
+    compose_path: apps/first-party/shop-db/compose.yaml
+    sandbox_db: own
+  - name: shop-unread-db
+    compose_path: apps/first-party/shop/compose.yaml
+    needs_db: true
+    sandbox_db: own
 EOF
 printf 'apps:\n  - name: shop\n    version: dev\n' > "$org/environments/dev/manifest.yaml"
 printf 'DOMAIN=example.test\n' > "$org/environments/dev/.env"
@@ -292,6 +303,17 @@ reset_logs; : > "$STUB_LOG.sql"
 "$q" sandbox down shop-shared-db 13 >/dev/null 2>&1 || fail "sandbox down of a shared-db app fails"
 assert_eq "" "$(cat "$STUB_LOG.sql")" "no preview database without sandbox_db: own"
 [[ "$(cat "$STUB_LOG")" != *"DB=shop"* ]] || fail "no DATABASE_NAME_<APP> without sandbox_db: own"
+
+# A sandbox_db that would quietly leave the preview on the app's own data
+# stops sandbox up before anything starts.
+reset_logs; : > "$STUB_LOG.sql"
+out="$("$q" sandbox up shop-typo-db 13 --ref "$sha" 2>&1)" && fail "sandbox_db: true is accepted"
+assert_contains "$out" "sandbox_db must be \"own\" or absent, got 'true'" "names the bad value"
+out="$("$q" sandbox up shop-no-db 13 --ref "$sha" 2>&1)" && fail "sandbox_db: own without needs_db is accepted"
+assert_contains "$out" "sandbox_db: own needs needs_db: true" "says needs_db is missing"
+out="$("$q" sandbox up shop-unread-db 13 --ref "$sha" 2>&1)" && fail "a compose file that never reads DATABASE_NAME_<APP> is accepted"
+assert_contains "$out" "never reads DATABASE_NAME_SHOP_UNREAD_DB" "names the variable the compose file must read"
+assert_eq "" "$(cat "$STUB_LOG.sql")$(cat "$STUB_LOG")" "nothing started"
 
 # gc drops the marked databases whose preview is gone, whatever the catalog
 # says now; keeps running previews and ones created in the last hour; a

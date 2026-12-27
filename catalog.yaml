@@ -41,7 +41,8 @@
 #                 and sets DATABASE_NAME_<APP> for that preview only, `down`
 #                 drops it, `sandbox gc` drops leftovers. The app's compose
 #                 file passes ${DATABASE_NAME_<APP>:-<app's database>} to the
-#                 app. Missing: previews use the app's own database.
+#                 app (up refuses a compose file that never mentions it).
+#                 Missing: previews use the app's own database.
 #   needs_oidc    if true, `provisioners/zitadel.sh` creates a Zitadel
 #                 project + OIDC client before the app starts, and the
 #                 CLI injects OIDC_CLIENT_ID_<APP> / OIDC_CLIENT_SECRET_<APP>.

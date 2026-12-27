@@ -109,6 +109,11 @@ the default:
       DATABASE_NAME: ${DATABASE_NAME_BILLING:-billing}
 ```
 
+`sandbox up` refuses to start the preview when the compose file never
+mentions `DATABASE_NAME_BILLING`, when `sandbox_db` has another value than
+`own`, or when the app lacks `needs_db: true`: each would leave the preview
+on the app's own data without a word.
+
 The preview's database starts empty: the app creates its tables at start,
 as it does on a new environment. Later pushes keep its data while the
 preview runs; a preview that is not running (a reopened pull request, say)

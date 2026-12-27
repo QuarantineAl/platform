@@ -1621,11 +1621,23 @@ cmd_sandbox() {
   url="https://${project}.${DOMAIN}"
   needs_oidc="$(catalog_field "$app_name" needs_oidc)"
   needs_bucket="$(catalog_field "$app_name" needs_bucket)"
+  local sandbox_db compose_file
+  compose_file="$(_app_compose_file "$app_name")"
+  sandbox_db="$(catalog_field "$app_name" sandbox_db)"
   own_db=false
-  if [[ "$(catalog_field "$app_name" needs_db)" == true && "$(catalog_field "$app_name" sandbox_db)" == own ]]; then
+  # A typo here would quietly run the preview on the app's own data.
+  if [[ -n "$sandbox_db" && "$sandbox_db" != null ]]; then
+    [[ "$sandbox_db" == own ]] \
+      || die "'${app_name}': sandbox_db must be \"own\" or absent, got '${sandbox_db}'"
+    [[ "$(catalog_field "$app_name" needs_db)" == true ]] \
+      || die "'${app_name}': sandbox_db: own needs needs_db: true"
     own_db=true
   fi
-  local -a files=(-f "$(_app_compose_file "$app_name")")
+  if [[ "$action" == up && "$own_db" == true ]] \
+    && ! grep -qF "DATABASE_NAME_$(app_env_var "$app_name")" "$compose_file"; then
+    die "'${app_name}' has sandbox_db: own but ${compose_file} never reads DATABASE_NAME_$(app_env_var "$app_name"), so its preview would use the app's own database (see docs/site/cli/sandbox.md#a-database-per-preview)"
+  fi
+  local -a files=(-f "$compose_file")
   # Older apps get the shared `edge` network from this file.
   local edge="${QUARANTINE_CORE}/infra/edge/oauth2-proxy/compose.yaml"
   if [[ "$needs_oidc" == true && -f "$edge" ]]; then
