@@ -249,10 +249,23 @@ assert_eq "null" "$(yq '.backup.pitr_repository' "$config")" "and the repository
 # A failed re-run while it is on keeps archiving on and the WAL not yet sent.
 yq -i ".backup.pitr_repository = \"$pitr_repo\"" "$config"
 reset
-out="$(FAIL_PITR=1 IMAGE_BUILT=1 backup pitr-init "$pitr_repo" 2>&1)" && fail "a failed re-run of pitr-init succeeds"
+out="$(SPOOL_ENABLED=1 FAIL_PITR=1 IMAGE_BUILT=1 backup pitr-init "$pitr_repo" 2>&1)" && fail "a failed re-run of pitr-init succeeds"
 assert_contains "$out" "stays as it was" "says nothing changed"
-[[ "$(cat "$STUB_LOG")" != *"rm -f /var/lib/pgbackrest-spool/enabled"* ]] || fail "a failed re-run leaves archiving on"
+[[ "$(cat "$STUB_LOG")" != *"rm -f"* ]] || fail "a failed re-run leaves archiving on and the spool as it was"
 assert_eq "$pitr_repo" "$(yq '.backup.pitr_repository' "$config")" "and the repository saved"
+# Configured, but archiving was off (a rebuilt spool): it goes off again,
+# and the spool keeps what may still be waiting.
+reset
+out="$(FAIL_PITR=1 IMAGE_BUILT=1 backup pitr-init "$pitr_repo" 2>&1)" && fail "a failed pitr-init with archiving off succeeds"
+assert_contains "$out" "point-in-time recovery is NOT on" "says it is not on"
+assert_contains "$(cat "$STUB_LOG")" "exec -u postgres quarantine-postgres rm -f /var/lib/pgbackrest-spool/enabled" "archiving goes off again"
+[[ "$(cat "$STUB_LOG")" != *"rm -f 0*"* ]] || fail "the spool is not emptied"
+# Moving to another repository forgets the base backup in the old one.
+date -u +%Y-%m-%dT%H:%M:%SZ > "$base/backups/last-pitr-backup"
+reset
+SPOOL_ENABLED=1 IMAGE_BUILT=1 backup pitr-init "$base/pitr-repo-2" >/dev/null 2>&1 || fail "pitr-init to a new repository fails"
+[[ ! -e "$base/backups/last-pitr-backup" ]] || fail "the old repository's base backup is forgotten"
+assert_eq "$base/pitr-repo-2" "$(yq '.backup.pitr_repository' "$config")" "the new repository is saved"
 yq -i 'del(.backup.pitr_repository)' "$config"
 # A bad archive_timeout is refused before anything changes.
 yq -i '.backup.pitr_archive_timeout = "1 hour"' "$config"

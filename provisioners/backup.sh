@@ -1269,6 +1269,8 @@ do_pitr_init() {
     cat "${pitr_ssh_dir}/id_ed25519.pub" >&2
   fi
   pitr_image >/dev/null
+  local was_archiving=0
+  docker exec "$postgres_container" test -f "${SPOOL}/enabled" && was_archiving=1
 
   log "switching WAL archiving on"
   # check waits until a WAL file reaches the repository. The repository is
@@ -1278,12 +1280,19 @@ do_pitr_init() {
       && pitr_run "set -e
 pgbackrest stanza-create
 ${PITR_WITH_PUSHER}" pgbackrest check; }; then
-    if [[ -n "$previous" ]]; then
+    if [[ -n "$previous" && "$was_archiving" == 1 ]]; then
       die "the check failed: see the error above. Point-in-time recovery stays as it was (backup.pitr_repository: ${previous}), and WAL not yet sent stays in the spool"
     fi
-    docker exec -u postgres "$postgres_container" sh -c "rm -f ${SPOOL}/enabled; cd ${SPOOL} && rm -f 0* *.part *.history *.backup" || true
+    (( was_archiving )) || docker exec -u postgres "$postgres_container" rm -f "${SPOOL}/enabled" || true
+    # WAL from this attempt only: with a repository configured before, the
+    # spool may hold WAL that is still to be sent there.
+    [[ -n "$previous" ]] \
+      || docker exec -u postgres "$postgres_container" sh -c "cd ${SPOOL} && rm -f 0* *.part *.history *.backup" || true
     die "point-in-time recovery is NOT on: see the error above, then run 'quarantine backup pitr-init ${pitr_repository}' again"
   fi
+  # The last base backup was taken in the old repository: the new one has
+  # none until pitr-backup runs, and status says so.
+  [[ -n "$previous" && "$previous" != "$pitr_repository" ]] && rm -f "$last_pitr_backup_file"
   yq_set_inplace "$config_file" '.backup.pitr_repository' "$pitr_repository"
   _psql_admin >/dev/null <<SQL \
     || warn "could not set archive_timeout: WAL leaves the server only when a 16 MB file fills up"

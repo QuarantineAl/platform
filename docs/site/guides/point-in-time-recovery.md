@@ -100,7 +100,9 @@ quarantine backup pitr-init sftp:backup@10.0.0.1:/srv/pitr/prod
    repository and checks that a WAL file reaches it. If the check fails on
    a first run, archiving goes off again and nothing is saved in
    `quarantine.yaml`. If point-in-time recovery was already on, it stays as
-   it was, and the WAL not yet sent stays in the spool.
+   it was, and the WAL not yet sent stays in the spool. When it moves to
+   another repository, `backup status` fails until `pitr-backup` has taken
+   a base backup there.
 4. Installs systemd timers: `quarantine-pitr-push` every minute,
    `quarantine-pitr-backup` every night at 03:15, and the monthly
    [drill](backups.md#test-a-restore).
