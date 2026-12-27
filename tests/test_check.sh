@@ -81,6 +81,15 @@ assert_eq "1" "$rc" "an override service with no image does not render"
 assert_contains "$out" "warn: dev: overrides/signoz.yaml sets service signoz-nope" "the warning still comes first"
 printf 'services:\n  signoz-signoz-0:\n    mem_limit: 777m\n' > "$dev/overrides/signoz.yaml"
 
+# A service the override lists in x-new-services is new on purpose: no
+# warning for it, still one for a service that is not listed.
+printf 'x-new-services: [signoz-extra]\nservices:\n  signoz-extra:\n    image: busybox\n  signoz-nope:\n    image: busybox\n' > "$dev/overrides/signoz.yaml"
+check --org "$org" --env dev
+assert_eq "0" "$rc" "x-new-services renders: $out"
+[[ "$out" != *"signoz-extra"* ]] || fail "a listed service is not warned about: $out"
+assert_contains "$out" "sets service signoz-nope" "a service that is not listed still is"
+printf 'services:\n  signoz-signoz-0:\n    mem_limit: 777m\n' > "$dev/overrides/signoz.yaml"
+
 # An org app's file is named relative to the org folder.
 printf 'services:\n  shop-nope:\n    image: busybox\n' > "$dev/overrides/shop.yaml"
 check --org "$org" --env dev
