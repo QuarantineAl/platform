@@ -19,12 +19,13 @@ cat > "$stubs/docker" <<'EOF'
 #!/usr/bin/env bash
 # One line per call: the variables compose reads, then the arguments.
 [[ "$1 $2" == "compose version" ]] && exit 0
-# A preview database's psql: the SQL goes to its own log, and the query
-# that lists preview databases gets $PREVIEW_DBS.
+# A preview database's psql: the SQL goes to its own log, the query that
+# lists preview databases gets $PREVIEW_DBS, and SQL naming $FAIL_DB fails.
 if [[ "$1" == exec ]]; then
   sql="$(cat)"
   printf '%s\n' "--- DB=${DATABASE_NAME_SHOP_DB:-} $*" "$sql" >> "$STUB_LOG.sql"
-  [[ "$sql" == *"SELECT datname"* ]] && printf '%s' "${PREVIEW_DBS:-}"
+  if [[ -n "${FAIL_DB:-}" && "$sql" == *"$FAIL_DB"* ]]; then exit 1; fi
+  if [[ "$sql" == *"'pg_database') AS c"* ]]; then printf '%s' "${PREVIEW_DBS:-}"; fi
   exit 0
 fi
 [[ "$1" == inspect ]] && exit 0
@@ -264,13 +265,18 @@ sql="$(cat "$STUB_LOG.sql")"
 assert_contains "$sql" 'CREATE DATABASE "shop_db_pr_12" OWNER "shop_db"' "creates <app>_pr_<n> owned by the app's role"
 assert_contains "$sql" 'REVOKE CONNECT ON DATABASE "shop_db_pr_12" FROM PUBLIC;' "closed to other roles"
 assert_contains "$sql" 'GRANT CONNECT ON DATABASE "shop_db_pr_12" TO quarantine_monitor' "open to the metrics agent"
+assert_contains "$sql" "'quarantine-preview app=shop-db pr=12 created='" "marks it as this preview's"
+assert_contains "$sql" "exists and is not the preview database of shop-db #12" "refuses a database of that name that is not this preview's"
 assert_contains "$(cat "$STUB_LOG")" "DB=shop_db_pr_12 PREVIEW=pr-12-shop-db" "the preview's compose gets DATABASE_NAME_<APP>"
 [[ "$sql" != *"DB=shop_db_pr_12 exec"* ]] || fail "the database exists before anything sees its name"
 
 # down drops it after the containers are gone.
 reset_logs; : > "$STUB_LOG.sql"
 "$q" sandbox down shop-db 12 >/dev/null 2>&1 || fail "sandbox down of a sandbox_db: own app fails"
-assert_contains "$(cat "$STUB_LOG.sql")" 'DROP DATABASE IF EXISTS "shop_db_pr_12" WITH (FORCE);' "down drops the preview's database"
+sql="$(cat "$STUB_LOG.sql")"
+assert_contains "$sql" 'DROP DATABASE "shop_db_pr_12" WITH (FORCE)' "down drops the preview's database"
+assert_contains "$sql" "starts_with(coalesce(pg_catalog.shobj_description(oid, 'pg_database'), ''), 'quarantine-preview app=shop-db pr=12 ')" "only when it carries this preview's marker"
+assert_contains "$sql" "is not the preview database of shop-db #12: refusing to drop it" "and refuses otherwise"
 assert_contains "$(cat "$STUB_LOG")" "down -v" "containers go first"
 
 # Without sandbox_db: own nothing changes: no database, no variable.
@@ -280,14 +286,25 @@ reset_logs; : > "$STUB_LOG.sql"
 assert_eq "" "$(cat "$STUB_LOG.sql")" "no preview database without sandbox_db: own"
 [[ "$(cat "$STUB_LOG")" != *"DB=shop"* ]] || fail "no DATABASE_NAME_<APP> without sandbox_db: own"
 
-# gc drops only databases of sandbox_db: own apps whose preview is gone.
+# gc drops the marked databases whose preview is gone, whatever the catalog
+# says now; keeps running previews and ones created in the last hour; a
+# failed drop does not stop the others, but fails gc.
 reset_logs; : > "$STUB_LOG.sql"
-out="$(PREVIEW_DBS=$'shop_db_pr_12\nshop_db_pr_14\nshop_shared_db_pr_3\nother_pr_1\n' \
-  COMPOSE_LS='[{"Name":"quarantine-dev"},{"Name":"pr-14-shop-db"}]' "$q" sandbox gc 2>&1)" || fail "sandbox gc fails: $out"
+now="$(date +%s)"; old=$((now - 7200))
+previews="gone-app 7 ${old}
+shop-db 12 ${old}
+shop-db 14 ${old}
+shop-db 15 $((now - 60))
+shop-shared-db 3 ${old}
+"
+out="$(PREVIEW_DBS="$previews" FAIL_DB=gone_app_pr_7 \
+  COMPOSE_LS='[{"Name":"quarantine-dev"},{"Name":"pr-14-shop-db"}]' "$q" sandbox gc 2>&1)" \
+  && fail "sandbox gc succeeds although one drop failed: $out"
 sql="$(cat "$STUB_LOG.sql")"
-assert_contains "$sql" 'DROP DATABASE IF EXISTS "shop_db_pr_12"' "drops the database of a preview that is gone"
+assert_contains "$sql" 'DROP DATABASE "shop_db_pr_12"' "drops the database of a preview that is gone"
 [[ "$sql" != *'"shop_db_pr_14"'* ]] || fail "keeps the database of a running preview"
-[[ "$sql" != *shop_shared_db_pr_3* ]] || fail "never touches an app without sandbox_db: own"
-[[ "$sql" != *other_pr_1* ]] || fail "never touches a database of no catalog app"
-assert_contains "$out" "dropped 1 preview database" "says how many it dropped"
+[[ "$sql" != *'"shop_db_pr_15"'* ]] || fail "keeps a database created in the last hour"
+assert_contains "$sql" 'DROP DATABASE "shop_shared_db_pr_3"' "drops a leftover of an app that no longer has sandbox_db: own"
+assert_contains "$out" "could not drop the database of gone-app #7" "reports a failed drop"
+assert_contains "$out" "dropped 2 preview database" "and still drops the others"
 assert_fails "sandbox gc takes no arguments" "$q" sandbox gc shop-db

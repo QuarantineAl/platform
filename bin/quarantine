@@ -1579,7 +1579,8 @@ compose file sees SUBDOMAIN and QUARANTINE_PREVIEW set to pr-<pr>-<app>.
   down  remove its containers and volumes, then the redirect URI, then
         (for an app with needs_bucket: true) its files: everything under
         pr-<pr>-<app>/ in the app's bucket.
-  gc    drop preview databases (<app>_pr_<n>) whose preview is gone.
+  gc    drop preview databases whose preview is gone (kept for an hour
+        after they are created).
 
 An app with needs_db: true and sandbox_db: own gets its own database per
 preview, <app>_pr_<pr>, owned by its role: up creates it and sets
@@ -1674,28 +1675,37 @@ cmd_sandbox() {
   fi
 }
 
-# _sandbox_gc — drops each preview database (<app>_pr_<n>) of a catalog app
-# with sandbox_db: own whose preview (compose project pr-<n>-<app>) no
-# longer exists, for example because the runner was offline when the pull
-# request closed. A running preview keeps its database, however old.
+# _sandbox_gc — drops each preview database (marked by
+# provisioners/postgres-preview.sh, whatever the catalog says now) whose
+# preview (compose project pr-<n>-<app>) no longer exists, for example
+# because the runner was offline when the pull request closed, or
+# sandbox_db: own was removed while previews ran. A running preview keeps
+# its database, however old. One created in the last hour is kept too: its
+# `sandbox up` may still be starting the containers. A database that fails
+# to drop is reported and the rest still go; gc then fails.
+QUARANTINE_SANDBOX_GC_MIN_AGE="${QUARANTINE_SANDBOX_GC_MIN_AGE:-3600}"
 _sandbox_gc() {
-  local catalog projects dbs app role db pr dropped=0
-  catalog="$(catalog_file "$QUARANTINE_CORE" "$QUARANTINE_REPO")"
+  local projects previews app pr created now dropped=0 failed=0
   projects="$(docker compose ls --all --format json | yq -p json '.[].Name')" \
     || die "could not list the compose projects"
-  dbs="$("${QUARANTINE_CORE}/provisioners/postgres-preview.sh" list)"
-  while IFS= read -r app; do
+  previews="$("${QUARANTINE_CORE}/provisioners/postgres-preview.sh" list)"
+  now="$(date +%s)"
+  while read -r app pr created; do
     [[ -n "$app" ]] || continue
-    role="$(printf '%s' "$app" | tr '-' '_')"
-    while IFS= read -r db; do
-      [[ "$db" =~ ^${role}_pr_([1-9][0-9]*)$ ]] || continue
-      pr="${BASH_REMATCH[1]}"
-      grep -qxF "pr-${pr}-${app}" <<<"$projects" && continue
-      "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app" "$pr"
+    grep -qxF "pr-${pr}-${app}" <<<"$projects" && continue
+    if (( now - created < QUARANTINE_SANDBOX_GC_MIN_AGE )); then
+      log "sandbox gc: keeping the database of ${app} #${pr}, created less than ${QUARANTINE_SANDBOX_GC_MIN_AGE}s ago"
+      continue
+    fi
+    if "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app" "$pr"; then
       dropped=$((dropped + 1))
-    done <<<"$dbs"
-  done < <(yq '.apps[] | select(.needs_db == true and .sandbox_db == "own") | .name' "$catalog")
+    else
+      warn "sandbox gc: could not drop the database of ${app} #${pr}"
+      failed=$((failed + 1))
+    fi
+  done <<<"$previews"
   log "sandbox gc: dropped ${dropped} preview database(s)"
+  (( failed == 0 )) || die "sandbox gc: ${failed} preview database(s) could not be dropped"
 }
 
 # The S3 client that deletes a preview's files. Garage's own CLI cannot

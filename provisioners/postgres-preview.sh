@@ -6,16 +6,22 @@
 #   provisioners/postgres-preview.sh create <app> <pr>   prints the database name
 #   provisioners/postgres-preview.sh drop   <app> <pr>
 #   provisioners/postgres-preview.sh list
-#       prints every database named like a preview's (<name>_pr_<n>), one
-#       per line, for `quarantine sandbox gc` to match against its apps.
+#       prints "<app> <pr> <created, Unix time>" for each preview database,
+#       one per line, for `quarantine sandbox gc`.
 #
 # The database is <app>_pr_<pr> (hyphens in the app's name become
 # underscores, as for the app's own database), owned by the app's role, so
 # the preview logs in with the app's usual password. The admin creates it:
 # the app's role never gets CREATEDB. Only the owner and the metrics agent
 # (quarantine_monitor, when it exists) may connect, as for the app's own
-# database. `drop` ends the preview's connections first (DROP ... WITH
-# (FORCE), Postgres 13+) and never touches a name that isn't a preview's.
+# database.
+#
+# A name alone does not prove a database is a preview's: app foo-pr-3's own
+# database is also called foo_pr_3. So `create` marks the database with a
+# comment, "quarantine-preview app=<app> pr=<pr> created=<Unix time>", and
+# create, drop and list act only on databases that carry the marker for
+# that app and pull request. `drop` ends the preview's connections first
+# (DROP ... WITH (FORCE), Postgres 13+).
 #
 # Called by bin/quarantine's cmd_sandbox. Connects through the running
 # postgres container's psql, like provisioners/postgres.sh.
@@ -46,11 +52,14 @@ _psql() {
   docker exec -i "$postgres_container" psql -U "$admin_user" -d postgres -v ON_ERROR_STOP=1 -qAt
 }
 
+marker_re='^quarantine-preview app=[a-z][a-z0-9-]* pr=[1-9][0-9]{0,8} created=[0-9]+$'
+
 if [[ "$mode" == list ]]; then
   [[ $# -eq 1 ]] || usage
-  _psql <<'SQL'
-SELECT datname FROM pg_catalog.pg_database
-WHERE datname ~ '^[a-z][a-z0-9_]*_pr_[1-9][0-9]*$' ORDER BY datname;
+  _psql <<SQL | sed -E 's/^quarantine-preview app=([^ ]+) pr=([^ ]+) created=([^ ]+)$/\1 \2 \3/'
+SELECT c FROM (
+  SELECT pg_catalog.shobj_description(oid, 'pg_database') AS c FROM pg_catalog.pg_database
+) d WHERE c ~ '${marker_re}' ORDER BY c;
 SQL
   exit 0
 fi
@@ -65,6 +74,13 @@ role="$(printf '%s' "$app" | tr '-' '_')"
 db="${role}_pr_${pr}"
 (( ${#db} <= 63 )) || die "database name '${db}' is longer than Postgres allows (63)"
 
+marker="quarantine-preview app=${app} pr=${pr} "
+# _is_preview_sql — true when ${db} exists and carries this preview's marker.
+_is_preview_sql="EXISTS (SELECT FROM pg_catalog.pg_database
+  WHERE datname = '${db}'
+    AND starts_with(coalesce(pg_catalog.shobj_description(oid, 'pg_database'), ''), '${marker}'))"
+_exists_sql="EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = '${db}')"
+
 if [[ "$mode" == create ]]; then
   log "ensuring preview database ${db} (owner ${role})"
   _psql >/dev/null <<SQL
@@ -73,10 +89,16 @@ BEGIN
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '${role}') THEN
     RAISE EXCEPTION 'role ${role} does not exist: run quarantine start with ${app} in the manifest first';
   END IF;
+  IF ${_exists_sql} AND NOT ${_is_preview_sql} THEN
+    RAISE EXCEPTION 'database ${db} exists and is not the preview database of ${app} #${pr}: refusing to use it';
+  END IF;
 END
 \$\$;
-SELECT 'CREATE DATABASE "${db}" OWNER "${role}"'
-WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = '${db}')
+SELECT 'CREATE DATABASE "${db}" OWNER "${role}"' WHERE NOT ${_exists_sql}
+\gexec
+SELECT format('COMMENT ON DATABASE %I IS %L', '${db}',
+  '${marker}created=' || floor(extract(epoch FROM now()))::bigint)
+WHERE NOT ${_is_preview_sql}
 \gexec
 REVOKE CONNECT ON DATABASE "${db}" FROM PUBLIC;
 GRANT CONNECT ON DATABASE "${db}" TO "${role}";
@@ -88,6 +110,14 @@ SQL
 else
   log "dropping preview database ${db}"
   _psql >/dev/null <<SQL
-DROP DATABASE IF EXISTS "${db}" WITH (FORCE);
+DO \$\$
+BEGIN
+  IF ${_exists_sql} AND NOT ${_is_preview_sql} THEN
+    RAISE EXCEPTION 'database ${db} is not the preview database of ${app} #${pr}: refusing to drop it';
+  END IF;
+END
+\$\$;
+SELECT 'DROP DATABASE "${db}" WITH (FORCE)' WHERE ${_is_preview_sql}
+\gexec
 SQL
 fi

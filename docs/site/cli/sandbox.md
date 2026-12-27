@@ -61,11 +61,23 @@ The app must still be in the catalog.
 quarantine sandbox gc
 ```
 
-Drops each preview database (`<app>_pr_<n>`) of an app with
-`sandbox_db: own` whose preview (the compose project `pr-<n>-<app>`) no
-longer exists, for example because the runner was offline when the pull
-request closed. A running preview keeps its database however old it is, and
-no other database is ever touched. Prints how many it dropped.
+Drops each preview database whose preview (the compose project
+`pr-<n>-<app>`) no longer exists, for example because the runner was offline
+when the pull request closed, or `sandbox_db: own` was removed from the
+app's entry while previews ran. It keeps:
+
+- the database of a running preview, however old;
+- a database created in the last hour, whose `sandbox up` may still be
+  starting the containers (`QUARANTINE_SANDBOX_GC_MIN_AGE`, in seconds,
+  changes the hour);
+- every database that `sandbox up` did not create. `sandbox up` marks a
+  preview database with a comment (`quarantine-preview app=<app> pr=<n>
+  created=<time>`), and gc, `sandbox down` and `sandbox up` act only on
+  databases with that mark. So app `foo-pr-3`'s own database, also called
+  `foo_pr_3`, is never taken for a preview of `foo`.
+
+Prints how many it dropped. A database that fails to drop is reported, the
+others still go, and gc then fails.
 
 ## A database per preview
 
@@ -97,6 +109,11 @@ The preview's database starts empty: the app creates its tables at start,
 as it does on a new environment. Only the app's role (and the metrics
 agent's) may connect to it, and it has the same connection limit as the
 app's role, shared with the app itself.
+
+If dropping the database fails, `sandbox down` fails and `sandbox gc` drops
+it later. After you remove `sandbox_db: own` from an app,
+`sandbox down` no longer drops its previews' databases: run `sandbox gc`
+once the previews are gone.
 
 ## The pr-sandbox workflows
 
