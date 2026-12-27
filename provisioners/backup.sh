@@ -1047,30 +1047,51 @@ SQL
 # DRILL_USER is the copy's admin role.
 read -r -d '' DRILL_CHECK_SCRIPT <<'SCRIPT' || true
 set -eu
-for db in $(psql -h /tmp -U "$DRILL_USER" -d postgres -Atc "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY 1"); do
+dbs="$(psql -h /tmp -U "$DRILL_USER" -d postgres -v ON_ERROR_STOP=1 -Atc "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY 1")"
+for db in $dbs; do
   tables="$(psql -h /tmp -U "$DRILL_USER" -d "$db" -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')")" || exit 1
   echo "  ${db}: ${tables} table(s)"
 done
 SCRIPT
 
 # The nightly dumps, restored into an empty Postgres in a container with no
-# network: the roles first, then each database. The dumps are mounted at
-# /dumps; a backup from before the dumps per database has dumpall.sql.
+# network, the way docs/site/guides/backups.md restores them: the roles
+# first, then each database with its owner, rights and settings (--create).
+# The dumps are mounted at /dumps. Every dump must load, and every database
+# must be there afterwards.
 read -r -d '' DRILL_DUMPS_SCRIPT <<'SCRIPT' || true
 set -eu
+if [ ! -f /dumps/globals.sql ]; then
+  echo "the latest backup has no globals.sql: it predates the dumps per database, run 'quarantine backup run' first" >&2
+  exit 1
+fi
+set -- /dumps/*.dump
+if [ ! -e "$1" ]; then
+  echo "the latest backup has no database dumps" >&2
+  exit 1
+fi
 initdb -D /tmp/drill -U postgres --auth=trust >/dev/null
 pg_ctl -D /tmp/drill -w -l /tmp/drill.log start -o "-c listen_addresses= -c unix_socket_directories=/tmp" >/dev/null
-if [ -f /dumps/globals.sql ]; then
-  psql -h /tmp -U postgres -d postgres -q -f /dumps/globals.sql >/dev/null 2>&1 || true
-  for f in /dumps/*.dump; do
-    [ -e "$f" ] || continue
-    db="$(basename "$f" .dump)"
-    [ "$db" = postgres ] || createdb -h /tmp -U postgres "$db"
-    pg_restore -h /tmp -U postgres -d "$db" --exit-on-error "$f"
-  done
-else
-  psql -h /tmp -U postgres -d postgres -q -f /dumps/dumpall.sql >/dev/null 2>&1 || true
+# The admin role exists already when it is called postgres; nothing else
+# may fail.
+psql -h /tmp -U postgres -d postgres -q -f /dumps/globals.sql >/dev/null 2>/tmp/globals.err || true
+if grep ERROR /tmp/globals.err | grep -qv 'role "postgres" already exists'; then
+  cat /tmp/globals.err >&2
+  exit 1
 fi
+for f in "$@"; do
+  db="$(basename "$f" .dump)"
+  if [ "$db" = postgres ]; then
+    pg_restore -h /tmp -U postgres -d postgres --exit-on-error "$f"
+  else
+    pg_restore -h /tmp -U postgres -d postgres --create --exit-on-error "$f"
+  fi
+done
+for f in "$@"; do
+  db="$(basename "$f" .dump)"
+  [ "$(psql -h /tmp -U postgres -d postgres -Atc "SELECT count(*) FROM pg_database WHERE datname = '$db'")" = 1 ] \
+    || { echo "database ${db} is missing after the restore" >&2; exit 1; }
+done
 DRILL_USER=postgres sh -c "$DRILL_CHECK"
 pg_ctl -D /tmp/drill -w stop -m fast >/dev/null
 SCRIPT

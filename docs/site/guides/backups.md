@@ -172,14 +172,16 @@ for f in *.dump; do
   db="${f%.dump}"
   [ "$db" = postgres ] && continue
   docker exec quarantine-postgres psql -U postgres \
-    -c "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)" -c "CREATE DATABASE \"$db\""
-  docker exec -i quarantine-postgres pg_restore -U postgres -d "$db" --exit-on-error < "$f"
+    -c "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)"
+  # --create makes the database as it was: its owner, rights and settings.
+  docker exec -i quarantine-postgres pg_restore -U postgres -d postgres --create --exit-on-error < "$f"
 done
 cd / && rm -rf /root/restore
 ```
 
 Run `quarantine start` afterwards: it sets each app's connection rights on
-its database again. A backup taken before 1.20.0 holds one file,
+its database again. `quarantine backup drill` restores the dumps the same
+way, in a throwaway container. A backup taken before 1.20.0 holds one file,
 `staging/postgres/dumpall.sql`, instead: load it with
 `docker exec -i quarantine-postgres psql -U postgres -f - < dumpall.sql`.
 
@@ -232,8 +234,9 @@ quarantine backup drill
 ```
 
 The drill restores the latest complete backup's Postgres dumps into an
-empty Postgres in a container with no network, and checks that every
-database answers. With [point-in-time recovery](point-in-time-recovery.md)
+empty Postgres in a container with no network, and checks that every dump
+loads and every database answers. A backup from before 1.20.0 (one
+`dumpall.sql`) fails the drill: run `quarantine backup run` first. With [point-in-time recovery](point-in-time-recovery.md)
 on, it also restores the latest base backup and replays the WAL after it,
 in another throwaway container, after `pgbackrest verify`. It never touches
 the running Postgres; it needs free disk for one copy of the data.
