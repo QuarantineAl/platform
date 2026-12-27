@@ -424,3 +424,49 @@ apps:
       unsubscribe, tracking and the bounce webhook must work with no
       session, and Listmonk guards /admin and /api itself. Grant access with
       `quarantine user grant <email> listmonk listmonk:access`.
+  - name: notify
+    kind: app
+    compose_path: apps/third-party/notify/compose.yaml
+    # Only /v1/unsubscribe is public on this host (links in emails). People
+    # reach the rest through their own app's host (/api/notify, a
+    # ForwardAuth label snippet in the app's compose file), and apps call
+    # notify-api on the internal network.
+    subdomain: notify
+    needs_db: true
+    # notify-api: its pool (DATABASE_POOL_MAX, 10), pg-boss (3) and its own
+    # LISTEN connection = 14. notify-worker: its pool (10), pg-boss (5) and
+    # pg-boss's LISTEN connection = 16. Migrations run before the pools
+    # open. 30 together, plus 2 to spare; raise it with a second copy.
+    db_connection_limit: 32
+    needs_oidc: true
+    # notify signs no one in. Its OIDC client is what it checks publishers'
+    # tokens with (Zitadel's token introspection), and this role is what a
+    # publisher's machine user needs: `quarantine machine onboard <app>-notify
+    # --grant notify notify:publish --deliver-to <app>`.
+    zitadel_roles:
+      - "notify:publish"
+    # Required for every OIDC client; nothing is ever redirected here.
+    oidc_redirect_uris:
+      - "https://notify.${DOMAIN}/oauth2/callback"
+    generated_secrets:
+      # The same secrets.sops.yaml path provisioners/postgres.sh writes.
+      - key: db_password
+        env: DATABASE_PASSWORD_NOTIFY
+        generator: alnum32
+      # Signs unsubscribe links. Rotating it breaks links in emails
+      # already sent.
+      - key: unsubscribe_secret
+        env: NOTIFY_UNSUBSCRIBE_SECRET
+        generator: hex32
+    notes: >-
+      Notifications for your own apps: an inbox per person with a live
+      unread count (SSE), from events the apps publish. Two containers from
+      one image, notify-api and notify-worker, on the shared Postgres. An app
+      publishes with its own machine user (`quarantine machine onboard
+      <app>-notify --grant notify notify:publish --deliver-to <app>`), and
+      notify must be told which app that machine user is: NOTIFY_PUBLISHERS
+      (<app>=<machine user id>, comma-separated) in
+      environments/<env>/settings.env. Its people read through the
+      app's own host with the label snippet in
+      docs/site/guides/apps/notifications.md. Nothing reaches anyone until
+      an app is set up that way.
