@@ -160,6 +160,10 @@ postgres_container="${QUARANTINE_POSTGRES_CONTAINER:-quarantine-postgres}"
 
 repository="$(yq_get "$config_file" '.backup.repository')"
 pitr_repository="$(yq_get "$config_file" '.backup.pitr_repository')"
+# With point-in-time recovery on, the longest a WAL file stays open; set
+# by pitr-init (ALTER SYSTEM), so a server without it switches no files.
+pitr_archive_timeout="$(yq_get "$config_file" '.backup.pitr_archive_timeout')"
+pitr_archive_timeout="${pitr_archive_timeout:-60s}"
 pitr_ssh_dir="${QUARANTINE_KEYS_DIR}/pitr-ssh"
 last_pitr_backup_file="${backup_dir}/last-pitr-backup"
 last_drill_file="${backup_dir}/last-drill"
@@ -1195,6 +1199,8 @@ do_pitr_init() {
   # The nightly backup comes first: the drill and status check it too, and
   # it is what restores one database or a server from before PITR.
   require_ready
+  [[ "$pitr_archive_timeout" =~ ^[1-9][0-9]{0,5}(s|min)$ ]] \
+    || die "backup.pitr_archive_timeout must be like 60s or 5min, got '${pitr_archive_timeout}'"
   acquire_lock "$org_root" "${env}-backup"
   docker inspect "$postgres_container" >/dev/null 2>&1 \
     || die "postgres container not running: ${postgres_container}"
@@ -1265,6 +1271,11 @@ ${PITR_WITH_PUSHER}" pgbackrest check; }; then
     die "point-in-time recovery is NOT on: see the error above, then run 'quarantine backup pitr-init ${pitr_repository}' again"
   fi
   yq_set_inplace "$config_file" '.backup.pitr_repository' "$pitr_repository"
+  _psql_admin >/dev/null <<SQL \
+    || warn "could not set archive_timeout: WAL leaves the server only when a 16 MB file fills up"
+ALTER SYSTEM SET archive_timeout = '${pitr_archive_timeout}';
+SELECT pg_reload_conf();
+SQL
   log "WAL now goes to ${pitr_repository}"
 
   if _has_systemd; then
@@ -1374,6 +1385,7 @@ do_pitr_disable() {
   acquire_lock "$org_root" "${env}-backup"
   docker exec -u postgres "$postgres_container" rm -f "${SPOOL}/enabled"
   docker exec -u postgres "$postgres_container" sh -c "cd ${SPOOL} && rm -f 0* *.part *.history *.backup" || true
+  _psql_admin >/dev/null <<<$'ALTER SYSTEM RESET archive_timeout;\nSELECT pg_reload_conf();' || true
   if _has_systemd; then
     systemctl disable --now quarantine-pitr-push.timer quarantine-pitr-backup.timer >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/quarantine-pitr-{push,backup}.{service,timer}

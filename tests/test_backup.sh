@@ -228,6 +228,7 @@ assert_contains "$log" "-v quarantine-dev_postgres-wal-spool:/var/lib/pgbackrest
 assert_contains "$log" "-v ${pitr_repo}:/repo" "a local repository is mounted"
 assert_contains "$log" "repo=posix path=/repo" "as a posix repository"
 assert_contains "$log" "cipher=set" "encrypted with the password from the secrets"
+assert_contains "$log" "ALTER SYSTEM SET archive_timeout = '60s';" "closes a WAL file at least every minute from now on"
 [[ "$log" != *cipher-SECRET-1* ]] || fail "the encryption password is never on a command line"
 assert_eq "$pitr_repo" "$(yq '.backup.pitr_repository' "$config")" "the repository is saved in the host config"
 
@@ -253,6 +254,13 @@ assert_contains "$out" "stays as it was" "says nothing changed"
 [[ "$(cat "$STUB_LOG")" != *"rm -f /var/lib/pgbackrest-spool/enabled"* ]] || fail "a failed re-run leaves archiving on"
 assert_eq "$pitr_repo" "$(yq '.backup.pitr_repository' "$config")" "and the repository saved"
 yq -i 'del(.backup.pitr_repository)' "$config"
+# A bad archive_timeout is refused before anything changes.
+yq -i '.backup.pitr_archive_timeout = "1 hour"' "$config"
+reset
+out="$(IMAGE_BUILT=1 backup pitr-init "$pitr_repo" 2>&1)" && fail "pitr-init with a bad archive_timeout succeeds"
+assert_contains "$out" "backup.pitr_archive_timeout must be like 60s" "says what it must look like"
+[[ "$(cat "$STUB_LOG")" != *"touch /var/lib/pgbackrest-spool/enabled"* ]] || fail "nothing is switched on"
+yq -i 'del(.backup.pitr_archive_timeout)' "$config"
 # The nightly backup comes first.
 mv "$config" "$config.bak"; printf 'backup: {}\n' > "$config"
 out="$(IMAGE_BUILT=1 backup pitr-init "$pitr_repo" 2>&1)" && fail "pitr-init without backup init succeeds"
@@ -335,6 +343,7 @@ reset
 backup pitr-disable >/dev/null 2>&1 || fail "pitr-disable fails"
 assert_contains "$(cat "$STUB_LOG")" "exec -u postgres quarantine-postgres rm -f /var/lib/pgbackrest-spool/enabled" "archiving goes off"
 assert_eq "null" "$(yq '.backup.pitr_repository' "$config")" "the repository is no longer configured"
+assert_contains "$(cat "$STUB_LOG")" "ALTER SYSTEM RESET archive_timeout;" "and WAL files are no longer closed every minute"
 
 # --- drill ------------------------------------------------------------------
 # Without point-in-time recovery: the latest dumps into a throwaway Postgres

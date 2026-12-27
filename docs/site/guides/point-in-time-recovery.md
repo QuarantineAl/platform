@@ -26,7 +26,8 @@ included.
 
 - Postgres copies each finished WAL file (its log of every change) into a
   spool volume. Until `pitr-init` switches it on, that copy does nothing.
-  A file is finished at least every minute (`POSTGRES_ARCHIVE_TIMEOUT`).
+  Once `pitr-init` has run, a file is finished at least every minute
+  (`backup.pitr_archive_timeout`).
 - Every minute, `quarantine backup pitr-push` sends the spool to the
   repository with [pgBackRest](https://pgbackrest.org/).
 - Every night, `quarantine backup pitr-backup` takes a base backup: a full
@@ -67,6 +68,7 @@ backup:
   pitr_s3_uri_style: path        # s3; "host" (default) or "path", as your provider says
   pitr_sftp_port: 2222           # sftp; default 22
   pitr_retention_days: 14
+  pitr_archive_timeout: 60s      # longest a WAL file stays open; rerun pitr-init after a change
 ```
 
 ## Set it up (once per environment)

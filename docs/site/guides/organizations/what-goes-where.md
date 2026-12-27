@@ -123,7 +123,6 @@ Each key there has a comment and its default:
 | `POSTGRES_MAX_CONNECTIONS` | `100` | Connections Postgres accepts from everyone together |
 | `POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT` | `60s` | Closes a connection left in an open transaction this long |
 | `POSTGRES_MAX_SLOT_WAL_KEEP_SIZE` | `2GB` | Most WAL a replication slot may hold back before Postgres drops it |
-| `POSTGRES_ARCHIVE_TIMEOUT` | `60s` | With [point-in-time recovery](../point-in-time-recovery.md) on, longest a WAL file waits before it is archived |
 | `POSTGRES_APP_CONNECTION_LIMIT` | `20` | Connections each app's database role may hold, unless its catalog entry sets `db_connection_limit` |
 | `POSTGRES_APP_STATEMENT_TIMEOUT` | `30s` | Longest one statement of an app may run (`0`: no limit), unless its catalog entry sets `db_statement_timeout` |
 | `POSTGRES_ZITADEL_CONNECTION_LIMIT` | `40` | Connections Zitadel's database role may hold |

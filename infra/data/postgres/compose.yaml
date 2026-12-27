@@ -57,11 +57,11 @@ services:
       # spool's `enabled` file: then each finished WAL file is copied to the
       # spool, and `backup pitr-push` sends it off the server. Switching it
       # on or off never restarts Postgres. ("pgbackrest" in the path is
-      # what pgBackRest looks for in archive_command.)
+      # what pgBackRest looks for in archive_command.) archive_timeout is
+      # not set here: pitr-init sets it (ALTER SYSTEM), so a server without
+      # point-in-time recovery does not close a WAL file every minute.
       - -c
       - archive_mode=on
-      - -c
-      - archive_timeout=${POSTGRES_ARCHIVE_TIMEOUT:?set in defaults.env}
       - -c
       - 'archive_command=[ -f /var/lib/pgbackrest-spool/enabled ] || exit 0; [ -f /var/lib/pgbackrest-spool/%f ] || { cp %p /var/lib/pgbackrest-spool/%f.part && mv /var/lib/pgbackrest-spool/%f.part /var/lib/pgbackrest-spool/%f; }'
     shm_size: 128mb
