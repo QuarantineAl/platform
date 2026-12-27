@@ -7,8 +7,11 @@
 # WHAT A BACKUP HOLDS
 #   - every named Docker volume on the host, except the ones listed in
 #     DEFAULT_EXCLUDES below and in the host config
-#   - a full dump of the shared Postgres (the raw postgres-data volume is
-#     skipped: copying a running database's files gives a broken copy)
+#   - the shared Postgres as one dump per database (pg_dump -Fc, in
+#     /staging/postgres/<database>.dump) plus the roles (globals.sql), so one
+#     app's database can be restored without rolling back the others. The
+#     raw postgres-data volume is skipped: copying a running database's
+#     files gives a broken copy. A PR preview's database is not saved.
 #   - a clean copy of every SQLite database found in those volumes, for the
 #     same reason
 #   - the VPN folder (keys and peers), when the environment has `vpn: true`;
@@ -131,6 +134,50 @@ password="$(secrets_get "$plaintext_file" '.core.backup.password')"
 [[ "$password" == CHANGEME* ]] && password=""
 
 # --- helpers ---------------------------------------------------------------
+
+# _psql_admin — runs stdin in the shared Postgres as the admin, quietly,
+# one value per line.
+_psql_admin() {
+  docker exec -i "$postgres_container" psql -U "${POSTGRES_ADMIN_USER:-postgres}" -d postgres \
+    -v ON_ERROR_STOP=1 -qAt
+}
+
+# dump_postgres <dir> — the roles into <dir>/globals.sql and each database
+# into <dir>/<database>.dump. Templates and PR previews' databases
+# (provisioners/postgres-preview.sh marks them) are skipped. Every database
+# is tried; fails when any one could not be dumped.
+dump_postgres() {
+  local dir="$1" admin="${POSTGRES_ADMIN_USER:-postgres}" dbs db rc=0
+  if ! docker exec "$postgres_container" pg_dumpall -U "$admin" --globals-only > "${dir}/globals.sql"; then
+    warn "could not dump the Postgres roles"
+    rm -f "${dir}/globals.sql"
+    rc=1
+  fi
+  dbs="$(_psql_admin <<'SQL'
+SELECT datname FROM pg_catalog.pg_database
+WHERE datallowconn AND NOT datistemplate
+  AND NOT starts_with(coalesce(pg_catalog.shobj_description(oid, 'pg_database'), ''), 'quarantine-preview ')
+ORDER BY datname;
+SQL
+)" || { warn "could not list the Postgres databases"; return 1; }
+  while IFS= read -r db; do
+    [[ -n "$db" ]] || continue
+    # The name becomes a file name.
+    if [[ ! "$db" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+      warn "database '${db}' is NOT in this backup: its name cannot be a file name"
+      rc=1
+      continue
+    fi
+    if docker exec "$postgres_container" pg_dump -U "$admin" -Fc -d "$db" > "${dir}/${db}.dump"; then
+      log "  postgres ok   ${db}"
+    else
+      warn "could not dump database ${db}"
+      rm -f "${dir}/${db}.dump"
+      rc=1
+    fi
+  done <<< "$dbs"
+  return "$rc"
+}
 
 require_ready() {
   [[ -n "$repository" ]] || die "no backup repository configured — run 'quarantine backup init <repository>' first"
@@ -380,13 +427,8 @@ do_run() {
 
   # 1. Postgres
   if docker inspect "$postgres_container" >/dev/null 2>&1; then
-    log "dumping Postgres"
-    if ! docker exec "$postgres_container" pg_dumpall -U "${POSTGRES_ADMIN_USER:-postgres}" --clean --if-exists \
-        > "${staging_dir}/postgres/dumpall.sql"; then
-      warn "Postgres dump failed"
-      rm -f "${staging_dir}/postgres/dumpall.sql"
-      failed=1
-    fi
+    log "dumping Postgres, one file per database"
+    dump_postgres "${staging_dir}/postgres" || failed=1
   else
     warn "no ${postgres_container} container — Postgres is NOT in this backup"
     failed=1
@@ -510,7 +552,7 @@ do_restore() {
   local -a pick=()
   mapfile -t pick < <(latest_filter "$snapshot")
   restic --mount "${target}:/target" restore "${pick[@]}" "$snapshot" --target /target >&2
-  log "restored into ${target} (volumes/, staging/postgres/dumpall.sql, staging/sqlite/, host/)"
+  log "restored into ${target} (volumes/, staging/postgres/<database>.dump and globals.sql, staging/sqlite/, host/)"
 }
 
 # Puts one volume back the way it was in a snapshot.

@@ -13,7 +13,7 @@ night. This page covers setting it up, checking it, and restoring.
 | Data | How it is saved |
 |---|---|
 | Every named Docker volume | Copied as files |
-| The shared Postgres (Zitadel, n8n, ...) | A full SQL dump. The raw `postgres-data` volume is skipped, because copying a running database's files gives a broken copy. |
+| The shared Postgres (Zitadel, n8n, ...) | One dump per database (`pg_dump -Fc`), plus the roles in `globals.sql`, so one app's database can be restored without rolling back the others. The raw `postgres-data` volume is skipped, because copying a running database's files gives a broken copy. PR previews' own databases are left out. |
 | Every SQLite database inside those volumes | A clean copy taken through SQLite itself, for the same reason. They are found by file header, so an app does not have to declare anything. |
 | `quarantine.yaml`, and any host folders your organization's [`extensions/hooks/backup-paths.sh`](organizations/what-goes-where.md#your-own-commands-and-hooks) prints | Copied as files |
 
@@ -134,15 +134,28 @@ volume, and asks you to type the volume name.
 
 ### Postgres
 
+Every database, as it was in the backup. Stop the apps that use Postgres
+first (Zitadel, n8n, ...): this replaces each of their databases.
+
 ```bash
 quarantine backup restore latest /root/restore
-docker exec -i quarantine-postgres psql -U postgres -f - < /root/restore/staging/postgres/dumpall.sql
-rm -rf /root/restore
+cd /root/restore/staging/postgres
+# The roles first. "already exists" errors are expected and harmless.
+docker exec -i quarantine-postgres psql -U postgres -f - < globals.sql
+for f in *.dump; do
+  db="${f%.dump}"
+  [ "$db" = postgres ] && continue
+  docker exec quarantine-postgres psql -U postgres \
+    -c "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)" -c "CREATE DATABASE \"$db\""
+  docker exec -i quarantine-postgres pg_restore -U postgres -d "$db" --exit-on-error < "$f"
+done
+cd / && rm -rf /root/restore
 ```
 
-The dump drops and recreates every database it contains. Stop the apps that
-use Postgres first (Zitadel, n8n). One error is expected and harmless:
-`current user cannot be dropped`.
+Run `quarantine start` afterwards: it sets each app's connection rights on
+its database again. A backup taken before 1.20.0 holds one file,
+`staging/postgres/dumpall.sql`, instead: load it with
+`docker exec -i quarantine-postgres psql -U postgres -f - < dumpall.sql`.
 
 ### Look inside without changing anything
 
@@ -151,7 +164,8 @@ quarantine backup restore latest /root/restore
 ```
 
 Nothing that is running is touched. The directory holds `volumes/`,
-`staging/postgres/dumpall.sql`, `staging/sqlite/` and `host/`. It contains
+`staging/postgres/` (`<database>.dump` and `globals.sql`), `staging/sqlite/`
+and `host/`. It contains
 plain data: delete it when done.
 
 ### A whole VM
