@@ -46,3 +46,15 @@ grep -qE '"\$Q" deploy' "$wf/deploy-platform.yml" || fail "deploy-platform runs 
 grep -qE '"\$Q" app deploy' "$wf/deploy-app.yml" || fail "deploy-app runs quarantine app deploy"
 grep -qE '"\$Q" sandbox up' "$wf/pr-sandbox-up.yml" || fail "pr-sandbox-up runs quarantine sandbox up"
 grep -qE '"\$Q" sandbox down' "$wf/pr-sandbox-down.yml" || fail "pr-sandbox-down runs quarantine sandbox down"
+
+# The ready comment's rebuild text is an input, passed through the
+# environment (never pasted into the script), with today's text as default.
+up="$wf/pr-sandbox-up.yml"
+assert_eq "Rebuilt on every push while the PR is ready for review, with its own empty data." \
+  "$(yq '.on.workflow_call.inputs.rebuild_hint.default' "$up")" "rebuild_hint keeps today's text as its default"
+assert_eq "false" "$(yq '.on.workflow_call.inputs.rebuild_hint.required' "$up")" "rebuild_hint is optional"
+assert_eq '${{ inputs.rebuild_hint }}' \
+  "$(yq '.jobs.up.steps[] | select(.name == "Comment the preview result on the pull request") | .env.REBUILD_HINT' "$up")" \
+  "the comment step gets rebuild_hint through its environment"
+assert_eq 1 "$(grep -c 'inputs\.rebuild_hint' "$up")" "rebuild_hint is read in that one place only, never in a script"
+assert_contains "$(cat "$up")" '`<sub>${hint} Removed when the PR closes.' "the ready comment starts its small print with the hint"

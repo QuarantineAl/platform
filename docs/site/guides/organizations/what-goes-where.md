@@ -119,6 +119,13 @@ Each key there has a comment and its default:
 | `TRAEFIK_LOG_LEVEL` | `INFO` | Traefik's log level (`DEBUG`, `INFO`, `WARN`, `ERROR`) |
 | `ZITADEL_MEM_LIMIT`, `ZITADEL_LOGIN_MEM_LIMIT` | `768m`, `1g` | Memory caps of `zitadel-api` and `zitadel-login` |
 | `POSTGRES_MEM_LIMIT` | `1g` | Postgres's memory cap |
+| `POSTGRES_SHARED_BUFFERS` | `256MB` | Postgres's own cache; about a quarter of `POSTGRES_MEM_LIMIT`, so raise both together |
+| `POSTGRES_MAX_CONNECTIONS` | `100` | Connections Postgres accepts from everyone together |
+| `POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT` | `60s` | Closes a connection left in an open transaction this long |
+| `POSTGRES_MAX_SLOT_WAL_KEEP_SIZE` | `2GB` | Most WAL a replication slot may hold back before Postgres drops it |
+| `POSTGRES_APP_CONNECTION_LIMIT` | `20` | Connections each app's database role may hold, unless its catalog entry sets `db_connection_limit` |
+| `POSTGRES_APP_STATEMENT_TIMEOUT` | `30s` | Longest one statement of an app may run (`0`: no limit), unless its catalog entry sets `db_statement_timeout` |
+| `POSTGRES_ZITADEL_CONNECTION_LIMIT` | `40` | Connections Zitadel's database role may hold |
 | `OTEL_COLLECTOR_GRPC_PORT`, `OTEL_COLLECTOR_HTTP_PORT` | `4317`, `4318` | Host ports of the OpenTelemetry collector |
 
 For example, `TRAEFIK_HTTPS_PORT=8443` in `settings.env` makes Traefik

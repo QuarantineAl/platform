@@ -798,7 +798,9 @@ postgres_monitor_password() {
 
 # ensure_postgres_monitor <plaintext_secrets_file> — creates or updates the
 # quarantine_monitor role: it may log in and read Postgres's statistics
-# (pg_monitor), nothing else. The metrics agent
+# (pg_monitor), nothing else. It may connect to every database, because
+# provisioners/postgres.sh takes CONNECT away from PUBLIC; that script
+# grants it too, for databases made after this runs. The metrics agent
 # (infra/observability/otel-collector/config/metrics-agent.yaml) uses it.
 # Called only where observability is on. A failure only warns: these
 # metrics are not worth stopping a start for.
@@ -818,6 +820,9 @@ BEGIN
 END
 \$\$;
 GRANT pg_monitor TO quarantine_monitor;
+SELECT format('GRANT CONNECT ON DATABASE %I TO quarantine_monitor', datname)
+FROM pg_catalog.pg_database WHERE NOT datistemplate
+\gexec
 SQL
   then
     warn "could not set up the Postgres role for the metrics agent (quarantine_monitor); Postgres metrics will be missing"

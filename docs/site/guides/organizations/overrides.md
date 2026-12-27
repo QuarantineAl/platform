@@ -29,7 +29,8 @@ first. Settings (level 1) work either way.
 
 The core's `defaults.env` lists the values meant to be changed: host ports
 and memory caps of Traefik, Zitadel, Postgres and the OpenTelemetry
-collector, and Traefik's log level. Set the same key in `settings.env`:
+collector, Traefik's log level, and Postgres's connection limits and
+timeouts. Set the same key in `settings.env`:
 
 ```bash title="environments/dev/settings.env"
 TRAEFIK_HTTPS_PORT=8443

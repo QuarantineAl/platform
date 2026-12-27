@@ -16,6 +16,21 @@
 # Called directly for "zitadel" (its own db must exist before it can start
 # — DSN mode doesn't auto-create it) and in a loop over catalog apps with
 # needs_db: true (see bin/quarantine's cmd_start).
+#
+# Limits, set again on every run so a changed value takes effect:
+#   - CONNECTION LIMIT: the catalog's db_connection_limit, else
+#     POSTGRES_APP_CONNECTION_LIMIT (Zitadel: POSTGRES_ZITADEL_CONNECTION_LIMIT),
+#     so one busy app cannot take every connection from the others.
+#   - statement_timeout: the catalog's db_statement_timeout, else
+#     POSTGRES_APP_STATEMENT_TIMEOUT. A default for the role, not a cap: a
+#     migration or data move that needs longer runs
+#     `SET statement_timeout = 0` in its own session. Zitadel gets none: its
+#     own setup steps can run long.
+#   - Only the owner (and quarantine_monitor, the metrics agent's read-only
+#     role, when it exists) may connect to the database: PUBLIC loses
+#     CONNECT, so a leaked app password opens no other app's database.
+# Values come from environments/<env>/.env, which `quarantine start` writes
+# from defaults.env and settings.env just before.
 
 set -euo pipefail
 
@@ -23,6 +38,8 @@ SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 CORE_ROOT="$(cd -P "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 # shellcheck source=../lib/common.sh
 source "${CORE_ROOT}/lib/common.sh"
+# shellcheck source=../lib/catalog.sh
+source "${CORE_ROOT}/lib/catalog.sh"
 
 require_bash4
 require_cmd docker sops yq
@@ -65,6 +82,58 @@ sql_ident() {
 db_role="$(printf '%s' "$name" | tr '-' '_')"
 db_name="$db_role"
 
+# _env_setting <KEY> <fallback> — KEY's value in the environment's
+# generated .env, read the way compose reads it (surrounding quotes and a
+# trailing " # comment" dropped); <fallback> when the .env is older than
+# the key.
+_env_setting() {
+  local file="${org_root}/environments/${env}/.env" line val
+  if [[ -f "$file" ]] && line="$(grep -E "^${1}=" "$file" | tail -n 1)" && [[ -n "$line" ]]; then
+    val="${line#*=}"
+    if [[ "$val" =~ ^\"([^\"]*)\" || "$val" =~ ^\'([^\']*)\' ]]; then
+      val="${BASH_REMATCH[1]}"
+    else
+      val="${val%%[[:space:]]#*}"
+      val="${val%"${val##*[![:space:]]}"}"
+    fi
+    printf '%s\n' "$val"
+  else
+    printf '%s\n' "$2"
+  fi
+}
+
+# _catalog_setting <field> — the app's catalog field, empty when unset.
+_catalog_setting() {
+  local v
+  v="$(yq eval ".apps[] | select(.name == \"${name}\") | .${1} // \"\"" "$(catalog_file "$CORE_ROOT" "$org_root")")" \
+    || die "failed to read the catalog for '${name}' — check for syntax errors"
+  printf '%s\n' "$v"
+}
+
+if [[ "$name" == "zitadel" ]]; then
+  conn_limit="$(_env_setting POSTGRES_ZITADEL_CONNECTION_LIMIT 40)"
+  conn_from="POSTGRES_ZITADEL_CONNECTION_LIMIT"
+  stmt_timeout=""
+else
+  conn_limit="$(_catalog_setting db_connection_limit)"
+  conn_from="db_connection_limit of '${name}' in the catalog"
+  if [[ -z "$conn_limit" ]]; then
+    conn_limit="$(_env_setting POSTGRES_APP_CONNECTION_LIMIT 20)"
+    conn_from="POSTGRES_APP_CONNECTION_LIMIT"
+  fi
+  stmt_timeout="$(_catalog_setting db_statement_timeout)"
+  stmt_from="db_statement_timeout of '${name}' in the catalog"
+  if [[ -z "$stmt_timeout" ]]; then
+    stmt_timeout="$(_env_setting POSTGRES_APP_STATEMENT_TIMEOUT 30s)"
+    stmt_from="POSTGRES_APP_STATEMENT_TIMEOUT"
+  fi
+  # Postgres's own duration form, and nothing else: the value goes into SQL.
+  [[ "$stmt_timeout" =~ ^(0|[1-9][0-9]*(ms|s|min|h)?)$ ]] \
+    || die "${stmt_from} must be 0 or a number with ms, s, min or h (like 30s), got '${stmt_timeout}'"
+fi
+[[ "$conn_limit" =~ ^[1-9][0-9]{0,3}$ ]] \
+  || die "${conn_from} must be a whole number from 1 to 9999, got '${conn_limit}'"
+
 if [[ "$name" == "zitadel" ]]; then
   secret_key='.core.zitadel.db_password'
 else
@@ -98,8 +167,13 @@ db_role_lit="$(sql_escape "$db_role")"
 db_name_lit="$(sql_escape "$db_name")"
 db_role_ident="\"$(sql_ident "$db_role")\""
 db_name_ident="\"$(sql_ident "$db_name")\""
+if [[ -n "$stmt_timeout" ]]; then
+  stmt_sql="ALTER ROLE ${db_role_ident} SET statement_timeout = '${stmt_timeout}';"
+else
+  stmt_sql="ALTER ROLE ${db_role_ident} RESET statement_timeout;"
+fi
 
-log "ensuring Postgres role + database for '${name}' (role=${db_role}, db=${db_name})"
+log "ensuring Postgres role + database for '${name}' (role=${db_role}, db=${db_name}, connection limit ${conn_limit}, statement timeout ${stmt_timeout:-none})"
 
 # Output captured (not streamed live) and stdout/stderr merged: on failure,
 # Postgres's own error diagnostics often quote the offending SQL line
@@ -125,6 +199,18 @@ WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '${db_name_lit}')
 \gexec
 
 GRANT ALL PRIVILEGES ON DATABASE ${db_name_ident} TO ${db_role_ident};
+
+ALTER ROLE ${db_role_ident} CONNECTION LIMIT ${conn_limit};
+${stmt_sql}
+
+REVOKE CONNECT ON DATABASE ${db_name_ident} FROM PUBLIC;
+GRANT CONNECT ON DATABASE ${db_name_ident} TO ${db_role_ident};
+-- The metrics agent's role exists only where observability is on, and may
+-- be created after this database (ensure_postgres_monitor in bin/quarantine
+-- grants it CONNECT on every database too).
+SELECT 'GRANT CONNECT ON DATABASE ${db_name_ident} TO quarantine_monitor'
+WHERE EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'quarantine_monitor')
+\gexec
 SQL
 )" || sql_ok=0
 
@@ -133,6 +219,19 @@ if (( sql_ok == 0 )); then
     printf '%s\n' "$sql_output" >&2
   fi
   die "failed to provision Postgres role/database for '${name}' (set QUARANTINE_DEBUG=1 and re-run to see full psql output — it may include the plaintext password)"
+fi
+
+# The limits only protect Zitadel and the other apps if, added up, they fit
+# in what Postgres accepts from non-superusers. Only a warning: the app
+# works, but under load the last one to connect is refused.
+limits="$(docker exec -i "$postgres_container" psql -U "$admin_user" -d postgres -At 2>/dev/null <<'SQL'
+SELECT coalesce(sum(rolconnlimit), 0) || ' ' ||
+       (current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int)
+FROM pg_catalog.pg_roles WHERE rolconnlimit > 0 AND NOT rolsuper;
+SQL
+)" || limits=""
+if [[ "$limits" =~ ^([0-9]+)\ ([0-9]+)$ ]] && (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
+  warn "the roles' connection limits add up to ${BASH_REMATCH[1]}, more than the ${BASH_REMATCH[2]} connections Postgres accepts from them: under load Zitadel or an app can be refused. Raise POSTGRES_MAX_CONNECTIONS, or lower POSTGRES_APP_CONNECTION_LIMIT or an app's db_connection_limit."
 fi
 
 log "Postgres role + database ready for '${name}'"

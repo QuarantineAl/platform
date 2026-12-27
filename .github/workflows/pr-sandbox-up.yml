@@ -48,6 +48,14 @@ on:
         required: false
         default: ""
         type: string
+      rebuild_hint:
+        description: >-
+          The first sentence of the small print under a ready preview: when it
+          is built again. Set it when previews are built only on request, for
+          example "Comment /preview-web to build again."
+        required: false
+        default: Rebuilt on every push while the PR is ready for review, with its own empty data.
+        type: string
 
 jobs:
   up:
@@ -176,11 +184,14 @@ jobs:
           PR: ${{ inputs.pr_number }}
           REF: ${{ inputs.ref }}
           STATUS: ${{ job.status }}
+          # Through the environment, never pasted into the script: the
+          # caller's text stays text.
+          REBUILD_HINT: ${{ inputs.rebuild_hint }}
         with:
           script: |
             const marker = '<!-- pr-preview -->';
             const target = { ...context.repo, issue_number: Number(process.env.PR) };
-            const { URL: url, REF: ref, STATUS: status } = process.env;
+            const { URL: url, REF: ref, STATUS: status, REBUILD_HINT: hint } = process.env;
             const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const sha = `[\`${ref.slice(0, 7)}\`](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/commit/${ref})`;
             const when = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
@@ -195,7 +206,7 @@ jobs:
                   `| **Commit** | ${sha} |`,
                   `| **Updated** | ${when} |`,
                   '',
-                  `<sub>Rebuilt on every push while the PR is ready for review, with its own empty data. Removed when the PR closes. [Logs](${run})</sub>`,
+                  `<sub>${hint} Removed when the PR closes. [Logs](${run})</sub>`,
                 ].join('\n')
               : [
                   marker,
