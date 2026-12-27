@@ -321,6 +321,7 @@ assert_eq "" "$(cat "$STUB_LOG.sql")$(cat "$STUB_LOG")" "nothing started"
 reset_logs; : > "$STUB_LOG.sql"
 now="$(date +%s)"; old=$((now - 7200))
 previews="gone-app 7 ${old}
+shop-db 16 0
 shop-db 12 ${old}
 shop-db 14 ${old}
 shop-db 15 $((now - 60))
@@ -336,7 +337,9 @@ assert_contains "$sql" "= 'quarantine-preview app=shop-db pr=12 created=${old}')
 [[ "$sql" != *'"shop_db_pr_15"'* ]] || fail "keeps a database created in the last hour"
 assert_contains "$sql" 'DROP DATABASE "shop_shared_db_pr_3"' "drops a leftover of an app that no longer has sandbox_db: own"
 assert_contains "$out" "could not drop the database of gone-app #7" "reports a failed drop"
-assert_contains "$out" "dropped 2 preview database" "and still drops the others"
+assert_contains "$sql" 'DROP DATABASE "shop_db_pr_16"' "drops one whose create stopped before the mark"
+[[ "$sql" != *"pr=16 created=0"* ]] || fail "without comparing a mark it does not have"
+assert_contains "$out" "dropped 3 preview database" "and still drops the others"
 QUARANTINE_SANDBOX_GC_MIN_AGE=0900 assert_fails "gc refuses a min age bash would read as octal" "$q" sandbox gc
 QUARANTINE_SANDBOX_GC_MIN_AGE=1h assert_fails "gc refuses a min age that is not seconds" "$q" sandbox gc
 assert_fails "sandbox gc takes no arguments" "$q" sandbox gc shop-db

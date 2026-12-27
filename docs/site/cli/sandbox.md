@@ -70,11 +70,14 @@ app's entry while previews ran. It keeps:
 - the database of a running preview, however old;
 - a database that `sandbox up` created or reused in the last hour, as that
   up may still be starting the containers (`QUARANTINE_SANDBOX_GC_MIN_AGE`,
-  in seconds, changes the hour);
+  in seconds, changes the hour; keep it longer than your slowest
+  `sandbox up`, image pulls included);
 - every database that `sandbox up` did not create. `sandbox up` marks a
   preview database with a comment (`quarantine-preview app=<app> pr=<n>
   created=<time>`), and gc, `sandbox down` and `sandbox up` act only on
-  databases with that mark. So app `foo-pr-3`'s own database, also called
+  databases with that mark (or on one whose `sandbox up` stopped between
+  creating and marking it: named `<role>_pr_<n>`, owned by `<role>`, no
+  comment). So app `foo-pr-3`'s own database, also called
   `foo_pr_3`, is never taken for a preview of `foo`, and `quarantine start`
   refuses to give app `foo-pr-3` a database that is a preview's.
 

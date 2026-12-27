@@ -1662,6 +1662,7 @@ cmd_sandbox() {
       projects="$(docker compose ls --all --format json | yq -p json '.[].Name')" \
         || die "could not list the compose projects"
       if ! grep -qxF "$project" <<<"$projects"; then
+        log "preview ${project} is not running: it starts from an empty database"
         "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app_name" "$pr"
       fi
       db="$("${QUARANTINE_CORE}/provisioners/postgres-preview.sh" create "$app_name" "$pr")"
@@ -1700,7 +1701,8 @@ cmd_sandbox() {
 # because the runner was offline when the pull request closed, or
 # sandbox_db: own was removed while previews ran. A running preview keeps
 # its database, however old. One that `sandbox up` created or reused in the
-# last hour is kept too: that up may still be starting the containers. A database that fails
+# last hour is kept too: that up may still be starting the containers (the
+# hour must be longer than the slowest `sandbox up`, image pulls included). A database that fails
 # to drop is reported and the rest still go; gc then fails.
 QUARANTINE_SANDBOX_GC_MIN_AGE="${QUARANTINE_SANDBOX_GC_MIN_AGE:-3600}"
 _sandbox_gc() {
@@ -1720,7 +1722,9 @@ _sandbox_gc() {
     fi
     # With the time it listed: a `sandbox up` since then rewrote the mark,
     # and its database stays.
-    if "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app" "$pr" "$created"; then
+    # created 0: a create that stopped before the mark, nothing to compare.
+    local -a when=("$created"); [[ "$created" == 0 ]] && when=()
+    if "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app" "$pr" "${when[@]}"; then
       dropped=$((dropped + 1))
     else
       warn "sandbox gc: could not drop the database of ${app} #${pr}"

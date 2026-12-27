@@ -9,7 +9,8 @@
 #       what it listed, so a database a new `sandbox up` made since stays.
 #   provisioners/postgres-preview.sh list
 #       prints "<app> <pr> <created, Unix time>" for each preview database,
-#       one per line, for `quarantine sandbox gc`.
+#       one per line, for `quarantine sandbox gc`; created is 0 for one
+#       whose create stopped before the mark.
 #
 # The database is <app>_pr_<pr> (hyphens in the app's name become
 # underscores, as for the app's own database), owned by the app's role, so
@@ -67,6 +68,14 @@ if [[ "$mode" == list ]]; then
 SELECT c FROM (
   SELECT pg_catalog.shobj_description(oid, 'pg_database') AS c FROM pg_catalog.pg_database
 ) d WHERE c ~ '${marker_re}' ORDER BY c;
+-- Unfinished: <role>_pr_<n>, owned by <role>, no comment. App names have
+-- no underscores, so the role's are the app's hyphens.
+SELECT 'quarantine-preview app=' || replace(r.rolname, '_', '-')
+       || ' pr=' || substring(d.datname FROM '_pr_([1-9][0-9]{0,8})\$') || ' created=0'
+FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON r.oid = d.datdba
+WHERE d.datname ~ ('^' || r.rolname || '_pr_[1-9][0-9]{0,8}\$')
+  AND pg_catalog.shobj_description(d.oid, 'pg_database') IS NULL
+ORDER BY 1;
 SQL
   exit 0
 fi
