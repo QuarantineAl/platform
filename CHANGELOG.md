@@ -5,6 +5,41 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.19.0
+
+### Added
+
+- `sandbox_db: own` in a `needs_db` app's catalog entry gives each PR
+  preview an empty database of its own, `<app>_pr_<n>`, owned by the app's
+  role: `quarantine sandbox up` creates it and sets `DATABASE_NAME_<APP>`
+  for that preview only, `sandbox down` drops it. The app's compose file
+  passes `${DATABASE_NAME_<APP>:-<app's database>}` on; `sandbox up`
+  refuses a compose file that never mentions it, a `sandbox_db` other than
+  `own`, and `sandbox_db` without `needs_db: true`. See
+  [A database per preview](docs/site/cli/sandbox.md#a-database-per-preview) (#94).
+- `quarantine sandbox gc` drops preview databases whose preview is gone,
+  for example after a failed `sandbox down`. It keeps those of running
+  previews and those `sandbox up` touched in the last hour
+  (`QUARANTINE_SANDBOX_GC_MIN_AGE`). See [gc](docs/site/cli/sandbox.md#gc) (#94).
+
+### Changed
+
+- `quarantine start` refuses to give an app a database that is a PR
+  preview's (marked by `sandbox up`), for example app `foo-pr-3` and
+  preview 3 of app `foo`, which would both be `foo_pr_3` (#94).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing. To give an app's previews their own database: add
+`sandbox_db: own` to its catalog entry and
+`DATABASE_NAME: ${DATABASE_NAME_<APP>:-<app's database>}` to its compose
+file. Nothing runs `sandbox gc` for you: run it after a failed
+`sandbox down`, or from a cron entry on the server.
+
 ## 1.18.0
 
 ### Added
