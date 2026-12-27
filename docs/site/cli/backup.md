@@ -11,13 +11,14 @@ for what is saved and the restore steps.
 
 | Command | Mutates |
 |---|---|
-| `backup init <repository>` | `secrets.sops.yaml` (first time), `quarantine.yaml`, an SSH key, a systemd timer |
+| `backup init <repository>` | `secrets.sops.yaml` (first time), `quarantine.yaml`, an SSH key, two systemd timers |
 | `backup run` | adds a backup, removes old ones |
 | `backup list` | nothing |
 | `backup status` | nothing |
 | `backup restore <snapshot\|latest> <dir>` | writes into `<dir>` only |
 | `backup restore-volume <snapshot\|latest> <volume>` | replaces that volume's content |
 | `backup restore-db <database> <snapshot\|latest>` | creates `<database>_restored` |
+| `backup drill` | nothing: restores into throwaway containers |
 | `backup pitr-init <repository>` | `secrets.sops.yaml` (first time), `quarantine.yaml`, Postgres archiving, two systemd timers |
 | `backup pitr-backup [full\|diff\|auto]` | adds a base backup to the PITR repository |
 | `backup pitr-push` | sends waiting WAL to the PITR repository |
@@ -54,6 +55,7 @@ In `/opt/quarantine/quarantine.yaml`:
 backup:
   repository: rest:http://10.0.0.1:8000/prod
   ping_url: https://status.example.com/api/push/abc   # fetched after each good run
+  drill_ping_url: https://status.example.com/api/push/def  # fetched after each passed drill
   exclude_volumes: ["pr-*"]                           # volume name patterns to skip
   keep_daily: 7                                       # how many backups to keep
   keep_weekly: 4

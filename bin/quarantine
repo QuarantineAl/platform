@@ -2068,7 +2068,7 @@ cmd_backup() {
   local subcmd="${1:-}"
   [[ $# -gt 0 ]] && shift
   case "$subcmd" in
-    init|run|list|status|restore|restore-volume|restore-db) ;;
+    init|run|list|status|restore|restore-volume|restore-db|drill) ;;
     pitr-init|pitr-push|pitr-backup|pitr-restore|pitr-disable) ;;
     *) usage >&2; die "unknown 'backup' subcommand: ${subcmd}" ;;
   esac
@@ -3137,6 +3137,8 @@ Commands:
   backup restore-db <database> --swap
                           Put <database>_restored in place (stop the app
                           first); the old one is kept.
+  backup drill            Restore the latest backups into throwaway
+                          containers and check every database (monthly).
   backup pitr-init <repository>
                           Point-in-time recovery for Postgres: base backups
                           and WAL in an s3:, sftp: or local repository.

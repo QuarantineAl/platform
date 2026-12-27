@@ -53,8 +53,9 @@ quarantine backup init rest:http://10.0.0.1:8000/prod
 3. For SFTP, creates an SSH key in `/opt/quarantine/keys/backup-ssh/` and
    prints the public half. Add it to the backup user's `authorized_keys` on
    the other machine, then run the same `init` command again.
-4. Creates the repository and installs a systemd timer that runs
-   `quarantine backup run` every night at 02:30.
+4. Creates the repository and installs systemd timers that run
+   `quarantine backup run` every night at 02:30 and
+   [`quarantine backup drill`](#test-a-restore) on the first of each month.
 
 Then take the first backup by hand and look at the result:
 
@@ -216,6 +217,31 @@ to adapt it.
 
 ## Test a restore
 
-A backup nobody has restored is a guess. Every few months, restore one
-volume on dev (or into a throwaway directory with `backup restore`) and open
-the app.
+A backup nobody has restored is a guess.
+
+```bash
+quarantine backup drill
+```
+
+```text title="Output"
+[quarantine] drill: restoring the latest nightly dumps into a throwaway Postgres
+  n8n: 41 table(s)
+  shop: 12 table(s)
+  zitadel: 96 table(s)
+[quarantine] drill passed in 74s
+```
+
+The drill restores the latest complete backup's Postgres dumps into an
+empty Postgres in a container with no network, and checks that every
+database answers. With [point-in-time recovery](point-in-time-recovery.md)
+on, it also restores the latest base backup and replays the WAL after it,
+in another throwaway container, after `pgbackrest verify`. It never touches
+the running Postgres; it needs free disk for one copy of the data.
+
+It runs on the first of each month (after `backup init`). `backup status`
+shows when one last passed and warns after 45 days. To be told when a drill
+fails, set `backup.drill_ping_url` to a push monitor, like `ping_url`.
+
+Volumes and SQLite files are not part of the drill: every few months,
+restore one volume on dev (or into a throwaway directory with
+`backup restore`) and open the app.

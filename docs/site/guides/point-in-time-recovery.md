@@ -97,13 +97,15 @@ quarantine backup pitr-init sftp:backup@10.0.0.1:/srv/pitr/prod
 3. Builds the pgBackRest image, switches archiving on, creates the
    repository and checks that a WAL file reaches it. If the check fails,
    archiving goes off again and nothing is saved in `quarantine.yaml`.
-4. Installs two systemd timers: `quarantine-pitr-push` every minute and
-   `quarantine-pitr-backup` every night at 03:15.
+4. Installs systemd timers: `quarantine-pitr-push` every minute,
+   `quarantine-pitr-backup` every night at 03:15, and the monthly
+   [drill](backups.md#test-a-restore).
 
-Then take the first full backup:
+Then take the first full backup, and run a drill to see that it restores:
 
 ```bash
 quarantine backup pitr-backup full
+quarantine backup drill
 ```
 
 Switching archiving on or off never restarts Postgres.
@@ -170,3 +172,4 @@ repository:
 2. Run `quarantine backup pitr-init` with it, and commit the changed
    `secrets.sops.yaml` through a PR.
 3. Run `quarantine backup pitr-backup full`.
+4. Run `quarantine backup drill` once, and see that it passes.

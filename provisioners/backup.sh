@@ -35,6 +35,7 @@
 #     keep_weekly: 4
 #     keep_monthly: 0
 #     ping_url: https://...        # optional, fetched after each good run
+#     drill_ping_url: https://...  # optional, fetched after each passed drill
 #     exclude_volumes: ["pr-*"]    # optional, shell patterns
 #     # Optional: point-in-time recovery with pgBackRest, see below.
 #     pitr_repository: s3:s3.eu-central-1.example.com/my-bucket/prod
@@ -64,6 +65,7 @@
 #   backup.sh restore-volume <org_root> <env> <secrets> <snapshot> <volume>
 #   backup.sh restore-db     <org_root> <env> <secrets> <database> <snapshot>
 #   backup.sh restore-db     <org_root> <env> <secrets> <database> --swap
+#   backup.sh drill          <org_root> <env> <secrets>
 #   backup.sh pitr-init      <org_root> <env> <secrets> <repository>
 #   backup.sh pitr-push      <org_root> <env> <secrets>
 #   backup.sh pitr-backup    <org_root> <env> <secrets> [full|diff|auto]
@@ -160,6 +162,7 @@ repository="$(yq_get "$config_file" '.backup.repository')"
 pitr_repository="$(yq_get "$config_file" '.backup.pitr_repository')"
 pitr_ssh_dir="${QUARANTINE_KEYS_DIR}/pitr-ssh"
 last_pitr_backup_file="${backup_dir}/last-pitr-backup"
+last_drill_file="${backup_dir}/last-drill"
 password="$(secrets_get "$plaintext_file" '.core.backup.password')"
 [[ "$password" == CHANGEME* ]] && password=""
 
@@ -419,6 +422,15 @@ require_pitr() {
     || die "postgres container not running: ${postgres_container}"
 }
 
+# _server_max_connections — max_connections the postgres container runs
+# with. A restored copy needs at least as many to replay its WAL.
+_server_max_connections() {
+  local n
+  n="$(docker inspect -f '{{json .Config.Cmd}}' "$postgres_container" 2>/dev/null \
+    | grep -o 'max_connections=[0-9]*' | head -n 1 | cut -d= -f2)"
+  printf '%s\n' "${n:-100}"
+}
+
 # _pg_volume <path> — the volume the postgres container mounts at <path>.
 _pg_volume() {
   docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$1\"}}{{.Name}}{{end}}{{end}}" "$postgres_container"
@@ -450,6 +462,7 @@ _pitr_set() { export "PGBACKREST_$1=$2"; PITR_ENV_NAMES+=("PGBACKREST_$1"); }
 pitr_env() {
   local cipher days rest endpoint bucket path region style key secret user host port
   PITR_ENV_NAMES=(PITR_PUSH PITR_TYPE PITR_TARGET PITR_MAX_CONNECTIONS)
+  export PITR_MAX_CONNECTIONS="${PITR_MAX_CONNECTIONS:-$(_server_max_connections)}"
   export PITR_PUSH="$PITR_PUSH_SCRIPT"
   cipher="$(secrets_get "$plaintext_file" '.core.backup.pitr_cipher_pass')"
   [[ -n "$cipher" && "$cipher" != CHANGEME* ]] \
@@ -519,21 +532,25 @@ pitr_env() {
   esac
 }
 
-# pitr_run [--data-rw] <script> [args...] — runs the sh script in a
-# pgBackRest container as postgres, with the postgres container's data
+# pitr_run [--data-rw|--no-pg] <script> [args...] — runs the sh script in
+# a pgBackRest container as postgres, with the postgres container's data
 # (read-only unless --data-rw), spool and socket, and pitr_env's settings.
-# Call pitr_env first.
+# --no-pg: none of the postgres container's volumes (the drill). Call
+# pitr_env first.
 pitr_run() {
   local data_mode=ro image data spool socket name
   [[ "${1:-}" == --data-rw ]] && { data_mode=rw; shift; }
+  [[ "${1:-}" == --no-pg ]] && { data_mode=none; shift; }
   image="$(pitr_image)"
-  data="$(_pg_volume "$PG_DATA")"
-  spool="$(_pg_volume "$SPOOL")"
-  socket="$(_pg_volume "$PG_SOCKET")"
-  [[ -n "$data" && -n "$spool" && -n "$socket" ]] \
-    || die "the postgres container has no WAL spool or socket volume yet: run 'quarantine start' with this release first"
-  local -a args=(run --rm -i --user postgres --hostname "quarantine-${env}"
-    -v "${data}:${PG_DATA}:${data_mode}" -v "${spool}:${SPOOL}" -v "${socket}:${PG_SOCKET}")
+  local -a args=(run --rm -i --user postgres --hostname "quarantine-${env}")
+  if [[ "$data_mode" != none ]]; then
+    data="$(_pg_volume "$PG_DATA")"
+    spool="$(_pg_volume "$SPOOL")"
+    socket="$(_pg_volume "$PG_SOCKET")"
+    [[ -n "$data" && -n "$spool" && -n "$socket" ]] \
+      || die "the postgres container has no WAL spool or socket volume yet: run 'quarantine start' with this release first"
+    args+=(-v "${data}:${PG_DATA}:${data_mode}" -v "${spool}:${SPOOL}" -v "${socket}:${PG_SOCKET}")
+  fi
   [[ "$pitr_repository" == /* ]] && args+=(-v "${pitr_repository}:/repo")
   [[ "$pitr_repository" == sftp:* ]] && args+=(-v "${pitr_ssh_dir}:/ssh:ro")
   for name in "${PITR_ENV_NAMES[@]}"; do args+=(-e "$name"); done
@@ -652,9 +669,11 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
+  _install_unit quarantine-backup-drill "quarantine: monthly restore drill" "backup drill" \
+    'OnCalendar=*-*-01 04:30:00' 'RandomizedDelaySec=1h' 'Persistent=true'
   systemctl daemon-reload
-  systemctl enable --now quarantine-backup.timer >/dev/null
-  log "nightly backup scheduled (systemctl list-timers quarantine-backup.timer)"
+  systemctl enable --now quarantine-backup.timer quarantine-backup-drill.timer >/dev/null
+  log "nightly backup and monthly drill scheduled (systemctl list-timers 'quarantine-backup*')"
 }
 
 # --- run -------------------------------------------------------------------
@@ -786,6 +805,8 @@ _iso_to_epoch() {
 # WAL waiting in the spool longer than this makes `status` fail: the
 # pushes, every minute, are failing.
 MAX_SPOOL_WAIT_MINUTES=15
+# A drill runs monthly; older than this, `status` warns.
+MAX_DRILL_AGE_DAYS=45
 
 do_status() {
   require_ready
@@ -823,6 +844,18 @@ do_status() {
     else
       problems+=("no base backup recorded on this host: run 'quarantine backup pitr-backup full'")
     fi
+  fi
+
+  # A warning, not a failure: a drill runs monthly, and an older setup may
+  # not have run one yet.
+  if [[ -f "$last_drill_file" ]]; then
+    last="$(cat "$last_drill_file")"
+    age_hours=$(( (now - $(_iso_to_epoch "$last")) / 3600 ))
+    printf 'last passed drill: %s (%s day(s) ago)\n' "$last" "$(( age_hours / 24 ))"
+    (( age_hours <= MAX_DRILL_AGE_DAYS * 24 )) || warn "no drill has passed in ${MAX_DRILL_AGE_DAYS} days: run 'quarantine backup drill'"
+  else
+    printf 'last passed drill: never\n'
+    warn "no drill has passed on this host: run 'quarantine backup drill'"
   fi
 
   (( ${#problems[@]} == 0 )) && return 0
@@ -1002,6 +1035,115 @@ SQL
   log "start the app's containers again"
 }
 
+# --- drill -----------------------------------------------------------------
+
+# The checks after a restore, in sh, on a Postgres listening on /tmp only:
+# every database answers, and how many tables it has. A failure fails.
+# DRILL_USER is the copy's admin role.
+read -r -d '' DRILL_CHECK_SCRIPT <<'SCRIPT' || true
+set -eu
+for db in $(psql -h /tmp -U "$DRILL_USER" -d postgres -Atc "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY 1"); do
+  tables="$(psql -h /tmp -U "$DRILL_USER" -d "$db" -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')")" || exit 1
+  echo "  ${db}: ${tables} table(s)"
+done
+SCRIPT
+
+# The nightly dumps, restored into an empty Postgres in a container with no
+# network: the roles first, then each database. The dumps are mounted at
+# /dumps; a backup from before the dumps per database has dumpall.sql.
+read -r -d '' DRILL_DUMPS_SCRIPT <<'SCRIPT' || true
+set -eu
+initdb -D /tmp/drill -U postgres --auth=trust >/dev/null
+pg_ctl -D /tmp/drill -w -l /tmp/drill.log start -o "-c listen_addresses= -c unix_socket_directories=/tmp" >/dev/null
+if [ -f /dumps/globals.sql ]; then
+  psql -h /tmp -U postgres -d postgres -q -f /dumps/globals.sql >/dev/null 2>&1 || true
+  for f in /dumps/*.dump; do
+    [ -e "$f" ] || continue
+    db="$(basename "$f" .dump)"
+    [ "$db" = postgres ] || createdb -h /tmp -U postgres "$db"
+    pg_restore -h /tmp -U postgres -d "$db" --exit-on-error "$f"
+  done
+else
+  psql -h /tmp -U postgres -d postgres -q -f /dumps/dumpall.sql >/dev/null 2>&1 || true
+fi
+DRILL_USER=postgres sh -c "$DRILL_CHECK"
+pg_ctl -D /tmp/drill -w stop -m fast >/dev/null
+SCRIPT
+
+# The latest base backup plus every WAL after it, restored by pgBackRest
+# into the container itself (never the server's data), with archiving off
+# so the copy writes nothing to the repository.
+read -r -d '' DRILL_PITR_SCRIPT <<'SCRIPT' || true
+set -eu
+pgbackrest version
+pgbackrest verify
+export PGBACKREST_PG1_PATH=/tmp/drill
+mkdir -m 700 /tmp/drill
+pgbackrest restore --type=default --archive-mode=off
+if ! pg_ctl -D /tmp/drill -w -t 86400 -l /tmp/drill.log start \
+    -o "-c listen_addresses= -c unix_socket_directories=/tmp -c max_connections=$PITR_MAX_CONNECTIONS" >/dev/null; then
+  tail -n 30 /tmp/drill.log >&2
+  exit 1
+fi
+until [ "$(psql -h /tmp -U "$PGBACKREST_PG1_USER" -d postgres -Atc 'SELECT pg_is_in_recovery()')" = f ]; do sleep 2; done
+DRILL_USER="$PGBACKREST_PG1_USER" sh -c "$DRILL_CHECK"
+pg_ctl -D /tmp/drill -w stop -m fast >/dev/null
+SCRIPT
+
+# Restores the latest backups somewhere they cannot hurt, and checks that
+# every database comes back. A drill that has never passed means there is
+# no backup. Monthly through systemd, after `backup init`.
+do_drill() {
+  [[ $# -eq 0 ]] || die "usage: quarantine backup drill"
+  require_ready
+  acquire_lock "$org_root" "${env}-drill"
+  local start took image work ping_url failed=0
+  start="$(date +%s)"
+
+  log "drill: restoring the latest nightly dumps into a throwaway Postgres"
+  work="${backup_dir}/drill"
+  rm -rf "$work"
+  mkdir -p "$work"
+  chmod 700 "$backup_dir" "$work"
+  # Plain data: never leave it behind.
+  trap_add "rm -rf '${work}'"
+  restic --mount "${work}:/target" restore --tag "${env},complete" latest \
+    --include /staging/postgres --target /target >&2 \
+    || die "drill failed: could not restore the latest backup's dumps"
+  [[ -d "${work}/staging/postgres" ]] || die "drill failed: the latest backup has no Postgres dumps"
+  # The postgres container's own image, so the dumps load into the same
+  # Postgres; the pinned one when it is not running.
+  image="$(docker inspect -f '{{.Config.Image}}' "$postgres_container" 2>/dev/null \
+    || yq '.services.postgres.image' "${CORE_ROOT}/infra/data/postgres/compose.yaml")"
+  if ! DRILL_CHECK="$DRILL_CHECK_SCRIPT" docker run --rm -i --network none --user postgres -e DRILL_CHECK \
+      -v "${work}/staging/postgres:/dumps:ro" "$image" sh -c "$DRILL_DUMPS_SCRIPT" >&2; then
+    warn "drill: the nightly dumps did NOT restore"
+    failed=1
+  fi
+  rm -rf "$work"
+
+  if [[ -n "$pitr_repository" ]]; then
+    log "drill: restoring the latest base backup and WAL from ${pitr_repository} into a throwaway container"
+    require_pitr
+    pitr_env
+    export DRILL_CHECK="$DRILL_CHECK_SCRIPT"
+    PITR_ENV_NAMES+=(DRILL_CHECK)
+    if ! pitr_run --no-pg "$DRILL_PITR_SCRIPT" >&2; then
+      warn "drill: point-in-time recovery did NOT restore"
+      failed=1
+    fi
+  fi
+
+  took=$(( $(date +%s) - start ))
+  (( failed == 0 )) || die "drill failed after ${took}s — see the warnings above"
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$last_drill_file"
+  ping_url="$(yq_get "$config_file" '.backup.drill_ping_url')"
+  if [[ -n "$ping_url" ]]; then
+    curl -fsS -m 10 -o /dev/null "$ping_url" || warn "could not reach the drill ping URL"
+  fi
+  log "drill passed in ${took}s"
+}
+
 # --- point-in-time recovery: commands --------------------------------------
 
 # One-time setup: the repository, the encryption password, the stanza
@@ -1077,9 +1219,11 @@ ${PITR_WITH_PUSHER}" pgbackrest check; then
       'OnBootSec=2min' 'OnUnitActiveSec=1min' 'AccuracySec=10s'
     _install_unit quarantine-pitr-backup "quarantine: base backup for point-in-time recovery" "backup pitr-backup" \
       'OnCalendar=*-*-* 03:15:00' 'RandomizedDelaySec=15min' 'Persistent=true'
+    _install_unit quarantine-backup-drill "quarantine: monthly restore drill" "backup drill" \
+      'OnCalendar=*-*-01 04:30:00' 'RandomizedDelaySec=1h' 'Persistent=true'
     systemctl daemon-reload
-    systemctl enable --now quarantine-pitr-push.timer quarantine-pitr-backup.timer >/dev/null
-    log "scheduled: WAL every minute, a base backup every night (systemctl list-timers 'quarantine-pitr-*')"
+    systemctl enable --now quarantine-pitr-push.timer quarantine-pitr-backup.timer quarantine-backup-drill.timer >/dev/null
+    log "scheduled: WAL every minute, a base backup every night, a drill every month (systemctl list-timers 'quarantine-*')"
   else
     warn "no systemd here (or not root) — schedule 'quarantine backup pitr-push' every minute and 'quarantine backup pitr-backup' every night yourself"
   fi
@@ -1121,7 +1265,7 @@ do_pitr_backup() {
 # back, Zitadel's included: the operator types the environment name.
 do_pitr_restore() {
   [[ $# -eq 1 ]] || die 'usage: quarantine backup pitr-restore <latest|"YYYY-MM-DD HH:MM:SS+00">'
-  local target="$1" type max_conn health i
+  local target="$1" type health i
   if [[ "$target" == latest ]]; then
     type="default"
   elif [[ "$target" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}(:?[0-9]{2})?$ ]]; then
@@ -1132,10 +1276,6 @@ do_pitr_restore() {
   require_pitr
   acquire_lock "$org_root" "${env}-backup"
   pitr_env
-  # Recovery needs at least the connections the server had.
-  max_conn="$(docker inspect -f '{{json .Config.Cmd}}' "$postgres_container" \
-    | grep -o 'max_connections=[0-9]*' | head -n 1 | cut -d= -f2)"
-  max_conn="${max_conn:-100}"
 
   warn "this puts EVERY database back as it was at ${target}: Zitadel and every app. What was written after that is gone."
   warn "To get one app's database back instead, use 'quarantine backup restore-db'."
@@ -1151,8 +1291,7 @@ do_pitr_restore() {
   # WAL. The restored server keeps archiving (its new timeline must reach
   # the repository too), then the recovery settings are removed again.
   log "restoring (this takes as long as copying the data plus replaying the WAL)"
-  if ! PITR_TYPE="$type" PITR_TARGET="$target" PITR_MAX_CONNECTIONS="$max_conn" \
-      pitr_run --data-rw "$PITR_RESTORE_SCRIPT"; then
+  if ! PITR_TYPE="$type" PITR_TARGET="$target" pitr_run --data-rw "$PITR_RESTORE_SCRIPT"; then
     die "the restore failed and ${postgres_container} is stopped. A time after the newest WAL cannot be reached: try an earlier one, or latest"
   fi
   log "starting ${postgres_container}"
@@ -1191,6 +1330,7 @@ case "$mode" in
   restore) do_restore "$@" ;;
   restore-volume) do_restore_volume "$@" ;;
   restore-db) do_restore_db "$@" ;;
+  drill) do_drill "$@" ;;
   pitr-init) do_pitr_init "$@" ;;
   pitr-push) do_pitr_push "$@" ;;
   pitr-backup) do_pitr_backup "$@" ;;

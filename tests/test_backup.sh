@@ -79,6 +79,12 @@ case "$1" in
       [[ " ${SNAP_FILES:-} " == *" ${path} "* ]]; exit
     fi
     if [[ "$args" == *" dump "* ]]; then echo "dumpdata ${args##* }"; exit 0; fi
+    # The drill: restic restores the dumps, then a throwaway Postgres loads them.
+    if [[ "$args" == *" restore "*"--include /staging/postgres"* ]]; then
+      target="$(sed -E 's/.* -v ([^ ]+):\/target.*/\1/' <<<"$args")"
+      mkdir -p "$target/staging/postgres"; exit 0
+    fi
+    if [[ "$args" == *":/dumps:ro"* ]]; then [[ -z "${FAIL_DRILL_DUMPS:-}" ]]; exit; fi
     if [[ "$args" == *" backup "* ]]; then
       staging="$(sed -E 's/.* -v ([^ ]+):\/staging:ro.*/\1/' <<<"$args")"
       rm -rf "$STUB_BASE/uploaded"; cp -r "$staging" "$STUB_BASE/uploaded"
@@ -89,7 +95,7 @@ exit 0
 EOF
 chmod +x "$stubs/docker"
 # curl is only used for the ping URL.
-printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/curl"; chmod +x "$stubs/curl"
+printf '#!/usr/bin/env bash\necho "curl $*" >> "$STUB_LOG"\n' > "$stubs/curl"; chmod +x "$stubs/curl"
 export PATH="$stubs:$PATH"
 
 repo="$(mk_repo)"
@@ -291,3 +297,44 @@ reset
 backup pitr-disable >/dev/null 2>&1 || fail "pitr-disable fails"
 assert_contains "$(cat "$STUB_LOG")" "exec -u postgres quarantine-postgres rm -f /var/lib/pgbackrest-spool/enabled" "archiving goes off"
 assert_eq "null" "$(yq '.backup.pitr_repository' "$config")" "the repository is no longer configured"
+
+# --- drill ------------------------------------------------------------------
+# Without point-in-time recovery: the latest dumps into a throwaway Postgres
+# with no network, never the server's own.
+yq -i '.backup.drill_ping_url = "https://status.example.com/drill"' "$config"
+rm -f "$base/backups/last-drill"
+reset
+out="$(backup drill 2>&1)" || fail "drill fails: $out"
+log="$(cat "$STUB_LOG")"
+assert_contains "$log" "restore --tag dev,complete latest --include /staging/postgres" "restores the latest complete backup's dumps"
+assert_contains "$log" "run --rm -i --network none --user postgres -e DRILL_CHECK -v $base/backups/drill/staging/postgres:/dumps:ro postgres:17.12-alpine" \
+  "loads them into the server's Postgres image, with no network"
+[[ "$log" != *quarantine-pgbackrest* ]] || fail "no pgBackRest without point-in-time recovery"
+assert_contains "$log" "curl -fsS -m 10 -o /dev/null https://status.example.com/drill" "fetches drill_ping_url"
+[[ -f "$base/backups/last-drill" ]] || fail "a passed drill is recorded"
+[[ ! -e "$base/backups/drill" ]] || fail "the restored dumps are removed"
+assert_contains "$out" "drill passed in" "says how long it took"
+out="$(SPOOL_ENABLED=1 backup status 2>&1)"
+assert_contains "$out" "last passed drill: " "status shows the last passed drill"
+
+# A drill that fails is not recorded and does not ping.
+rm -f "$base/backups/last-drill"
+reset
+out="$(FAIL_DRILL_DUMPS=1 backup drill 2>&1)" && fail "a failed drill passes"
+assert_contains "$out" "the nightly dumps did NOT restore" "says what failed"
+[[ ! -f "$base/backups/last-drill" ]] || fail "a failed drill is not recorded"
+[[ "$(cat "$STUB_LOG")" != *"curl "* ]] || fail "a failed drill does not ping"
+[[ ! -e "$base/backups/drill" ]] || fail "the restored dumps are removed after a failure too"
+
+# With point-in-time recovery: also the latest base backup and WAL, in a
+# pgBackRest container with none of the server's volumes.
+yq -i ".backup.pitr_repository = \"${pitr_repo}\"" "$config"
+reset
+out="$(IMAGE_BUILT=1 backup drill 2>&1)" || fail "drill with PITR fails: $out"
+pitr_line="$(grep -- "quarantine-pgbackrest:17.12-alpine sh -c" "$STUB_LOG" | tail -n 1)"
+[[ "$pitr_line" != *postgres-data* && "$pitr_line" != *postgres-wal-spool* ]] || fail "the drill never mounts the server's data or spool"
+assert_contains "$(cat "$STUB_LOG")" "pgbackrest verify" "verifies the repository"
+assert_contains "$(cat "$STUB_LOG")" "pgbackrest restore --type=default --archive-mode=off" "restores without archiving into the repository"
+reset
+out="$(IMAGE_BUILT=1 FAIL_PITR=1 backup drill 2>&1)" && fail "a failed PITR drill passes"
+assert_contains "$out" "point-in-time recovery did NOT restore" "says PITR failed"
