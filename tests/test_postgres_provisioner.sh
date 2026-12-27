@@ -7,11 +7,18 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 
 stubs="$HARNESS_TMP/stubs"
 mkdir -p "$stubs"
-# `docker inspect` succeeds; `docker exec ... psql` saves its input.
+# `docker inspect` succeeds; `docker exec ... psql` saves its input, except
+# the query that adds up the limits, which gets $LIMITS_ANSWER
+# ("<sum of limits> <connections available>").
 cat > "$stubs/docker" <<'EOF'
 #!/usr/bin/env bash
 [[ "$1" == inspect ]] && exit 0
-cat > "$PSQL_INPUT"
+input="$(cat)"
+if [[ "$input" == *superuser_reserved_connections* ]]; then
+  printf '%s\n' "${LIMITS_ANSWER:-60 97}"
+  exit 0
+fi
+printf '%s\n' "$input" > "$PSQL_INPUT"
 EOF
 # Only checked for; never run with a password already in the secrets file.
 printf '#!/bin/sh\nexit 1\n' > "$stubs/sops"
@@ -81,6 +88,27 @@ sql="$(cat "$PSQL_INPUT" 2>/dev/null)"
 assert_contains "$sql" 'CONNECTION LIMIT 25;' "connection limit from .env"
 assert_contains "$sql" "statement_timeout = '45s';" "statement timeout from .env"
 
+# Values are read the way compose reads them: quotes and a trailing comment go.
+printf 'POSTGRES_APP_CONNECTION_LIMIT=25 # web and worker\nPOSTGRES_APP_STATEMENT_TIMEOUT="45s"\n' \
+  > "$repo/environments/dev/.env"
+provision shop-api || fail "shop-api with a quoted and a commented value: the provisioner failed"
+sql="$(cat "$PSQL_INPUT" 2>/dev/null)"
+assert_contains "$sql" 'CONNECTION LIMIT 25;' "a trailing comment is dropped"
+assert_contains "$sql" "statement_timeout = '45s';" "surrounding quotes are dropped"
+printf "POSTGRES_APP_STATEMENT_TIMEOUT='1min'\n" > "$repo/environments/dev/.env"
+provision shop-api || fail "single quotes: the provisioner failed"
+assert_contains "$(cat "$PSQL_INPUT" 2>/dev/null)" "statement_timeout = '1min';" "single quotes are dropped"
+printf 'POSTGRES_APP_CONNECTION_LIMIT=25\nPOSTGRES_APP_STATEMENT_TIMEOUT=45s\nPOSTGRES_ZITADEL_CONNECTION_LIMIT=60\n' \
+  > "$repo/environments/dev/.env"
+
+# Limits that add up to more than Postgres accepts: a warning, not a failure.
+out="$(LIMITS_ANSWER="120 97" QUARANTINE_CATALOG_FILE="$repo/catalog.yaml" \
+  "$root/provisioners/postgres.sh" "$repo" dev "$secrets" shop-api 2>&1)" || fail "oversubscribed limits must not stop the start"
+assert_contains "$out" "add up to 120, more than the 97 connections" "warns when the limits add up to too much"
+out="$(LIMITS_ANSWER="60 97" QUARANTINE_CATALOG_FILE="$repo/catalog.yaml" \
+  "$root/provisioners/postgres.sh" "$repo" dev "$secrets" shop-api 2>&1)"
+[[ "$out" != *"add up to"* ]] || fail "no warning when the limits fit"
+
 # The catalog's fields win over the .env.
 provision notify || fail "notify: the provisioner failed"
 sql="$(cat "$PSQL_INPUT" 2>/dev/null)"
@@ -114,3 +142,9 @@ if provision zitadel; then fail "a connection limit of 0 is refused"; fi
 assert_contains "$(cat "$root/bin/quarantine")" \
   "SELECT format('GRANT CONNECT ON DATABASE %I TO quarantine_monitor', datname)" \
   "ensure_postgres_monitor grants CONNECT on every database"
+
+# The shared apps whose SQL we don't own keep no statement timeout, and
+# listmonk's pool (25 by default) fits its limit.
+assert_eq "0" "$(yq '.apps[] | select(.name == "n8n") | .db_statement_timeout' "$root/catalog.yaml")" "n8n has no statement timeout"
+assert_eq "0" "$(yq '.apps[] | select(.name == "listmonk") | .db_statement_timeout' "$root/catalog.yaml")" "listmonk has no statement timeout"
+assert_eq "30" "$(yq '.apps[] | select(.name == "listmonk") | .db_connection_limit' "$root/catalog.yaml")" "listmonk may hold 30 connections"

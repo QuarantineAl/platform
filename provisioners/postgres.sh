@@ -83,11 +83,20 @@ db_role="$(printf '%s' "$name" | tr '-' '_')"
 db_name="$db_role"
 
 # _env_setting <KEY> <fallback> — KEY's value in the environment's
-# generated .env; <fallback> when the .env is older than the key.
+# generated .env, read the way compose reads it (surrounding quotes and a
+# trailing " # comment" dropped); <fallback> when the .env is older than
+# the key.
 _env_setting() {
-  local file="${org_root}/environments/${env}/.env" line
+  local file="${org_root}/environments/${env}/.env" line val
   if [[ -f "$file" ]] && line="$(grep -E "^${1}=" "$file" | tail -n 1)" && [[ -n "$line" ]]; then
-    printf '%s\n' "${line#*=}"
+    val="${line#*=}"
+    if [[ "$val" =~ ^\"([^\"]*)\" || "$val" =~ ^\'([^\']*)\' ]]; then
+      val="${BASH_REMATCH[1]}"
+    else
+      val="${val%%[[:space:]]#*}"
+      val="${val%"${val##*[![:space:]]}"}"
+    fi
+    printf '%s\n' "$val"
   else
     printf '%s\n' "$2"
   fi
@@ -210,6 +219,19 @@ if (( sql_ok == 0 )); then
     printf '%s\n' "$sql_output" >&2
   fi
   die "failed to provision Postgres role/database for '${name}' (set QUARANTINE_DEBUG=1 and re-run to see full psql output — it may include the plaintext password)"
+fi
+
+# The limits only protect Zitadel and the other apps if, added up, they fit
+# in what Postgres accepts from non-superusers. Only a warning: the app
+# works, but under load the last one to connect is refused.
+limits="$(docker exec -i "$postgres_container" psql -U "$admin_user" -d postgres -At 2>/dev/null <<'SQL'
+SELECT coalesce(sum(rolconnlimit), 0) || ' ' ||
+       (current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int)
+FROM pg_catalog.pg_roles WHERE rolconnlimit > 0 AND NOT rolsuper;
+SQL
+)" || limits=""
+if [[ "$limits" =~ ^([0-9]+)\ ([0-9]+)$ ]] && (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
+  warn "the roles' connection limits add up to ${BASH_REMATCH[1]}, more than the ${BASH_REMATCH[2]} connections Postgres accepts from them: under load Zitadel or an app can be refused. Raise POSTGRES_MAX_CONNECTIONS, or lower POSTGRES_APP_CONNECTION_LIMIT or an app's db_connection_limit."
 fi
 
 log "Postgres role + database ready for '${name}'"

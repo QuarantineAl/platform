@@ -191,7 +191,8 @@ instance from the Host header). See the [Zitadel API cookbook](api/zitadel.md).
   `POSTGRES_APP_CONNECTION_LIMIT` connections (Zitadel:
   `POSTGRES_ZITADEL_CONNECTION_LIMIT`) and runs no statement longer than
   `POSTGRES_APP_STATEMENT_TIMEOUT`, so one busy app cannot lock Zitadel or
-  the others out; an app's catalog entry can change its own limits
+  the others out (`quarantine start` warns when the limits add up to more
+  than `max_connections` allows); an app's catalog entry can change its own limits
   ([Database limits](guides/apps/add-an-app.md#database-limits)). Postgres's
   own settings (`max_connections`, `shared_buffers`, ...) come from
   `defaults.env`, and `pg_stat_statements` is loaded.

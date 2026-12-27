@@ -101,6 +101,13 @@ container of the app (a web container, a worker), plus one for each
 connection that stays open to `LISTEN`. Past the limit, Postgres refuses
 the next connection with `too many connections for role`.
 
+The limits only protect Zitadel and the other apps while, added up, they fit
+in `POSTGRES_MAX_CONNECTIONS` (minus the 3 Postgres keeps for the admin).
+Zitadel's 40 plus 20 per app fits two apps; `quarantine start` warns when
+they no longer fit. Then raise `POSTGRES_MAX_CONNECTIONS` (and
+`POSTGRES_MEM_LIMIT` with it), or lower the limits. The shared apps n8n and
+listmonk keep no statement timeout, because their own migrations can run long.
+
 The statement timeout is a default for the role, not a cap. A migration or
 a data move that needs longer lifts it for its own session only:
 

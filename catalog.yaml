@@ -184,6 +184,9 @@ apps:
     compose_path: apps/third-party/n8n/compose.yaml
     subdomain: n8n
     needs_db: true
+    # n8n's own migrations and execution pruning can run long on big
+    # tables, and we don't own its SQL: no statement timeout.
+    db_statement_timeout: "0"
     needs_oidc: true
     zitadel_roles:
       - "n8n:access"
@@ -377,6 +380,10 @@ apps:
     compose_path: apps/third-party/listmonk/compose.yaml
     subdomain: campaigns
     needs_db: true
+    # Listmonk's pool defaults to 25 connections (db.max_open), and its
+    # upgrades and dashboard refreshes can run long: we don't own its SQL.
+    db_connection_limit: 30
+    db_statement_timeout: "0"
     needs_oidc: true
     # One role: Listmonk gives people their permissions itself, from the
     # default role set in its OIDC settings. This one only decides who
