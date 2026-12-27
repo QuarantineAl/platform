@@ -108,6 +108,8 @@ EOF
 chmod +x "$stubs/docker"
 # curl is only used for the ping URL.
 printf '#!/usr/bin/env bash\necho "curl $*" >> "$STUB_LOG"\n' > "$stubs/curl"; chmod +x "$stubs/curl"
+# Giving the repository to postgres (uid 70) needs root, which CI is not.
+printf '#!/usr/bin/env bash\necho "chown $*" >> "$STUB_LOG"\n' > "$stubs/chown"; chmod +x "$stubs/chown"
 export PATH="$stubs:$PATH"
 
 repo="$(mk_repo)"
@@ -225,6 +227,7 @@ assert_contains "$log" "pgbackrest stanza-create" "creates the stanza"
 assert_contains "$log" "pgbackrest check" "and checks that WAL reaches the repository"
 assert_contains "$log" "-v quarantine-dev_postgres-data:/var/lib/postgresql/data:ro" "reads the data, read-only"
 assert_contains "$log" "-v quarantine-dev_postgres-wal-spool:/var/lib/pgbackrest-spool -v quarantine-dev_postgres-socket:/var/run/postgresql" "with the spool and the socket"
+assert_contains "$log" "chown 70:70 ${pitr_repo}" "a local repository belongs to postgres"
 assert_contains "$log" "-v ${pitr_repo}:/repo" "a local repository is mounted"
 assert_contains "$log" "repo=posix path=/repo" "as a posix repository"
 assert_contains "$log" "cipher=set" "encrypted with the password from the secrets"
