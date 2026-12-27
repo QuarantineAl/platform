@@ -5,6 +5,39 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.21.0
+
+### Added
+
+- notify is in the catalog; nothing changes unless you add it. It gives
+  your own apps an inbox per person with a live unread count:
+  `quarantine app add notify` runs `notify-api` and `notify-worker`
+  (`ghcr.io/quarantineal/notify`, pinned at 0.1.0) on the shared Postgres,
+  with an OIDC client for checking publishers' tokens and the role
+  `notify:publish`. An app publishes with its own machine user, mapped in
+  `NOTIFY_PUBLISHERS` in `settings.env`, and its people read through the
+  app's own host with a ForwardAuth label snippet. See
+  [Notifications](docs/site/guides/apps/notifications.md) (#102).
+- An override file can list the services it adds on purpose,
+  `x-new-services: [<service>, ...]`; `quarantine check` no longer warns
+  that they look like a typo. See
+  [Overrides](docs/site/guides/organizations/overrides.md) (#101).
+
+### Changed
+
+- `renovate.json` is no longer one of the core's files: Renovate never ran
+  on the core, and Dependabot watches its images. An organization's own
+  `renovate.json` is kept (#100).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing. To silence the "typo?" warning for a service your override adds
+on purpose, add `x-new-services: [<service>]` at the top of that override.
+
 ## 1.20.1
 
 ### Changed
