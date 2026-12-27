@@ -210,8 +210,7 @@ to adapt it.
    the new VM gets a new SSH key: add it on the backup server first.
    With `vpn: true`, put the VPN folder back now, before any `start`
    (see [VPN: Backups and restore](vpn.md#backups-and-restore)).
-3. Start only Postgres (`docker compose up -d postgres` in the
-   environment), restore every database into it (see
+3. Start only Postgres, restore every database into it (see
    [Postgres](#postgres) above), then run `quarantine start`. Restoring Postgres first matters: `secrets.sops.yaml`
    holds a Zitadel token that only the old Zitadel database knows, so a
    start against an empty database is likely to fail.
