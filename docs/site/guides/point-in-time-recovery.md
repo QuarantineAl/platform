@@ -143,11 +143,15 @@ instead.
 :::
 
 `pitr-restore` closes the WAL file in use, stops Postgres, sends the WAL
-still in the spool, restores into its volume and replays the WAL in a pgBackRest container, then starts
-Postgres again. It takes as long as copying the database plus replaying
+still in the spool, restores into its volume and replays the WAL in a
+pgBackRest container, then starts Postgres again. With `latest`, what the
+apps write in the few seconds between closing the file and the stop is not
+kept: stop the apps first to keep everything. It takes as long as copying the database plus replaying
 the WAL since the base backup. A time after the newest WAL in the
 repository cannot be reached: the restore fails and leaves Postgres
-stopped; run it again with an earlier time or `latest`. While it runs, a
+stopped; run it again with an earlier time or `latest`. If replay pauses
+(a setting such as `max_connections` is lower now than when the WAL was
+written), it fails the same way and shows Postgres's log. While it runs, a
 deploy, `quarantine start` or a backup of the environment is refused.
 
 Afterwards:

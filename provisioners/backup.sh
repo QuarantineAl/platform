@@ -411,6 +411,13 @@ until [ "$(psql -h /tmp -U "$PGBACKREST_PG1_USER" -d postgres -Atc 'SELECT pg_is
     tail -n 30 /tmp/recovery.log >&2
     exit 1
   fi
+  # Paused replay never ends by itself (a setting lower than when the WAL
+  # was written, such as max_connections).
+  if [ "$(psql -h /tmp -U "$PGBACKREST_PG1_USER" -d postgres -Atc 'SELECT pg_get_wal_replay_pause_state()' 2>/dev/null)" = paused ]; then
+    tail -n 30 /tmp/recovery.log >&2
+    pg_ctl -D "$PGBACKREST_PG1_PATH" -w stop -m fast >/dev/null || true
+    exit 1
+  fi
   sleep 2
 done
 psql -h /tmp -U "$PGBACKREST_PG1_USER" -d postgres -v ON_ERROR_STOP=1 -q <<'SQL'
@@ -1124,6 +1131,13 @@ fi
 until [ "$(psql -h /tmp -U "$PGBACKREST_PG1_USER" -d postgres -Atc 'SELECT pg_is_in_recovery()' 2>/dev/null)" = f ]; do
   if ! pg_ctl -D /tmp/drill status >/dev/null; then
     tail -n 30 /tmp/drill.log >&2
+    exit 1
+  fi
+  # Paused replay never ends by itself (a setting lower than when the WAL
+  # was written, such as max_connections).
+  if [ "$(psql -h /tmp -U "$PGBACKREST_PG1_USER" -d postgres -Atc 'SELECT pg_get_wal_replay_pause_state()' 2>/dev/null)" = paused ]; then
+    tail -n 30 /tmp/drill.log >&2
+    pg_ctl -D /tmp/drill -w stop -m fast >/dev/null || true
     exit 1
   fi
   sleep 2
