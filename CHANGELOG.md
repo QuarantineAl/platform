@@ -5,6 +5,25 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.20.1
+
+### Changed
+
+- `deploy-app.yml` with `create_release` tags the commit and publishes the
+  release from the runner of the server it deployed to, not from GitHub's
+  `ubuntu-latest`. An app deploy no longer uses GitHub Actions minutes, so
+  a billing problem at GitHub cannot leave a deploy without its release
+  (#98).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing on the server. In workflows that call `deploy-app.yml`, change the
+`uses:` line to `@v1.20.1`, or to its commit, to get the change above.
+
 ## 1.20.0
 
 ### Added
