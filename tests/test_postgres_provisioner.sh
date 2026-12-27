@@ -81,6 +81,8 @@ assert_contains "$sql" "GRANT CONNECT ON DATABASE \"shop_api\" TO quarantine_mon
 assert_contains "$sql" "rolname = 'quarantine_monitor'" "the monitor grant only runs when the role exists"
 assert_contains "$sql" "'quarantine-preview ')) THEN" "never adopts a PR preview's database"
 assert_contains "$sql" "database shop_api is a PR preview''s database" "and says why"
+assert_contains "$sql" "looks like an unfinished PR preview''s database" "nor one whose create stopped before the mark"
+assert_contains "$sql" "'_pr_[1-9][0-9]*\$')" "the name pattern reaches Postgres anchored"
 
 # The environment's .env (defaults.env, then settings.env) changes the defaults.
 printf 'POSTGRES_APP_CONNECTION_LIMIT=25\nPOSTGRES_APP_STATEMENT_TIMEOUT=45s\nPOSTGRES_ZITADEL_CONNECTION_LIMIT=60\n' \
