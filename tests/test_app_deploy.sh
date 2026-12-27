@@ -19,12 +19,23 @@ cat > "$stubs/docker" <<'EOF'
 #!/usr/bin/env bash
 # One line per call: the variables compose reads, then the arguments.
 [[ "$1 $2" == "compose version" ]] && exit 0
+# A preview database's psql: the SQL goes to its own log, the query that
+# lists preview databases gets $PREVIEW_DBS, and SQL naming $FAIL_DB fails.
+if [[ "$1" == exec ]]; then
+  sql="$(cat)"
+  printf '%s\n' "--- DB=${DATABASE_NAME_SHOP_DB:-} $*" "$sql" >> "$STUB_LOG.sql"
+  if [[ -n "${FAIL_DB:-}" && "$sql" == *"$FAIL_DB"* ]]; then exit 1; fi
+  if [[ "$sql" == *"'pg_database') AS c"* ]]; then printf '%s' "${PREVIEW_DBS:-}"; fi
+  exit 0
+fi
+[[ "$1" == inspect ]] && exit 0
+if [[ "$1 $2" == "compose ls" ]]; then printf '%s\n' "${COMPOSE_LS:-[]}"; exit 0; fi
 # The environment lock must be free while compose runs (a long pull or
 # --wait must not block another deploy).
 if [[ -n "${LOCK_FILE:-}" && -f "$LOCK_FILE" ]] && ! flock -n "$LOCK_FILE" true; then
   echo "LOCK HELD during docker $*" >> "$STUB_LOG"
 fi
-echo "PREVIEW=${QUARANTINE_PREVIEW:-} SUBDOMAIN=${SUBDOMAIN:-} SHOP_VERSION=${SHOP_VERSION:-} SHOP_ID_VERSION=${SHOP_ID_VERSION:-} S3_KEY=${RCLONE_S3_ACCESS_KEY_ID:-}:${RCLONE_S3_SECRET_ACCESS_KEY:-} | $*" >> "$STUB_LOG"
+echo "DB=${DATABASE_NAME_SHOP_DB:-} PREVIEW=${QUARANTINE_PREVIEW:-} SUBDOMAIN=${SUBDOMAIN:-} SHOP_VERSION=${SHOP_VERSION:-} SHOP_ID_VERSION=${SHOP_ID_VERSION:-} S3_KEY=${RCLONE_S3_ACCESS_KEY_ID:-}:${RCLONE_S3_SECRET_ACCESS_KEY:-} | $*" >> "$STUB_LOG"
 EOF
 cat > "$stubs/sops" <<'EOF'
 #!/usr/bin/env bash
@@ -48,6 +59,7 @@ export PATH="$stubs:$PATH"
 # --- the core (a copy of this CLI) and an org in its own folder ------------
 core="$base/core"
 mkdir -p "$core/bin" "$core/provisioners"
+cp "$root/provisioners/postgres-preview.sh" "$core/provisioners/"
 cp "$root/bin/quarantine" "$core/bin/"
 cp -R "$root/lib" "$core/"
 cp "$root/defaults.env" "$core/"
@@ -63,10 +75,11 @@ chmod +x "$core/provisioners/zitadel.sh"
 q="$core/bin/quarantine"
 
 org="$base/org"
-mkdir -p "$org/environments/dev/overrides" "$org/apps/first-party/shop" "$org/apps/first-party/shop-id" "$org/apps/first-party/shop-files"
+mkdir -p "$org/apps/first-party/shop-db" "$org/environments/dev/overrides" "$org/apps/first-party/shop" "$org/apps/first-party/shop-id" "$org/apps/first-party/shop-files"
 printf 'services: {}\n' > "$org/apps/first-party/shop/compose.yaml"
 printf 'services: {}\n' > "$org/apps/first-party/shop-id/compose.yaml"
 printf 'services: {}\n' > "$org/apps/first-party/shop-files/compose.yaml"
+printf '# DATABASE_NAME: ${DATABASE_NAME_SHOP_DB:-shop_db}\nservices: {}\n' > "$org/apps/first-party/shop-db/compose.yaml"
 printf 'services: {}\n' > "$org/environments/dev/overrides/shop.yaml"
 cat > "$org/catalog.org.yaml" <<'EOF'
 apps:
@@ -78,6 +91,24 @@ apps:
   - name: shop-files
     compose_path: apps/first-party/shop-files/compose.yaml
     needs_bucket: true
+  - name: shop-db
+    compose_path: apps/first-party/shop-db/compose.yaml
+    needs_db: true
+    sandbox_db: own
+  - name: shop-shared-db
+    compose_path: apps/first-party/shop-db/compose.yaml
+    needs_db: true
+  - name: shop-typo-db
+    compose_path: apps/first-party/shop-db/compose.yaml
+    needs_db: true
+    sandbox_db: true
+  - name: shop-no-db
+    compose_path: apps/first-party/shop-db/compose.yaml
+    sandbox_db: own
+  - name: shop-unread-db
+    compose_path: apps/first-party/shop/compose.yaml
+    needs_db: true
+    sandbox_db: own
 EOF
 printf 'apps:\n  - name: shop\n    version: dev\n' > "$org/environments/dev/manifest.yaml"
 printf 'DOMAIN=example.test\n' > "$org/environments/dev/.env"
@@ -235,3 +266,80 @@ assert_fails "sandbox down fails when the app has no S3 key" "$q" sandbox down s
 cp "$base/secrets.keep" "$org/environments/dev/secrets.sops.yaml"
 assert_fails "sandbox down takes no --ref" "$q" sandbox down shop 7 --ref "$sha"
 assert_fails "an unknown sandbox subcommand fails" "$q" sandbox list
+
+# --- sandbox_db: own -------------------------------------------------------
+# up creates the preview's database before the containers start, and only
+# that compose project sees its name.
+reset_logs; : > "$STUB_LOG.sql"
+"$q" sandbox up shop-db 12 --ref "$sha" >/dev/null 2>&1 || fail "sandbox up of a sandbox_db: own app fails"
+sql="$(cat "$STUB_LOG.sql")"
+assert_contains "$sql" 'CREATE DATABASE "shop_db_pr_12" OWNER "shop_db"' "creates <app>_pr_<n> owned by the app's role"
+assert_contains "$sql" 'REVOKE CONNECT ON DATABASE "shop_db_pr_12" FROM PUBLIC;' "closed to other roles"
+assert_contains "$sql" 'GRANT CONNECT ON DATABASE "shop_db_pr_12" TO quarantine_monitor' "open to the metrics agent"
+assert_contains "$sql" "'quarantine-preview app=shop-db pr=12 created='" "marks it as this preview's"
+assert_contains "$sql" "exists and is not the preview database of shop-db #12" "refuses a database of that name that is not this preview's"
+[[ "$sql" == *'DROP DATABASE "shop_db_pr_12"'*'CREATE DATABASE "shop_db_pr_12"'* ]] \
+  || fail "a preview that is not running starts from an empty database"
+# A running preview keeps its data on the next push.
+reset_logs; : > "$STUB_LOG.sql"
+COMPOSE_LS='[{"Name":"pr-12-shop-db"}]' "$q" sandbox up shop-db 12 --ref "$sha" >/dev/null 2>&1 \
+  || fail "sandbox up of a running sandbox_db: own preview fails"
+[[ "$(cat "$STUB_LOG.sql")" != *"DROP DATABASE"* ]] || fail "a running preview keeps its database"
+assert_contains "$(cat "$STUB_LOG")" "DB=shop_db_pr_12 PREVIEW=pr-12-shop-db" "the preview's compose gets DATABASE_NAME_<APP>"
+[[ "$sql" != *"DB=shop_db_pr_12 exec"* ]] || fail "the database exists before anything sees its name"
+
+# down drops it after the containers are gone.
+reset_logs; : > "$STUB_LOG.sql"
+"$q" sandbox down shop-db 12 >/dev/null 2>&1 || fail "sandbox down of a sandbox_db: own app fails"
+sql="$(cat "$STUB_LOG.sql")"
+assert_contains "$sql" 'DROP DATABASE "shop_db_pr_12" WITH (FORCE)' "down drops the preview's database"
+assert_contains "$sql" "starts_with(coalesce(pg_catalog.shobj_description(oid, 'pg_database'), ''), 'quarantine-preview app=shop-db pr=12 ')" "only when it carries this preview's marker"
+assert_contains "$sql" "is not the preview database of shop-db #12: refusing to drop it" "and refuses otherwise"
+assert_contains "$(cat "$STUB_LOG")" "down -v" "containers go first"
+
+# Without sandbox_db: own nothing changes: no database, no variable.
+reset_logs; : > "$STUB_LOG.sql"
+"$q" sandbox up shop-shared-db 13 --ref "$sha" >/dev/null 2>&1 || fail "sandbox up of a shared-db app fails"
+"$q" sandbox down shop-shared-db 13 >/dev/null 2>&1 || fail "sandbox down of a shared-db app fails"
+assert_eq "" "$(cat "$STUB_LOG.sql")" "no preview database without sandbox_db: own"
+[[ "$(cat "$STUB_LOG")" != *"DB=shop"* ]] || fail "no DATABASE_NAME_<APP> without sandbox_db: own"
+
+# A sandbox_db that would quietly leave the preview on the app's own data
+# stops sandbox up before anything starts.
+reset_logs; : > "$STUB_LOG.sql"
+out="$("$q" sandbox up shop-typo-db 13 --ref "$sha" 2>&1)" && fail "sandbox_db: true is accepted"
+assert_contains "$out" "sandbox_db must be \"own\" or absent, got 'true'" "names the bad value"
+out="$("$q" sandbox up shop-no-db 13 --ref "$sha" 2>&1)" && fail "sandbox_db: own without needs_db is accepted"
+assert_contains "$out" "sandbox_db: own needs needs_db: true" "says needs_db is missing"
+out="$("$q" sandbox up shop-unread-db 13 --ref "$sha" 2>&1)" && fail "a compose file that never reads DATABASE_NAME_<APP> is accepted"
+assert_contains "$out" "never reads DATABASE_NAME_SHOP_UNREAD_DB" "names the variable the compose file must read"
+assert_eq "" "$(cat "$STUB_LOG.sql")$(cat "$STUB_LOG")" "nothing started"
+
+# gc drops the marked databases whose preview is gone, whatever the catalog
+# says now; keeps running previews and ones created in the last hour; a
+# failed drop does not stop the others, but fails gc.
+reset_logs; : > "$STUB_LOG.sql"
+now="$(date +%s)"; old=$((now - 7200))
+previews="gone-app 7 ${old}
+shop-db 16 0
+shop-db 12 ${old}
+shop-db 14 ${old}
+shop-db 15 $((now - 60))
+shop-shared-db 3 ${old}
+"
+out="$(PREVIEW_DBS="$previews" FAIL_DB=gone_app_pr_7 \
+  COMPOSE_LS='[{"Name":"quarantine-dev"},{"Name":"pr-14-shop-db"}]' "$q" sandbox gc 2>&1)" \
+  && fail "sandbox gc succeeds although one drop failed: $out"
+sql="$(cat "$STUB_LOG.sql")"
+assert_contains "$sql" 'DROP DATABASE "shop_db_pr_12"' "drops the database of a preview that is gone"
+assert_contains "$sql" "= 'quarantine-preview app=shop-db pr=12 created=${old}')" "only while its mark is the one gc listed"
+[[ "$sql" != *'"shop_db_pr_14"'* ]] || fail "keeps the database of a running preview"
+[[ "$sql" != *'"shop_db_pr_15"'* ]] || fail "keeps a database created in the last hour"
+assert_contains "$sql" 'DROP DATABASE "shop_shared_db_pr_3"' "drops a leftover of an app that no longer has sandbox_db: own"
+assert_contains "$out" "could not drop the database of gone-app #7" "reports a failed drop"
+assert_contains "$sql" 'DROP DATABASE "shop_db_pr_16"' "drops one whose create stopped before the mark"
+[[ "$sql" != *"pr=16 created=0"* ]] || fail "without comparing a mark it does not have"
+assert_contains "$out" "dropped 3 preview database" "and still drops the others"
+QUARANTINE_SANDBOX_GC_MIN_AGE=0900 assert_fails "gc refuses a min age bash would read as octal" "$q" sandbox gc
+QUARANTINE_SANDBOX_GC_MIN_AGE=1h assert_fails "gc refuses a min age that is not seconds" "$q" sandbox gc
+assert_fails "sandbox gc takes no arguments" "$q" sandbox gc shop-db

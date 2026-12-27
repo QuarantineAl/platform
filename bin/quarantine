@@ -1569,6 +1569,7 @@ sandbox_usage() {
   cat <<'EOF'
 Usage: quarantine sandbox up <app> <pr> --ref <sha>
        quarantine sandbox down <app> <pr>
+       quarantine sandbox gc
 
 A preview of one pull request, at https://pr-<pr>-<app>.<domain>. It is
 its own compose project (pr-<pr>-<app>) and is not in the manifest. Its
@@ -1577,7 +1578,14 @@ compose file sees SUBDOMAIN and QUARANTINE_PREVIEW set to pr-<pr>-<app>.
         needs_oidc: true, also add its login redirect URI. Prints the URL.
   down  remove its containers and volumes, then the redirect URI, then
         (for an app with needs_bucket: true) its files: everything under
-        pr-<pr>-<app>/ in the app's bucket.
+        pr-<pr>-<app>/ in the app's bucket, then (sandbox_db: own) its
+        database.
+  gc    drop preview databases whose preview is gone (kept for an hour
+        after they are created).
+
+An app with needs_db: true and sandbox_db: own gets its own database per
+preview, <app>_pr_<pr>, owned by its role: up creates it and sets
+DATABASE_NAME_<APP> for the preview, down drops it.
 EOF
 }
 
@@ -1586,6 +1594,7 @@ cmd_sandbox() {
   [[ $# -gt 0 ]] && shift
   case "$action" in
     up|down) ;;
+    gc) load_config; [[ $# -eq 0 ]] || die "sandbox gc takes no arguments"; _sandbox_gc; return ;;
     -h|--help|help) sandbox_usage; return 0 ;;
     *) sandbox_usage >&2; die "unknown 'sandbox' subcommand: ${action}" ;;
   esac
@@ -1608,11 +1617,27 @@ cmd_sandbox() {
       || die "--ref must be a full commit (40 hex characters), got '${ref}'"
   fi
 
-  local project="pr-${pr}-${app_name}" needs_oidc needs_bucket url
+  local project="pr-${pr}-${app_name}" needs_oidc needs_bucket own_db url
   url="https://${project}.${DOMAIN}"
   needs_oidc="$(catalog_field "$app_name" needs_oidc)"
   needs_bucket="$(catalog_field "$app_name" needs_bucket)"
-  local -a files=(-f "$(_app_compose_file "$app_name")")
+  local sandbox_db compose_file
+  compose_file="$(_app_compose_file "$app_name")"
+  sandbox_db="$(catalog_field "$app_name" sandbox_db)"
+  own_db=false
+  # A typo here would quietly run the preview on the app's own data.
+  if [[ -n "$sandbox_db" && "$sandbox_db" != null ]]; then
+    [[ "$sandbox_db" == own ]] \
+      || die "'${app_name}': sandbox_db must be \"own\" or absent, got '${sandbox_db}'"
+    [[ "$(catalog_field "$app_name" needs_db)" == true ]] \
+      || die "'${app_name}': sandbox_db: own needs needs_db: true"
+    own_db=true
+  fi
+  if [[ "$action" == up && "$own_db" == true ]] \
+    && ! grep -qF "DATABASE_NAME_$(app_env_var "$app_name")" "$compose_file"; then
+    die "'${app_name}' has sandbox_db: own but ${compose_file} never reads DATABASE_NAME_$(app_env_var "$app_name"), so its preview would use the app's own database (see docs/site/cli/sandbox.md#a-database-per-preview)"
+  fi
+  local -a files=(-f "$compose_file")
   # Older apps get the shared `edge` network from this file.
   local edge="${QUARANTINE_CORE}/infra/edge/oauth2-proxy/compose.yaml"
   if [[ "$needs_oidc" == true && -f "$edge" ]]; then
@@ -1628,6 +1653,21 @@ cmd_sandbox() {
 
   if [[ "$action" == up ]]; then
     export "$(_app_version_var "$app_name")=${ref}"
+    # Before the containers start, so the app never sees the persistent
+    # database. Only this compose project gets the name.
+    if [[ "$own_db" == true ]]; then
+      local db projects
+      # A preview that is not running starts empty, not from the data a
+      # failed `sandbox down` left behind. A running one keeps its data.
+      projects="$(docker compose ls --all --format json | yq -p json '.[].Name')" \
+        || die "could not list the compose projects"
+      if ! grep -qxF "$project" <<<"$projects"; then
+        log "preview ${project} is not running: it starts from an empty database"
+        "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app_name" "$pr"
+      fi
+      db="$("${QUARANTINE_CORE}/provisioners/postgres-preview.sh" create "$app_name" "$pr")"
+      export "DATABASE_NAME_$(app_env_var "$app_name")=${db}"
+    fi
     log "starting sandbox ${project} at ${ref}"
     qcompose_scoped "$project" "$QUARANTINE_ENV" "${files[@]}" --profile "$app_name" up -d
     if [[ "$needs_oidc" == true ]]; then
@@ -1642,13 +1682,57 @@ cmd_sandbox() {
     if [[ "$needs_oidc" == true ]]; then
       _oidc_redirect remove-redirect "$app_name" "${url}/oauth2/callback"
     fi
-    # Last, so a failure here leaves nothing else behind. The preview
-    # wrote its files under its own name (the app passes SUBDOMAIN as its
-    # key prefix, see docs/site/guides/apps/garage.md).
+    # The preview wrote its files under its own name (the app passes
+    # SUBDOMAIN as its key prefix, see docs/site/guides/apps/garage.md).
     if [[ "$needs_bucket" == true ]]; then
       _sandbox_remove_files "$app_name" "$project"
     fi
+    # Last, so a failure here leaves nothing else behind; it still fails
+    # the command, and the next `sandbox gc` drops the database.
+    if [[ "$own_db" == true ]]; then
+      "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app_name" "$pr"
+    fi
   fi
+}
+
+# _sandbox_gc — drops each preview database (marked by
+# provisioners/postgres-preview.sh, whatever the catalog says now) whose
+# preview (compose project pr-<n>-<app>) no longer exists, for example
+# because the runner was offline when the pull request closed, or
+# sandbox_db: own was removed while previews ran. A running preview keeps
+# its database, however old. One that `sandbox up` created or reused in the
+# last hour is kept too: that up may still be starting the containers (the
+# hour must be longer than the slowest `sandbox up`, image pulls included). A database that fails
+# to drop is reported and the rest still go; gc then fails.
+QUARANTINE_SANDBOX_GC_MIN_AGE="${QUARANTINE_SANDBOX_GC_MIN_AGE:-3600}"
+_sandbox_gc() {
+  local projects previews app pr created now dropped=0 failed=0
+  [[ "$QUARANTINE_SANDBOX_GC_MIN_AGE" =~ ^(0|[1-9][0-9]{0,9})$ ]] \
+    || die "QUARANTINE_SANDBOX_GC_MIN_AGE must be a number of seconds, got '${QUARANTINE_SANDBOX_GC_MIN_AGE}'"
+  projects="$(docker compose ls --all --format json | yq -p json '.[].Name')" \
+    || die "could not list the compose projects"
+  previews="$("${QUARANTINE_CORE}/provisioners/postgres-preview.sh" list)"
+  now="$(date +%s)"
+  while read -r app pr created; do
+    [[ -n "$app" ]] || continue
+    grep -qxF "pr-${pr}-${app}" <<<"$projects" && continue
+    if (( now - created < QUARANTINE_SANDBOX_GC_MIN_AGE )); then
+      log "sandbox gc: keeping the database of ${app} #${pr}, created less than ${QUARANTINE_SANDBOX_GC_MIN_AGE}s ago"
+      continue
+    fi
+    # With the time it listed: a `sandbox up` since then rewrote the mark,
+    # and its database stays.
+    # created 0: a create that stopped before the mark, nothing to compare.
+    local -a when=("$created"); [[ "$created" == 0 ]] && when=()
+    if "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app" "$pr" "${when[@]}"; then
+      dropped=$((dropped + 1))
+    else
+      warn "sandbox gc: could not drop the database of ${app} #${pr}"
+      failed=$((failed + 1))
+    fi
+  done <<<"$previews"
+  log "sandbox gc: dropped ${dropped} preview database(s)"
+  (( failed == 0 )) || die "sandbox gc: ${failed} preview database(s) could not be dropped"
 }
 
 # The S3 client that deletes a preview's files. Garage's own CLI cannot
@@ -2970,6 +3054,7 @@ Commands:
                           https://pr-<pr>-<app>.<domain> (compose project
                           pr-<pr>-<app>). Prints the URL.
   sandbox down <app> <pr> Remove that preview, with its volumes.
+  sandbox gc              Drop preview databases whose preview is gone.
   app add-redirect <name> <redirect_uri>
                           Add one redirect URI to a needs_oidc app's shared
                           Zitadel Application (e.g. a PR sandbox's own
