@@ -166,6 +166,15 @@ quarantine backup pitr-backup full
 The full backup starts a fresh chain: after a restore, Postgres writes its
 WAL on a new timeline.
 
+## After a Postgres major upgrade
+
+A repository holds one cluster: after a major upgrade (or a cluster
+rebuilt from dumps) pgBackRest refuses the new cluster's WAL, it waits in
+the spool, and `backup status` reports it. Start a new repository: run
+`quarantine backup pitr-init` with a new path or bucket folder, then
+`quarantine backup pitr-backup full`. Keep the old repository until its
+14 days have passed, in case you need to go back to before the upgrade.
+
 ## Switch it off
 
 ```bash
