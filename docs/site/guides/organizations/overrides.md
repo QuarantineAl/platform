@@ -70,7 +70,15 @@ list such as `volumes:` is added to.
 Name only services the platform file has. A service it does not have makes
 `quarantine start` fail, unless the override gives it a full definition
 (with an `image:`); then it is a new service. `quarantine check` warns about
-both, since they are usually a typo.
+both, since they are usually a typo. List a service you add on purpose in
+`x-new-services`, and the warning for it goes away:
+
+```yaml title="environments/dev/overrides/github-runner.yaml"
+x-new-services: [runner-second]
+services:
+  runner-second:
+    image: myoung34/github-runner:2.339.1
+```
 
 Relative paths in an override (a bind mount, an `env_file:`) are read from
 the folder of the platform file it is layered on, not from `overrides/`.

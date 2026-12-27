@@ -201,7 +201,8 @@ _check_quarantine_yaml() {
 
 # _check_overrides <core_root> <org_root> <env> — every service an
 # overrides/<name>.yaml sets should exist in <name>'s own compose file.
-# One that does not is most likely a typo: a warning, not an error.
+# One that does not is most likely a typo: a warning, not an error. The
+# override lists the ones it adds on purpose in `x-new-services`.
 # An override that is not used (its component is in `disable:`, the runner
 # or the VPN is off, or its app is not in the manifest) is a warning too.
 _check_overrides() {
@@ -209,7 +210,7 @@ _check_overrides() {
   local dir="${org_root}/environments/${env}/overrides"
   local manifest="${org_root}/environments/${env}/manifest.yaml"
   [[ -d "$dir" ]] || return 0
-  local catalog f name target line svc ours theirs is_comp off_list="" apps runner vpn shown org_catalog
+  local catalog f name target line svc ours theirs added is_comp off_list="" apps runner vpn shown org_catalog
   catalog="$(catalog_file "$core_root" "$org_root")" || exit 1
   org_catalog="$(catalog_org_path "$org_root")"
   # assemble_compose has already checked both files, so these reads work.
@@ -222,6 +223,8 @@ _check_overrides() {
     name="$(basename "$f" .yaml)"
     ours="$(yq '[(.services // {}) | keys | .[]] | join(" ")' "$f" 2>/dev/null)" \
       || die "environments/${env}/overrides/${name}.yaml is not valid YAML"
+    added="$(yq '(.["x-new-services"] // []) | join(" ")' "$f" 2>/dev/null)" \
+      || die "environments/${env}/overrides/${name}.yaml: x-new-services must be a list of service names"
     is_comp=0 target=""
     while IFS= read -r line || [[ -n "$line" ]]; do
       line="${line%%#*}"; line="${line//[[:space:]]/}"
@@ -254,8 +257,8 @@ _check_overrides() {
       shown="${target#"${core_root}"/}"
     fi
     for svc in $ours; do
-      [[ " $theirs " == *" $svc "* ]] \
-        || printf 'warn: %s: overrides/%s.yaml sets service %s, which %s does not have (typo?)\n' \
+      [[ " $theirs $added " == *" $svc "* ]] \
+        || printf 'warn: %s: overrides/%s.yaml sets service %s, which %s does not have (typo? if it is new on purpose, list it in x-new-services)\n' \
              "$env" "$name" "$svc" "$shown"
     done
   done
