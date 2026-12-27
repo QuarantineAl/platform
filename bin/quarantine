@@ -1916,7 +1916,11 @@ cmd_machine_onboard() {
   local -a add_args=("$mname")
   [[ -n "$display_name" ]] && add_args+=(--display-name "$display_name")
   acquire_lock "$QUARANTINE_REPO" "$QUARANTINE_ENV"
-  _zitadel machine-add "${add_args[@]}"
+  if [[ -n "$caller" ]]; then
+    QUARANTINE_MACHINE_SECRET_QUIET=1 _zitadel machine-add "${add_args[@]}"
+  else
+    _zitadel machine-add "${add_args[@]}"
+  fi
 
   log "onboard 2/${steps}: granting '${role}' on '${app}'"
   _zitadel machine-grant "$mname" "$app" "$role"
@@ -1943,6 +1947,12 @@ _machine_deliver() {
   [[ "$secret" != *$'\n'* && "$secret" != *$'\r'* ]] || die "the client secret of '${mname}' is not one line; deliver it by hand"
   var="$(printf '%s' "$mname" | tr '[:lower:].-' '[:upper:]__')"
   rel="environments/${QUARANTINE_ENV}/apps/${caller}.sops.env"
+  # a.b, a-b and a_b share one variable name: never let one machine user's
+  # credentials replace another's.
+  local current
+  current="$(appenv_get "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$caller" "MACHINE_CLIENT_ID_${var}")" || exit 1
+  [[ -z "$current" || "$current" == "$mname" ]] \
+    || die "${rel} already holds MACHINE_CLIENT_ID_${var}=${current}, another machine user with the same variable name; nothing was delivered (pick a username that differs in more than . - _ or case)"
   printf 'MACHINE_CLIENT_ID_%s=%s\nMACHINE_CLIENT_SECRET_%s=%s\n' "$var" "$mname" "$var" "$secret" \
     | appenv_set "$QUARANTINE_REPO" "$QUARANTINE_ENV" "$caller"
   secret=""

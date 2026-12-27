@@ -29,6 +29,10 @@
 #       into a command's arguments, and the plaintext only ever sits in a
 #       mode-600 temp file next to the target, shredded afterwards. Used by
 #       `quarantine machine onboard --deliver-to`.
+#
+#   appenv_get <org_root> <env> <app> <KEY>
+#       Prints KEY's value from that file (empty when the file or key is
+#       missing). For values that are safe to print, such as a client id.
 
 # _appenv_quote: reads sops's dotenv output on stdin, writes KEY="value"
 # lines that compose takes literally. Without the quotes compose would expand
@@ -150,5 +154,20 @@ appenv_set() {
     die "could not encrypt ${f} (does ${org_root}/.sops.yaml have a rule for environments/${env}?)"
   fi
   shred_file "$tmp"
+  # Ciphertext, committed to git like every other .sops.env: not mktemp's 600.
+  chmod 644 "$enc"
   mv -f "$enc" "$f"
+}
+
+# appenv_get <org_root> <env> <app> <KEY> — KEY's value in the app's
+# .sops.env; empty when the file or the key is missing.
+appenv_get() {
+  local org_root="$1" env="$2" app="$3" key="$4" f plain line
+  f="${org_root}/environments/${env}/apps/${app}.sops.env"
+  [[ -f "$f" ]] || return 0
+  plain="$(SOPS_AGE_KEY_FILE="$(age_key_path "$env")" sops -d --input-type dotenv --output-type dotenv "$f" 2>/dev/null)" \
+    || die "could not decrypt ${f}"
+  line="$(grep -E "^${key}=" <<<"$plain" | tail -n 1)" || true
+  plain=""
+  printf '%s\n' "${line#*=}"
 }

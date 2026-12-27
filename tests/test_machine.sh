@@ -35,6 +35,7 @@ cat > "$core/provisioners/zitadel.sh" <<'EOF'
 #!/usr/bin/env bash
 mode="$1"; shift 4
 echo "zitadel ${mode} $*" >> "$STUB_LOG"
+if [[ "$mode" == machine-add ]]; then echo "quiet=${QUARANTINE_MACHINE_SECRET_QUIET:-}" >> "$STUB_LOG.quiet"; fi
 EOF
 chmod +x "$core/provisioners/zitadel.sh"
 q="$core/bin/quarantine"
@@ -79,6 +80,9 @@ assert_contains "$out" "git -C $org add environments/dev/apps/wishora.sops.env" 
 [[ "$out" != *"$secret"* ]] || fail "the secret is not printed"
 assert_eq "0" "$(grep -c "$secret" "$base/sops-argv.log")" "the secret is never a sops argument"
 assert_eq "" "$(find "$org/environments/dev/apps" -name '.*' -type f)" "no temp files are left"
+assert_eq "quiet=1" "$(tail -n 1 "$STUB_LOG.quiet")" "machine-add is told not to print the secret"
+mode="$(stat -c %a "$target" 2>/dev/null || stat -f %Lp "$target")"
+assert_eq "644" "$mode" "the encrypted file is readable like any committed file"
 
 # --- the second time: other keys stay, ours are replaced -------------------
 printf 'SMTP_PASSWORD=keep me\nMACHINE_CLIENT_SECRET_NOTIFY_WISHORA=old\n' > "$base/plain.env"
@@ -95,6 +99,19 @@ printf 'machines:\n  ci.bot:\n    client_secret: x1\n' > "$org/environments/dev/
 SOPS_AGE_KEY_FILE="$QUARANTINE_KEYS_DIR/age-dev.txt" "$real_sops" --config "$org/.sops.yaml" -e -i "$org/environments/dev/secrets.sops.yaml"
 "$q" machine onboard ci.bot --grant notify notify:publish --deliver-to wishora >/dev/null 2>&1 || fail "onboard of ci.bot fails"
 assert_contains "$(decrypt "$target")" "MACHINE_CLIENT_ID_CI_BOT=ci.bot" "dots become underscores in the name"
+
+# --- another user with the same variable name: refused, nothing written -------
+printf 'machines:\n  ci-bot:\n    client_secret: x2\n' > "$org/environments/dev/secrets.sops.yaml"
+SOPS_AGE_KEY_FILE="$QUARANTINE_KEYS_DIR/age-dev.txt" "$real_sops" --config "$org/.sops.yaml" -e -i "$org/environments/dev/secrets.sops.yaml"
+before="$(decrypt "$target")"
+out="$("$q" machine onboard ci-bot --grant notify notify:publish --deliver-to wishora 2>&1)" \
+  && fail "a second machine user with the same variable name is refused"
+assert_contains "$out" "already holds MACHINE_CLIENT_ID_CI_BOT=ci.bot" "says which user holds the name"
+assert_eq "$before" "$(decrypt "$target")" "the caller's file is unchanged"
+
+# --- without --deliver-to, machine-add prints the secret as before ----------
+"$q" machine onboard ci.bot --grant notify notify:publish >/dev/null 2>&1 || fail "onboard without --deliver-to fails"
+assert_eq "quiet=" "$(tail -n 1 "$STUB_LOG.quiet")" "without --deliver-to the secret is shown as before"
 
 # --- refused before anything is created ------------------------------------
 : > "$STUB_LOG"

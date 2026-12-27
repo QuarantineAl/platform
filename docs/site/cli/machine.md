@@ -72,8 +72,11 @@ missing, and its other keys are kept:
 | `MACHINE_CLIENT_SECRET_<USER>` | the stored client secret |
 
 `<USER>` is the username upper-cased, with `.` and `-` turned into `_`
-(`shop-billing` becomes `SHOP_BILLING`). The secret never appears in the output
-or in a command's arguments.
+(`shop-billing` becomes `SHOP_BILLING`). With `--deliver-to`, the secret is
+not printed (step 1 says it was stored instead) and never goes into a
+command's arguments. If another machine user already wrote the same variable
+names (`shop.billing` and `shop-billing` both become `SHOP_BILLING`), it
+stops and writes nothing.
 
 ```bash title="dev server: let shop call billing's API"
 quarantine machine onboard shop-billing --grant billing billing:api --deliver-to shop
