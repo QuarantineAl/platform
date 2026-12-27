@@ -4,7 +4,9 @@
 #
 # Usage:
 #   provisioners/postgres-preview.sh create <app> <pr>   prints the database name
-#   provisioners/postgres-preview.sh drop   <app> <pr>
+#   provisioners/postgres-preview.sh drop   <app> <pr> [<created>]
+#       with <created>, only while the mark still says that time: gc passes
+#       what it listed, so a database a new `sandbox up` made since stays.
 #   provisioners/postgres-preview.sh list
 #       prints "<app> <pr> <created, Unix time>" for each preview database,
 #       one per line, for `quarantine sandbox gc`.
@@ -25,7 +27,7 @@
 # again with the current time, which `sandbox gc` reads as the age.
 # CREATE DATABASE cannot share a transaction with the COMMENT, so `create`
 # also takes over an unmarked database the app's role owns, the trace of a
-# create that stopped in between. `drop` ends the preview's connections
+# create that stopped in between, and so does `drop`. `drop` ends the preview's connections
 # first (DROP ... WITH (FORCE), Postgres 13+).
 #
 # Called by bin/quarantine's cmd_sandbox. Connects through the running
@@ -42,7 +44,7 @@ require_bash4
 require_cmd docker
 
 usage() {
-  die "usage: provisioners/postgres-preview.sh create|drop <app> <pr>, or list"
+  die "usage: provisioners/postgres-preview.sh create <app> <pr>, drop <app> <pr> [<created>], or list"
 }
 
 mode="${1:-}"
@@ -70,8 +72,9 @@ SQL
 fi
 
 [[ "$mode" == create || "$mode" == drop ]] || usage
-[[ $# -eq 3 ]] || usage
-app="$2" pr="$3"
+[[ $# -eq 3 || ( "$mode" == drop && $# -eq 4 ) ]] || usage
+app="$2" pr="$3" created="${4:-}"
+[[ -z "$created" || "$created" =~ ^[0-9]{1,12}$ ]] || die "invalid creation time '${created}'"
 # Both go into SQL names, so only these shapes are accepted.
 [[ "$app" =~ ^[a-z][a-z0-9-]*$ ]] || die "invalid app name '${app}'"
 [[ "$pr" =~ ^[1-9][0-9]{0,8}$ ]] || die "invalid pull request number '${pr}'"
@@ -117,16 +120,23 @@ WHERE EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'quarantine_monito
 SQL
   printf '%s\n' "$db"
 else
+  # With <created>: only the database gc listed, not one made since.
+  if [[ -n "$created" ]]; then
+    _drop_sql="EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = '${db}'
+      AND pg_catalog.shobj_description(oid, 'pg_database') = '${marker}created=${created}')"
+  else
+    _drop_sql="(${_is_preview_sql} OR ${_unfinished_sql})"
+  fi
   log "dropping preview database ${db}"
   _psql >/dev/null <<SQL
 DO \$\$
 BEGIN
-  IF ${_exists_sql} AND NOT ${_is_preview_sql} THEN
+  IF ${_exists_sql} AND NOT ${_is_preview_sql} AND NOT ${_unfinished_sql} THEN
     RAISE EXCEPTION 'database ${db} is not the preview database of ${app} #${pr}: refusing to drop it';
   END IF;
 END
 \$\$;
-SELECT 'DROP DATABASE "${db}" WITH (FORCE)' WHERE ${_is_preview_sql}
+SELECT 'DROP DATABASE "${db}" WITH (FORCE)' WHERE ${_drop_sql}
 \gexec
 SQL
 fi

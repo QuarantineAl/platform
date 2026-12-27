@@ -79,7 +79,9 @@ app's entry while previews ran. It keeps:
   refuses to give app `foo-pr-3` a database that is a preview's.
 
 Prints how many it dropped. A database that fails to drop is reported, the
-others still go, and gc then fails.
+others still go, and gc then fails. gc drops a database only while its
+mark is the one it listed, so a preview that `sandbox up` starts again
+meanwhile keeps its new database.
 
 ## A database per preview
 
@@ -115,8 +117,10 @@ agent's) may connect to it, and it has the same connection limit as the
 app's role, shared with the app itself.
 
 `sandbox down` drops the database last, after the containers, the redirect
-URI and the files. If the drop fails, the command fails and `sandbox gc`
-drops the database later. After you remove `sandbox_db: own` from an app,
+URI and the files. If the drop fails, the command fails, and the next
+`sandbox gc` drops the database. Nothing runs gc for you: run it by hand
+after a failed `sandbox down`, or from a schedule (a cron entry on the
+server) if pull requests often close while the runner is offline. After you remove `sandbox_db: own` from an app,
 `sandbox down` no longer drops its previews' databases: run `sandbox gc`
 once the previews are gone.
 

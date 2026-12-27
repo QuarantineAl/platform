@@ -1675,7 +1675,7 @@ cmd_sandbox() {
       _sandbox_remove_files "$app_name" "$project"
     fi
     # Last, so a failure here leaves nothing else behind; it still fails
-    # the command, and `sandbox gc` drops the database later.
+    # the command, and the next `sandbox gc` drops the database.
     if [[ "$own_db" == true ]]; then
       "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app_name" "$pr"
     fi
@@ -1693,7 +1693,7 @@ cmd_sandbox() {
 QUARANTINE_SANDBOX_GC_MIN_AGE="${QUARANTINE_SANDBOX_GC_MIN_AGE:-3600}"
 _sandbox_gc() {
   local projects previews app pr created now dropped=0 failed=0
-  [[ "$QUARANTINE_SANDBOX_GC_MIN_AGE" =~ ^[0-9]+$ ]] \
+  [[ "$QUARANTINE_SANDBOX_GC_MIN_AGE" =~ ^(0|[1-9][0-9]{0,9})$ ]] \
     || die "QUARANTINE_SANDBOX_GC_MIN_AGE must be a number of seconds, got '${QUARANTINE_SANDBOX_GC_MIN_AGE}'"
   projects="$(docker compose ls --all --format json | yq -p json '.[].Name')" \
     || die "could not list the compose projects"
@@ -1706,7 +1706,9 @@ _sandbox_gc() {
       log "sandbox gc: keeping the database of ${app} #${pr}, created less than ${QUARANTINE_SANDBOX_GC_MIN_AGE}s ago"
       continue
     fi
-    if "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app" "$pr"; then
+    # With the time it listed: a `sandbox up` since then rewrote the mark,
+    # and its database stays.
+    if "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app" "$pr" "$created"; then
       dropped=$((dropped + 1))
     else
       warn "sandbox gc: could not drop the database of ${app} #${pr}"

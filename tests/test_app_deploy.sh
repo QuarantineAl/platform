@@ -309,10 +309,12 @@ out="$(PREVIEW_DBS="$previews" FAIL_DB=gone_app_pr_7 \
   && fail "sandbox gc succeeds although one drop failed: $out"
 sql="$(cat "$STUB_LOG.sql")"
 assert_contains "$sql" 'DROP DATABASE "shop_db_pr_12"' "drops the database of a preview that is gone"
+assert_contains "$sql" "= 'quarantine-preview app=shop-db pr=12 created=${old}')" "only while its mark is the one gc listed"
 [[ "$sql" != *'"shop_db_pr_14"'* ]] || fail "keeps the database of a running preview"
 [[ "$sql" != *'"shop_db_pr_15"'* ]] || fail "keeps a database created in the last hour"
 assert_contains "$sql" 'DROP DATABASE "shop_shared_db_pr_3"' "drops a leftover of an app that no longer has sandbox_db: own"
 assert_contains "$out" "could not drop the database of gone-app #7" "reports a failed drop"
 assert_contains "$out" "dropped 2 preview database" "and still drops the others"
+QUARANTINE_SANDBOX_GC_MIN_AGE=0900 assert_fails "gc refuses a min age bash would read as octal" "$q" sandbox gc
 QUARANTINE_SANDBOX_GC_MIN_AGE=1h assert_fails "gc refuses a min age that is not seconds" "$q" sandbox gc
 assert_fails "sandbox gc takes no arguments" "$q" sandbox gc shop-db
