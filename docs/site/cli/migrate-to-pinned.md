@@ -227,8 +227,8 @@ done.
 4. Remove the platform's files from your repository in one pull request:
    every path that
    [What is yours and what is the platform's](../guides/organizations/what-goes-where.md#who-owns-which-path)
-   lists as the platform's, plus `CHANGELOG.md`. Keep `.gitignore` and
-   `renovate.json` (add the pin rule from
+   lists as the platform's, plus `CHANGELOG.md`. Keep `.gitignore`, and
+   `renovate.json` if your repository has one (add the pin rule from
    [Pin a platform release](../guides/organizations/pinned.md#let-renovate-open-the-pull-request)
    to it).
 
