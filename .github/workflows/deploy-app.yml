@@ -169,11 +169,13 @@ jobs:
   # Only after a good deploy, so a release means "this is what the server
   # runs". Tags are CalVer: v<YYYY.MM.DD>-<n>. Needs contents: write from
   # the caller; a called workflow cannot ask for more than it was given.
+  # On the server's own runner, like the deploy: it uses no Actions minutes,
+  # so a billing problem at GitHub cannot leave a deploy without its release.
   release:
     timeout-minutes: 5
     needs: deploy
     if: ${{ inputs.create_release }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, "quarantine-${{ inputs.environment }}"]
     steps:
       - name: Tag the deployed commit and publish a release
         env:
