@@ -15,7 +15,7 @@ about two minutes. It is opt-in: nothing of it runs until you set it up.
 | Restores | One database, or all | All databases together |
 | To | The night of a backup | Any second in the window |
 | Loses at most | A day | About two minutes |
-| Needs | `backup init` | A repository for pgBackRest, `backup pitr-init` |
+| Needs | `backup init` | `backup init` first, then a repository for pgBackRest and `backup pitr-init` |
 
 Keep the nightly dumps either way: they are what puts **one** app's
 database back ([`backup restore-db`](backups.md#one-apps-database)).
@@ -95,8 +95,10 @@ quarantine backup pitr-init sftp:backup@10.0.0.1:/srv/pitr/prod
    backup user's `authorized_keys` on the other machine, then run the same
    `pitr-init` again.
 3. Builds the pgBackRest image, switches archiving on, creates the
-   repository and checks that a WAL file reaches it. If the check fails,
-   archiving goes off again and nothing is saved in `quarantine.yaml`.
+   repository and checks that a WAL file reaches it. If the check fails on
+   a first run, archiving goes off again and nothing is saved in
+   `quarantine.yaml`. If point-in-time recovery was already on, it stays as
+   it was, and the WAL not yet sent stays in the spool.
 4. Installs systemd timers: `quarantine-pitr-push` every minute,
    `quarantine-pitr-backup` every night at 03:15, and the monthly
    [drill](backups.md#test-a-restore).

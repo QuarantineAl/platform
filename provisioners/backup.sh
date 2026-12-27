@@ -400,7 +400,13 @@ if ! pg_ctl -D "$PGBACKREST_PG1_PATH" -w -t 86400 -l /tmp/recovery.log start \
   tail -n 30 /tmp/recovery.log >&2
   exit 1
 fi
-until [ "$(psql -h /tmp -U "$PGBACKREST_PG1_USER" -d postgres -Atc 'SELECT pg_is_in_recovery()')" = f ]; do
+# Replay can still stop short (a target after the newest WAL): Postgres
+# then exits, and so does this.
+until [ "$(psql -h /tmp -U "$PGBACKREST_PG1_USER" -d postgres -Atc 'SELECT pg_is_in_recovery()' 2>/dev/null)" = f ]; do
+  if ! pg_ctl -D "$PGBACKREST_PG1_PATH" status >/dev/null; then
+    tail -n 30 /tmp/recovery.log >&2
+    exit 1
+  fi
   sleep 2
 done
 psql -h /tmp -U "$PGBACKREST_PG1_USER" -d postgres -v ON_ERROR_STOP=1 -q <<'SQL'
@@ -1111,7 +1117,13 @@ if ! pg_ctl -D /tmp/drill -w -t 86400 -l /tmp/drill.log start \
   tail -n 30 /tmp/drill.log >&2
   exit 1
 fi
-until [ "$(psql -h /tmp -U "$PGBACKREST_PG1_USER" -d postgres -Atc 'SELECT pg_is_in_recovery()')" = f ]; do sleep 2; done
+until [ "$(psql -h /tmp -U "$PGBACKREST_PG1_USER" -d postgres -Atc 'SELECT pg_is_in_recovery()' 2>/dev/null)" = f ]; do
+  if ! pg_ctl -D /tmp/drill status >/dev/null; then
+    tail -n 30 /tmp/drill.log >&2
+    exit 1
+  fi
+  sleep 2
+done
 DRILL_USER="$PGBACKREST_PG1_USER" sh -c "$DRILL_CHECK"
 pg_ctl -D /tmp/drill -w stop -m fast >/dev/null
 SCRIPT
@@ -1177,9 +1189,17 @@ do_drill() {
 # first full backup is left to the operator (`pitr-backup full`).
 do_pitr_init() {
   [[ $# -eq 1 ]] || die "usage: quarantine backup pitr-init <repository>   (s3:<endpoint>/<bucket>[/<path>], sftp:<user>@<host>:/<path>, or a path on another disk)"
+  # The nightly backup comes first: the drill and status check it too, and
+  # it is what restores one database or a server from before PITR.
+  require_ready
   acquire_lock "$org_root" "${env}-backup"
   docker inspect "$postgres_container" >/dev/null 2>&1 \
     || die "postgres container not running: ${postgres_container}"
+  [[ -n "$(_pg_volume "$SPOOL")" && -n "$(_pg_volume "$PG_SOCKET")" ]] \
+    || die "the postgres container has no WAL spool or socket volume yet: run 'quarantine start' with this release first"
+  # Already on (a re-run, to check it or after fixing the repository): a
+  # failure below must not stop archiving or delete WAL not yet sent.
+  local previous="$pitr_repository"
   pitr_repository="$1"
   mkdir -p "$backup_dir"
   chmod 700 "$backup_dir"
@@ -1225,19 +1245,23 @@ do_pitr_init() {
     log "SSH public key for the backup server (add it to ${PGBACKREST_REPO1_SFTP_HOST_USER}'s authorized_keys there, then run pitr-init again):"
     cat "${pitr_ssh_dir}/id_ed25519.pub" >&2
   fi
-  yq_set_inplace "$config_file" '.backup.pitr_repository' "$pitr_repository"
+  pitr_image >/dev/null
 
   log "switching WAL archiving on"
-  docker exec -u 0 "$postgres_container" chown postgres:postgres "$SPOOL"
-  docker exec -u postgres "$postgres_container" touch "${SPOOL}/enabled"
-  # check waits until a WAL file reaches the repository.
-  if ! pitr_run "set -e
+  # check waits until a WAL file reaches the repository. The repository is
+  # saved in the host config only once it passes.
+  if ! { docker exec -u 0 "$postgres_container" chown postgres:postgres "$SPOOL" \
+      && docker exec -u postgres "$postgres_container" touch "${SPOOL}/enabled" \
+      && pitr_run "set -e
 pgbackrest stanza-create
-${PITR_WITH_PUSHER}" pgbackrest check; then
+${PITR_WITH_PUSHER}" pgbackrest check; }; then
+    if [[ -n "$previous" ]]; then
+      die "the check failed: see the error above. Point-in-time recovery stays as it was (backup.pitr_repository: ${previous}), and WAL not yet sent stays in the spool"
+    fi
     docker exec -u postgres "$postgres_container" sh -c "rm -f ${SPOOL}/enabled; cd ${SPOOL} && rm -f 0* *.part *.history *.backup" || true
-    yq -i 'del(.backup.pitr_repository)' "$config_file"
     die "point-in-time recovery is NOT on: see the error above, then run 'quarantine backup pitr-init ${pitr_repository}' again"
   fi
+  yq_set_inplace "$config_file" '.backup.pitr_repository' "$pitr_repository"
   log "WAL now goes to ${pitr_repository}"
 
   if _has_systemd; then

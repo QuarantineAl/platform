@@ -19,7 +19,7 @@ for what is saved and the restore steps.
 | `backup restore-volume <snapshot\|latest> <volume>` | replaces that volume's content |
 | `backup restore-db <database> <snapshot\|latest>` | creates `<database>_restored` |
 | `backup drill` | nothing: restores into throwaway containers |
-| `backup pitr-init <repository>` | `secrets.sops.yaml` (first time), `quarantine.yaml`, Postgres archiving, two systemd timers |
+| `backup pitr-init <repository>` | `secrets.sops.yaml` (first time), `quarantine.yaml`, Postgres archiving, three systemd timers (WAL, base backup, drill) |
 | `backup pitr-backup [full\|diff\|auto]` | adds a base backup to the PITR repository |
 | `backup pitr-push` | sends waiting WAL to the PITR repository |
 | `backup pitr-restore <latest\|"YYYY-MM-DD HH:MM:SS+00">` | puts **every** database back as it was at that time |

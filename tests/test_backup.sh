@@ -232,10 +232,26 @@ out="$(FAIL_PITR=1 IMAGE_BUILT=1 backup pitr-init "$pitr_repo" 2>&1)" && fail "p
 assert_contains "$out" "point-in-time recovery is NOT on" "says it is not on"
 assert_contains "$(cat "$STUB_LOG")" "rm -f /var/lib/pgbackrest-spool/enabled" "archiving goes off again"
 assert_eq "null" "$(yq '.backup.pitr_repository' "$config")" "and the repository is not saved"
-# Before `quarantine start` with this release there is no spool volume.
+# Before `quarantine start` with this release there is no spool volume:
+# nothing is switched on or saved.
 reset
 out="$(NO_SPOOL=1 IMAGE_BUILT=1 backup pitr-init "$pitr_repo" 2>&1)" && fail "pitr-init without a spool volume succeeds"
 assert_contains "$out" "run 'quarantine start' with this release first" "says to run start first"
+[[ "$(cat "$STUB_LOG")" != *"touch /var/lib/pgbackrest-spool/enabled"* ]] || fail "archiving is not switched on without a spool"
+assert_eq "null" "$(yq '.backup.pitr_repository' "$config")" "and the repository is not saved"
+# A failed re-run while it is on keeps archiving on and the WAL not yet sent.
+yq -i ".backup.pitr_repository = \"$pitr_repo\"" "$config"
+reset
+out="$(FAIL_PITR=1 IMAGE_BUILT=1 backup pitr-init "$pitr_repo" 2>&1)" && fail "a failed re-run of pitr-init succeeds"
+assert_contains "$out" "stays as it was" "says nothing changed"
+[[ "$(cat "$STUB_LOG")" != *"rm -f /var/lib/pgbackrest-spool/enabled"* ]] || fail "a failed re-run leaves archiving on"
+assert_eq "$pitr_repo" "$(yq '.backup.pitr_repository' "$config")" "and the repository saved"
+yq -i 'del(.backup.pitr_repository)' "$config"
+# The nightly backup comes first.
+mv "$config" "$config.bak"; printf 'backup: {}\n' > "$config"
+out="$(IMAGE_BUILT=1 backup pitr-init "$pitr_repo" 2>&1)" && fail "pitr-init without backup init succeeds"
+assert_contains "$out" "run 'quarantine backup init" "says to run backup init first"
+mv "$config.bak" "$config"
 
 # s3: addresses, with the key from the secrets.
 yq -i '.backup.pitr_repository = "s3:https://s3.eu-central-1.example.com/my-bucket/prod" | .backup.pitr_s3_region = "eu-central-1"' "$config"
