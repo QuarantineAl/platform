@@ -1578,7 +1578,8 @@ compose file sees SUBDOMAIN and QUARANTINE_PREVIEW set to pr-<pr>-<app>.
         needs_oidc: true, also add its login redirect URI. Prints the URL.
   down  remove its containers and volumes, then the redirect URI, then
         (for an app with needs_bucket: true) its files: everything under
-        pr-<pr>-<app>/ in the app's bucket.
+        pr-<pr>-<app>/ in the app's bucket, then (sandbox_db: own) its
+        database.
   gc    drop preview databases whose preview is gone (kept for an hour
         after they are created).
 
@@ -1656,21 +1657,20 @@ cmd_sandbox() {
   else
     log "removing sandbox ${project}"
     qcompose_scoped "$project" "$QUARANTINE_ENV" "${files[@]}" --profile "$app_name" down -v
-    # After the containers are gone. A failure fails the command, so a
-    # leftover database is noticed (`sandbox gc` also finds it).
-    if [[ "$own_db" == true ]]; then
-      "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app_name" "$pr"
-    fi
     # After the containers are gone. A failure here still fails the command:
     # a stale redirect URI should be noticed.
     if [[ "$needs_oidc" == true ]]; then
       _oidc_redirect remove-redirect "$app_name" "${url}/oauth2/callback"
     fi
-    # Last, so a failure here leaves nothing else behind. The preview
-    # wrote its files under its own name (the app passes SUBDOMAIN as its
-    # key prefix, see docs/site/guides/apps/garage.md).
+    # The preview wrote its files under its own name (the app passes
+    # SUBDOMAIN as its key prefix, see docs/site/guides/apps/garage.md).
     if [[ "$needs_bucket" == true ]]; then
       _sandbox_remove_files "$app_name" "$project"
+    fi
+    # Last, so a failure here leaves nothing else behind; it still fails
+    # the command, and `sandbox gc` drops the database later.
+    if [[ "$own_db" == true ]]; then
+      "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app_name" "$pr"
     fi
   fi
 }

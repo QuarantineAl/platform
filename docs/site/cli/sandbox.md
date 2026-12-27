@@ -47,12 +47,13 @@ redirect again does nothing.
 ## down
 
 Runs `docker compose down -v` for the same project, which **deletes its
-containers and volumes**, then drops the preview's own database (an app with
-`sandbox_db: own`), then removes the redirect. For an app with
+containers and volumes**, then removes the redirect. For an app with
 `needs_bucket: true`, it then deletes every file under `pr-<pr>-<app>/` in
 the app's Garage bucket, with the app's own key. The bucket itself, and
-the files the app's own deployment keeps, stay. A failure to remove the
-redirect or the files still fails the command, so leftovers get noticed.
+the files the app's own deployment keeps, stay. Last, it drops the
+preview's own database (an app with `sandbox_db: own`). A failure to remove
+the redirect, the files or the database still fails the command, so
+leftovers get noticed.
 The app must still be in the catalog.
 
 ## gc
@@ -110,8 +111,9 @@ as it does on a new environment. Only the app's role (and the metrics
 agent's) may connect to it, and it has the same connection limit as the
 app's role, shared with the app itself.
 
-If dropping the database fails, `sandbox down` fails and `sandbox gc` drops
-it later. After you remove `sandbox_db: own` from an app,
+`sandbox down` drops the database last, after the containers, the redirect
+URI and the files. If the drop fails, the command fails and `sandbox gc`
+drops the database later. After you remove `sandbox_db: own` from an app,
 `sandbox down` no longer drops its previews' databases: run `sandbox gc`
 once the previews are gone.
 
