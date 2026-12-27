@@ -68,14 +68,15 @@ when the pull request closed, or `sandbox_db: own` was removed from the
 app's entry while previews ran. It keeps:
 
 - the database of a running preview, however old;
-- a database created in the last hour, whose `sandbox up` may still be
-  starting the containers (`QUARANTINE_SANDBOX_GC_MIN_AGE`, in seconds,
-  changes the hour);
+- a database that `sandbox up` created or reused in the last hour, as that
+  up may still be starting the containers (`QUARANTINE_SANDBOX_GC_MIN_AGE`,
+  in seconds, changes the hour);
 - every database that `sandbox up` did not create. `sandbox up` marks a
   preview database with a comment (`quarantine-preview app=<app> pr=<n>
   created=<time>`), and gc, `sandbox down` and `sandbox up` act only on
   databases with that mark. So app `foo-pr-3`'s own database, also called
-  `foo_pr_3`, is never taken for a preview of `foo`.
+  `foo_pr_3`, is never taken for a preview of `foo`, and `quarantine start`
+  refuses to give app `foo-pr-3` a database that is a preview's.
 
 Prints how many it dropped. A database that fails to drop is reported, the
 others still go, and gc then fails.
@@ -107,7 +108,9 @@ the default:
 ```
 
 The preview's database starts empty: the app creates its tables at start,
-as it does on a new environment. Only the app's role (and the metrics
+as it does on a new environment. Later pushes keep its data while the
+preview runs; a preview that is not running (a reopened pull request, say)
+starts from an empty database again. Only the app's role (and the metrics
 agent's) may connect to it, and it has the same connection limit as the
 app's role, shared with the app itself.
 

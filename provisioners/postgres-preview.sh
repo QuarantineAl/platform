@@ -20,8 +20,13 @@
 # database is also called foo_pr_3. So `create` marks the database with a
 # comment, "quarantine-preview app=<app> pr=<pr> created=<Unix time>", and
 # create, drop and list act only on databases that carry the marker for
-# that app and pull request. `drop` ends the preview's connections first
-# (DROP ... WITH (FORCE), Postgres 13+).
+# that app and pull request (provisioners/postgres.sh, in turn, never
+# adopts a marked database as an app's own). Each `create` writes the mark
+# again with the current time, which `sandbox gc` reads as the age.
+# CREATE DATABASE cannot share a transaction with the COMMENT, so `create`
+# also takes over an unmarked database the app's role owns, the trace of a
+# create that stopped in between. `drop` ends the preview's connections
+# first (DROP ... WITH (FORCE), Postgres 13+).
 #
 # Called by bin/quarantine's cmd_sandbox. Connects through the running
 # postgres container's psql, like provisioners/postgres.sh.
@@ -80,6 +85,11 @@ _is_preview_sql="EXISTS (SELECT FROM pg_catalog.pg_database
   WHERE datname = '${db}'
     AND starts_with(coalesce(pg_catalog.shobj_description(oid, 'pg_database'), ''), '${marker}'))"
 _exists_sql="EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = '${db}')"
+# _unfinished_sql — true when ${db} is owned by the app's role and has no
+# comment at all: a create that stopped between CREATE and COMMENT.
+_unfinished_sql="EXISTS (SELECT FROM pg_catalog.pg_database
+  WHERE datname = '${db}' AND pg_catalog.pg_get_userbyid(datdba) = '${role}'
+    AND pg_catalog.shobj_description(oid, 'pg_database') IS NULL)"
 
 if [[ "$mode" == create ]]; then
   log "ensuring preview database ${db} (owner ${role})"
@@ -89,7 +99,7 @@ BEGIN
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '${role}') THEN
     RAISE EXCEPTION 'role ${role} does not exist: run quarantine start with ${app} in the manifest first';
   END IF;
-  IF ${_exists_sql} AND NOT ${_is_preview_sql} THEN
+  IF ${_exists_sql} AND NOT ${_is_preview_sql} AND NOT ${_unfinished_sql} THEN
     RAISE EXCEPTION 'database ${db} exists and is not the preview database of ${app} #${pr}: refusing to use it';
   END IF;
 END
@@ -98,7 +108,6 @@ SELECT 'CREATE DATABASE "${db}" OWNER "${role}"' WHERE NOT ${_exists_sql}
 \gexec
 SELECT format('COMMENT ON DATABASE %I IS %L', '${db}',
   '${marker}created=' || floor(extract(epoch FROM now()))::bigint)
-WHERE NOT ${_is_preview_sql}
 \gexec
 REVOKE CONNECT ON DATABASE "${db}" FROM PUBLIC;
 GRANT CONNECT ON DATABASE "${db}" TO "${role}";

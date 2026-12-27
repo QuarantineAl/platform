@@ -267,6 +267,13 @@ assert_contains "$sql" 'REVOKE CONNECT ON DATABASE "shop_db_pr_12" FROM PUBLIC;'
 assert_contains "$sql" 'GRANT CONNECT ON DATABASE "shop_db_pr_12" TO quarantine_monitor' "open to the metrics agent"
 assert_contains "$sql" "'quarantine-preview app=shop-db pr=12 created='" "marks it as this preview's"
 assert_contains "$sql" "exists and is not the preview database of shop-db #12" "refuses a database of that name that is not this preview's"
+[[ "$sql" == *'DROP DATABASE "shop_db_pr_12"'*'CREATE DATABASE "shop_db_pr_12"'* ]] \
+  || fail "a preview that is not running starts from an empty database"
+# A running preview keeps its data on the next push.
+reset_logs; : > "$STUB_LOG.sql"
+COMPOSE_LS='[{"Name":"pr-12-shop-db"}]' "$q" sandbox up shop-db 12 --ref "$sha" >/dev/null 2>&1 \
+  || fail "sandbox up of a running sandbox_db: own preview fails"
+[[ "$(cat "$STUB_LOG.sql")" != *"DROP DATABASE"* ]] || fail "a running preview keeps its database"
 assert_contains "$(cat "$STUB_LOG")" "DB=shop_db_pr_12 PREVIEW=pr-12-shop-db" "the preview's compose gets DATABASE_NAME_<APP>"
 [[ "$sql" != *"DB=shop_db_pr_12 exec"* ]] || fail "the database exists before anything sees its name"
 
@@ -307,4 +314,5 @@ assert_contains "$sql" 'DROP DATABASE "shop_db_pr_12"' "drops the database of a 
 assert_contains "$sql" 'DROP DATABASE "shop_shared_db_pr_3"' "drops a leftover of an app that no longer has sandbox_db: own"
 assert_contains "$out" "could not drop the database of gone-app #7" "reports a failed drop"
 assert_contains "$out" "dropped 2 preview database" "and still drops the others"
+QUARANTINE_SANDBOX_GC_MIN_AGE=1h assert_fails "gc refuses a min age that is not seconds" "$q" sandbox gc
 assert_fails "sandbox gc takes no arguments" "$q" sandbox gc shop-db

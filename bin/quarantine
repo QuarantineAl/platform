@@ -1644,7 +1644,14 @@ cmd_sandbox() {
     # Before the containers start, so the app never sees the persistent
     # database. Only this compose project gets the name.
     if [[ "$own_db" == true ]]; then
-      local db
+      local db projects
+      # A preview that is not running starts empty, not from the data a
+      # failed `sandbox down` left behind. A running one keeps its data.
+      projects="$(docker compose ls --all --format json | yq -p json '.[].Name')" \
+        || die "could not list the compose projects"
+      if ! grep -qxF "$project" <<<"$projects"; then
+        "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app_name" "$pr"
+      fi
       db="$("${QUARANTINE_CORE}/provisioners/postgres-preview.sh" create "$app_name" "$pr")"
       export "DATABASE_NAME_$(app_env_var "$app_name")=${db}"
     fi
@@ -1680,12 +1687,14 @@ cmd_sandbox() {
 # preview (compose project pr-<n>-<app>) no longer exists, for example
 # because the runner was offline when the pull request closed, or
 # sandbox_db: own was removed while previews ran. A running preview keeps
-# its database, however old. One created in the last hour is kept too: its
-# `sandbox up` may still be starting the containers. A database that fails
+# its database, however old. One that `sandbox up` created or reused in the
+# last hour is kept too: that up may still be starting the containers. A database that fails
 # to drop is reported and the rest still go; gc then fails.
 QUARANTINE_SANDBOX_GC_MIN_AGE="${QUARANTINE_SANDBOX_GC_MIN_AGE:-3600}"
 _sandbox_gc() {
   local projects previews app pr created now dropped=0 failed=0
+  [[ "$QUARANTINE_SANDBOX_GC_MIN_AGE" =~ ^[0-9]+$ ]] \
+    || die "QUARANTINE_SANDBOX_GC_MIN_AGE must be a number of seconds, got '${QUARANTINE_SANDBOX_GC_MIN_AGE}'"
   projects="$(docker compose ls --all --format json | yq -p json '.[].Name')" \
     || die "could not list the compose projects"
   previews="$("${QUARANTINE_CORE}/provisioners/postgres-preview.sh" list)"
