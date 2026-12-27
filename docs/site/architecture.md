@@ -272,7 +272,12 @@ like the host metrics, and go to the main collector over OTLP.
   read statistics (`pg_monitor`) and nothing else. `quarantine start`
   creates it where observability is on. Its password is derived from the
   admin password (`POSTGRES_MONITOR_PASSWORD` in the generated `.env`), so
-  there is no new secret to store.
+  there is no new secret to store. Besides the `postgresql` receiver's
+  numbers, it runs two queries a minute for what that receiver lacks:
+  `postgresql.archiver.archived` and `postgresql.archiver.failed` (WAL
+  archiving, for [point-in-time recovery](guides/point-in-time-recovery.md))
+  and `postgresql.wal.directory.size` (`pg_wal`, which grows while
+  archiving fails).
 - The two containers use about 80 MB together (limits: 192 MB and 32 MB).
 
 ### Collector safeguards

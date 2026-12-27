@@ -117,7 +117,9 @@ when archiving is off, when a WAL file has waited more than 15 minutes to
 be sent, or when the last base backup is more than 26 hours old.
 
 WAL that cannot be sent waits in the spool volume and grows with every
-change, until the disk is full. Watch `backup status`.
+change, until the disk is full. Watch `backup status` (or its
+`ping_url`), and with observability on, alert in SigNoz on the metrics
+`postgresql.archiver.failed` (rising) and `postgresql.wal.directory.size`.
 
 ## Restore
 
