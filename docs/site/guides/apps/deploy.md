@@ -82,7 +82,7 @@ sequenceDiagram
   R->>R: install sops, yq and age
   R->>VM: quarantine app deploy <app> --ref <ref>
   opt create_release
-    GH->>GH: tag vYYYY.MM.DD-N at <ref>, publish release with the rollback command
+    R->>GH: tag vYYYY.MM.DD-N at <ref>, publish release with the rollback command
   end
 ```
 
