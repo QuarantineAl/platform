@@ -303,6 +303,9 @@ prune_images() {
     for keep in "${KEEP_IMAGES[@]}"; do
       [[ "$ref" == "$keep" ]] && continue 2
     done
+    # Built on this server for point-in-time recovery (backup.sh): a
+    # restore must not depend on building it again.
+    [[ "$ref" == quarantine-pgbackrest:* ]] && continue
     created="$(docker image inspect -f '{{.Created}}' "$id" 2>/dev/null)" || continue
     created="$(yq -n "\"${created}\" | to_unix" 2>/dev/null)" || continue
     created="${created%%.*}"

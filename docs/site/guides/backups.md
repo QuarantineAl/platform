@@ -6,14 +6,16 @@ sidebar:
 ---
 
 `quarantine backup` saves an environment's data to a place off the VM, every
-night. This page covers setting it up, checking it, and restoring.
+night. This page covers setting it up, checking it, and restoring. To lose
+minutes of Postgres data instead of up to a day, add
+[point-in-time recovery](point-in-time-recovery.md).
 
 ## What is in a backup
 
 | Data | How it is saved |
 |---|---|
 | Every named Docker volume | Copied as files |
-| The shared Postgres (Zitadel, n8n, ...) | A full SQL dump. The raw `postgres-data` volume is skipped, because copying a running database's files gives a broken copy. |
+| The shared Postgres (Zitadel, n8n, ...) | One dump per database (`pg_dump -Fc`), plus the roles in `globals.sql`, so one app's database can be restored without rolling back the others. The raw `postgres-data` volume is skipped, because copying a running database's files gives a broken copy. PR previews' own databases are left out. |
 | Every SQLite database inside those volumes | A clean copy taken through SQLite itself, for the same reason. They are found by file header, so an app does not have to declare anything. |
 | `quarantine.yaml`, and any host folders your organization's [`extensions/hooks/backup-paths.sh`](organizations/what-goes-where.md#your-own-commands-and-hooks) prints | Copied as files |
 
@@ -51,8 +53,9 @@ quarantine backup init rest:http://10.0.0.1:8000/prod
 3. For SFTP, creates an SSH key in `/opt/quarantine/keys/backup-ssh/` and
    prints the public half. Add it to the backup user's `authorized_keys` on
    the other machine, then run the same `init` command again.
-4. Creates the repository and installs a systemd timer that runs
-   `quarantine backup run` every night at 02:30.
+4. Creates the repository and installs systemd timers that run
+   `quarantine backup run` every night at 02:30 and
+   [`quarantine backup drill`](#test-a-restore) on the first of each month.
 
 Then take the first backup by hand and look at the result:
 
@@ -132,17 +135,55 @@ This replaces everything in the volume with the backup's content, including
 the clean SQLite copies. It refuses to run while a container uses the
 volume, and asks you to type the volume name.
 
+### One app's database
+
+```bash
+quarantine backup restore-db shop latest
+```
+
+This restores `shop` from the backup into a new database, `shop_restored`,
+owned by the same role. `shop` itself, Zitadel and every other app keep
+running unchanged. Look at the copy (for example with
+`docker exec -it quarantine-postgres psql -U postgres -d shop_restored`),
+then put it in place:
+
+```bash
+docker stop quarantine-shop          # every container of the app
+quarantine backup restore-db shop --swap
+docker start quarantine-shop
+```
+
+`--swap` renames `shop` to `shop_before_<time>` and `shop_restored` to
+`shop` in one step. It refuses while anything is connected to either, and
+asks you to type the database name. The old copy stays until you drop it
+(the command prints how).
+
 ### Postgres
+
+Every database, as it was in the backup. Stop the apps that use Postgres
+first (Zitadel, n8n, ...): this replaces each of their databases.
 
 ```bash
 quarantine backup restore latest /root/restore
-docker exec -i quarantine-postgres psql -U postgres -f - < /root/restore/staging/postgres/dumpall.sql
-rm -rf /root/restore
+cd /root/restore/staging/postgres
+# The roles first. "already exists" errors are expected and harmless.
+docker exec -i quarantine-postgres psql -U postgres -f - < globals.sql
+for f in *.dump; do
+  db="${f%.dump}"
+  [ "$db" = postgres ] && continue
+  docker exec quarantine-postgres psql -U postgres \
+    -c "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)"
+  # --create makes the database as it was: its owner, rights and settings.
+  docker exec -i quarantine-postgres pg_restore -U postgres -d postgres --create --exit-on-error < "$f"
+done
+cd / && rm -rf /root/restore
 ```
 
-The dump drops and recreates every database it contains. Stop the apps that
-use Postgres first (Zitadel, n8n). One error is expected and harmless:
-`current user cannot be dropped`.
+Run `quarantine start` afterwards: it sets each app's connection rights on
+its database again. `quarantine backup drill` restores the dumps the same
+way, in a throwaway container. A backup taken before 1.20.0 holds one file,
+`staging/postgres/dumpall.sql`, instead: load it with
+`docker exec -i quarantine-postgres psql -U postgres -f - < dumpall.sql`.
 
 ### Look inside without changing anything
 
@@ -151,7 +192,8 @@ quarantine backup restore latest /root/restore
 ```
 
 Nothing that is running is touched. The directory holds `volumes/`,
-`staging/postgres/dumpall.sql`, `staging/sqlite/` and `host/`. It contains
+`staging/postgres/` (`<database>.dump` and `globals.sql`), `staging/sqlite/`
+and `host/`. It contains
 plain data: delete it when done.
 
 ### A whole VM
@@ -168,14 +210,40 @@ to adapt it.
    the new VM gets a new SSH key: add it on the backup server first.
    With `vpn: true`, put the VPN folder back now, before any `start`
    (see [VPN: Backups and restore](vpn.md#backups-and-restore)).
-3. Start only Postgres, restore the dump into it (see above), then run
-   `quarantine start`. Restoring Postgres first matters: `secrets.sops.yaml`
+3. Start only Postgres, restore every database into it (see
+   [Postgres](#postgres) above), then run `quarantine start`. Restoring Postgres first matters: `secrets.sops.yaml`
    holds a Zitadel token that only the old Zitadel database knows, so a
    start against an empty database is likely to fail.
 4. Stop the apps, restore each volume as above, and `quarantine start` again.
 
 ## Test a restore
 
-A backup nobody has restored is a guess. Every few months, restore one
-volume on dev (or into a throwaway directory with `backup restore`) and open
-the app.
+A backup nobody has restored is a guess.
+
+```bash
+quarantine backup drill
+```
+
+```text title="Output"
+[quarantine] drill: restoring the latest nightly dumps into a throwaway Postgres
+  n8n: 41 table(s)
+  shop: 12 table(s)
+  zitadel: 96 table(s)
+[quarantine] drill passed in 74s
+```
+
+The drill restores the latest complete backup's Postgres dumps into an
+empty Postgres in a container with no network, and checks that every dump
+loads and every database answers. A backup from before 1.20.0 (one
+`dumpall.sql`) fails the drill: run `quarantine backup run` first. With [point-in-time recovery](point-in-time-recovery.md)
+on, it also restores the latest base backup and replays the WAL after it,
+in another throwaway container, after `pgbackrest verify`. It never touches
+the running Postgres; it needs free disk for one copy of the data.
+
+It runs on the first of each month (after `backup init`). `backup status`
+shows when one last passed and warns after 45 days. To be told when a drill
+fails, set `backup.drill_ping_url` to a push monitor, like `ping_url`.
+
+Volumes and SQLite files are not part of the drill: every few months,
+restore one volume on dev (or into a throwaway directory with
+`backup restore`) and open the app.

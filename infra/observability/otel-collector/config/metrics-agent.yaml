@@ -47,6 +47,34 @@ receivers:
       postgresql.sequential_scans:
         enabled: true
 
+  # What the postgresql receiver has no metric for: WAL archiving
+  # (point-in-time recovery, docs/site/guides/point-in-time-recovery.md) and
+  # the size of pg_wal. A failing archive_command keeps WAL in pg_wal until
+  # the disk is full. Same read-only role; pg_ls_waldir needs its pg_monitor.
+  sqlquery/postgres:
+    driver: postgres
+    datasource: "host=postgres port=5432 user=quarantine_monitor password=${env:POSTGRES_MONITOR_PASSWORD} dbname=postgres sslmode=disable"
+    collection_interval: 60s
+    queries:
+      - sql: "SELECT archived_count, failed_count FROM pg_catalog.pg_stat_archiver"
+        metrics:
+          - metric_name: postgresql.archiver.archived
+            value_column: archived_count
+            value_type: int
+            data_type: sum
+            monotonic: true
+          - metric_name: postgresql.archiver.failed
+            value_column: failed_count
+            value_type: int
+            data_type: sum
+            monotonic: true
+      - sql: "SELECT coalesce(sum(size), 0)::bigint AS bytes FROM pg_catalog.pg_ls_waldir()"
+        metrics:
+          - metric_name: postgresql.wal.directory.size
+            value_column: bytes
+            value_type: int
+            data_type: gauge
+
 processors:
   # Drop data instead of growing past the container's memory limit.
   memory_limiter:
@@ -92,7 +120,7 @@ service:
       processors: [memory_limiter, resource/host, batch]
       exporters: [otlp]
     metrics/postgres:
-      receivers: [postgresql]
+      receivers: [postgresql, sqlquery/postgres]
       processors: [memory_limiter, resource/host, resource/postgres, batch]
       exporters: [otlp]
   telemetry:

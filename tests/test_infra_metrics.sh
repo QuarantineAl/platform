@@ -25,6 +25,11 @@ assert_eq "false" "$(yq '.service.pipelines.metrics.receivers | contains(["docke
 assert_eq "tcp://docker-socket-proxy:2375" "$(yq '.receivers.docker_stats.endpoint' "$agent")" "docker_stats goes through the proxy"
 assert_eq "quarantine_monitor" "$(yq '.receivers.postgresql.username' "$agent")" "postgresql uses the read-only role"
 assert_eq '${env:POSTGRES_MONITOR_PASSWORD}' "$(yq '.receivers.postgresql.password' "$agent")" "its password comes from the environment"
+# WAL archiving and pg_wal's size, with the same role and password.
+assert_contains "$(yq '.receivers."sqlquery/postgres".datasource' "$agent")" 'user=quarantine_monitor password=${env:POSTGRES_MONITOR_PASSWORD}' "sqlquery uses the read-only role too"
+assert_contains "$(yq '.receivers."sqlquery/postgres".queries[].metrics[].metric_name' "$agent")" "postgresql.archiver.failed" "archiver failures are a metric"
+assert_contains "$(yq '.receivers."sqlquery/postgres".queries[].metrics[].metric_name' "$agent")" "postgresql.wal.directory.size" "so is the size of pg_wal"
+assert_contains "$(yq '.service.pipelines."metrics/postgres".receivers[]' "$agent")" "sqlquery/postgres" "both go out with the other Postgres metrics"
 assert_eq "signoz-ingester:4317" "$(yq '.exporters.otlp.endpoint' "$agent")" "the agent sends to the ingester"
 for p in metrics/containers metrics/postgres; do
   assert_eq "memory_limiter" "$(yq ".service.pipelines.\"$p\".processors[0]" "$agent")" "$p: memory_limiter comes first"
