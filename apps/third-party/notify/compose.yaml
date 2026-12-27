@@ -1,0 +1,161 @@
+# apps/third-party/notify/compose.yaml — notify.${DOMAIN} (catalog.yaml: notify)
+#
+# notify (github.com/QuarantineAl/notify): notifications for the
+# organization's own apps. An app publishes events; notify turns them into
+# an inbox per person, with a live unread count over SSE. One image, two
+# containers: notify-api (ROLE=api) answers HTTP, notify-worker
+# (ROLE=worker) fans events out to their recipients and prunes old rows.
+#
+# needs_db: true. Database and role "notify" on the shared Postgres, password
+# from generated_secrets (DATABASE_PASSWORD_NOTIFY). Both containers run the
+# migrations at start, one at a time (a Postgres advisory lock). notify-api
+# holds one LISTEN connection; it goes straight to Postgres, never through a
+# pooler (LISTEN does not survive one).
+#
+# needs_oidc: true, but nobody signs in to notify. notify-api checks a
+# publisher's token with Zitadel's token introspection, which needs a
+# client of notify's own project (OIDC_CLIENT_ID_NOTIFY and
+# OIDC_CLIENT_SECRET_NOTIFY) and that project's id (ZITADEL_PROJECT_ID_NOTIFY:
+# a token counts only when its audience names notify). A machine user
+# with notify:publish publishes as the one app NOTIFY_PUBLISHERS maps it to.
+#
+# Who reaches what:
+#   - apps call notify-api on the internal network,
+#     http://quarantine-notify-api:3000 (/v1/events, /v1/types, /v1/keys,
+#     /v1/recipients), with their machine user's token;
+#   - people reach /v1/me/* only through their own app's host, at
+#     /api/notify/v1/me/*, with the labels in
+#     docs/site/guides/apps/notifications.md: the app says who is asking
+#     (ForwardAuth), and Traefik removes the cookie and the bearer token;
+#   - the only public route on notify.${DOMAIN} is /v1/unsubscribe, for the
+#     links in emails (email comes in a later notify release; until then
+#     the route answers 404).
+#
+# Set by hand, in environments/<env>/settings.env (not secret: app names
+# and Zitadel user ids):
+#   NOTIFY_PUBLISHERS          <app>=<machine user id>, comma-separated;
+#                              `quarantine machine list --json` shows the id
+# Not an env_file: in the pinned layout this file sits in the core's
+# folder, where a relative path cannot reach the organization's
+# environments/. The provider credentials phone pushes and email will need
+# (NOTIFY_EXPO_ACCESS_TOKEN, NOTIFY_SMTP_HOST, NOTIFY_SMTP_USER,
+# NOTIFY_SMTP_PASSWORD) come with the notify release that sends them.
+# notify has no PR previews: it is a catalog app, deployed only from here.
+#
+# PIN CHECKPOINT: ghcr.io/quarantineal/notify:0.1.0 (public, 2026-12-27).
+# Set NOTIFY_VERSION in manifest.yaml to take another.
+
+services:
+  notify-api:
+    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.1.0}
+    container_name: quarantine-notify-api
+    restart: unless-stopped
+    profiles: [notify]
+    # Node with a few thousand open streams stays well under this.
+    mem_limit: 256m
+    # Ends its open streams on SIGTERM (clients reconnect to the new
+    # container); Docker's default of 10 s cuts them instead.
+    stop_grace_period: 30s
+    # Writes nothing to disk; runs as the image's non-root user.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ROLE: api
+      PORT: 3000
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      # Fixed, not templated: provisioners/postgres.sh names the role and
+      # the database after the catalog entry ("notify").
+      DATABASE_NAME: notify
+      DATABASE_USER: notify
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD_NOTIFY}
+      DATABASE_POOL_MAX: 10
+      OIDC_ISSUER: https://auth.${DOMAIN}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID_NOTIFY}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET_NOTIFY}
+      OIDC_PROJECT_ID: ${ZITADEL_PROJECT_ID_NOTIFY}
+      NOTIFY_UNSUBSCRIBE_SECRET: ${NOTIFY_UNSUBSCRIBE_SECRET}
+      NOTIFY_PUBLISHERS: ${NOTIFY_PUBLISHERS:-}
+    networks:
+      # edge: Traefik, the apps that call notify, and Zitadel's public
+      # address for token introspection.
+      - edge
+      - db
+    healthcheck:
+      # /v1/health needs no token and answers on both roles. The image has
+      # no curl or wget: node's own fetch. 127.0.0.1, not localhost, so it
+      # never resolves to ::1.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/v1/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # The first start also runs the migrations.
+      start_period: 30s
+    labels:
+      - traefik.enable=true
+      # The service apps' label snippets route to (notify-api@docker).
+      - traefik.http.services.notify-api.loadbalancer.server.port=3000
+
+      # notify's own host serves unsubscribe links only. No compress
+      # middleware on anything that reaches notify-api: it would hold back
+      # SSE writes.
+      - traefik.http.routers.notify-unsubscribe.rule=Host(`notify.${DOMAIN}`) && PathPrefix(`/v1/unsubscribe`)
+      - traefik.http.routers.notify-unsubscribe.entrypoints=websecure
+      - traefik.http.routers.notify-unsubscribe.tls=true
+      - traefik.http.routers.notify-unsubscribe.service=notify-api
+
+  notify-worker:
+    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.1.0}
+    container_name: quarantine-notify-worker
+    restart: unless-stopped
+    profiles: [notify]
+    mem_limit: 256m
+    # Finishes the job in hand on SIGTERM.
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ROLE: worker
+      PORT: 3000
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_NAME: notify
+      DATABASE_USER: notify
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD_NOTIFY}
+      DATABASE_POOL_MAX: 10
+    # Postgres only: the worker calls nothing else yet. It joins edge when
+    # it starts sending pushes and email.
+    networks:
+      - db
+    healthcheck:
+      # The same check as notify-api's: the worker serves /v1/health only.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/v1/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+networks:
+  edge:
+    external: true
+  db:
+    name: quarantine-db
+    internal: true
