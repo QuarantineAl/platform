@@ -301,6 +301,17 @@ repository and adds its credentials (an **Owner** step in the roadmap's
 sense). Until then `backup.sh` keeps today's nightly dump, now per
 database.
 
+As built: pgBackRest runs from an image built on the server (its own
+Postgres image plus Alpine's `pgbackrest` package), one `docker run --rm`
+per command, never as a service. Postgres always has `archive_mode=on`, but
+its `archive_command` only copies WAL into a spool volume once
+`backup pitr-init` has switched it on, so turning recovery on or off never
+restarts Postgres; `backup pitr-push` sends the spool every minute. The
+whole-cluster restore (`backup pitr-restore`) replays in the pgBackRest
+container, because the stock Postgres image cannot fetch WAL. A sqlquery
+receiver in the metrics agent reports `pg_stat_archiver` and `pg_wal`'s
+size.
+
 ### C6. A database per PR sandbox
 
 1. **Picked: core hooks in `sandbox up`/`down`.** For a `needs_db` app,
@@ -329,9 +340,12 @@ Postgres code does from the start.
 A database per preview fixes the data, not the credentials: what a preview
 can reach with the app's secrets is C9's concern (see there).
 
-Leftovers: `quarantine sandbox gc` drops `*_pr_<n>` databases whose
-sandbox project is gone or older than `sandbox.max_age_days`. Only names
-matching `<app>_pr_<n>` for a catalog app are ever dropped.
+Leftovers: `quarantine sandbox gc` drops preview databases whose sandbox
+project is gone, keeping any that `sandbox up` touched in the last hour (it
+may still be starting). A name alone is not enough, since app `foo-pr-3`'s
+own database is also `foo_pr_3`: `sandbox up` marks each preview database
+with a comment, and only marked databases are ever reused or dropped
+(1.19.0, #94).
 
 ### C7. Valkey, when an app needs it
 
