@@ -79,6 +79,8 @@ assert_line "$sql" 'REVOKE CONNECT ON DATABASE "shop_api" FROM PUBLIC;' "PUBLIC 
 assert_line "$sql" 'GRANT CONNECT ON DATABASE "shop_api" TO "shop_api";' "the owner keeps CONNECT"
 assert_contains "$sql" "GRANT CONNECT ON DATABASE \"shop_api\" TO quarantine_monitor'" "the metrics agent keeps CONNECT"
 assert_contains "$sql" "rolname = 'quarantine_monitor'" "the monitor grant only runs when the role exists"
+assert_contains "$sql" "'quarantine-preview ')) THEN" "never adopts a PR preview's database"
+assert_contains "$sql" "database shop_api is a PR preview''s database" "and says why"
 
 # The environment's .env (defaults.env, then settings.env) changes the defaults.
 printf 'POSTGRES_APP_CONNECTION_LIMIT=25\nPOSTGRES_APP_STATEMENT_TIMEOUT=45s\nPOSTGRES_ZITADEL_CONNECTION_LIMIT=60\n' \
