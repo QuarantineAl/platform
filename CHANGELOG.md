@@ -5,6 +5,70 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.18.0
+
+### Added
+
+- Limits for each app's Postgres role, set again on every
+  `quarantine start`: at most 20 connections and 30 s per statement, changed
+  for one app with `db_connection_limit` and `db_statement_timeout` in its
+  catalog entry, or for all with `POSTGRES_APP_CONNECTION_LIMIT` and
+  `POSTGRES_APP_STATEMENT_TIMEOUT`. Zitadel's role may hold
+  `POSTGRES_ZITADEL_CONNECTION_LIMIT` (40) connections and has no statement
+  timeout; n8n and listmonk keep no statement timeout, and listmonk may hold
+  30. `start` warns when the limits add up to more than Postgres accepts. See
+  [Database limits](docs/site/guides/apps/add-an-app.md#database-limits) (#91).
+- Postgres settings in `defaults.env`, changeable in `settings.env`:
+  `POSTGRES_MAX_CONNECTIONS` (100), `POSTGRES_SHARED_BUFFERS` (256MB),
+  `POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT` (60s) and
+  `POSTGRES_MAX_SLOT_WAL_KEEP_SIZE` (2GB). `pg_stat_statements` is loaded
+  (#91).
+- `quarantine machine onboard <user> --grant <app> <role> --deliver-to <caller-app>`
+  writes `MACHINE_CLIENT_ID_<USER>` and `MACHINE_CLIENT_SECRET_<USER>` into
+  the caller's `environments/<env>/apps/<caller-app>.sops.env`, without
+  printing the secret, and prints the commit to make. See
+  [machine onboard](docs/site/cli/machine.md#deliver-the-credentials-to-an-app) (#92).
+- `quarantine sandbox up` sets `QUARANTINE_PREVIEW` for a preview, so an
+  app's compose file can load `apps/<app>${QUARANTINE_PREVIEW:+-preview}.env`
+  and keep its previews away from its secrets. See
+  [Keep secrets out of PR previews](docs/site/guides/secrets.md#keep-secrets-out-of-pr-previews) (#92).
+- `rebuild_hint`, an optional input of `pr-sandbox-up.yml`: the first
+  sentence under a ready preview, for apps that build previews only on
+  request, such as `Comment /preview-web to build again.` (#91).
+- A guide to live updates with Server-Sent Events through Traefik, with
+  what was measured: Traefik's defaults neither buffer nor cut a stream
+  over 10 minutes. See [Live updates (SSE)](docs/site/guides/apps/live-updates.md) (#92).
+
+### Changed
+
+- Only an app's own role (and the metrics agent's read-only role) may
+  connect to the app's database: `PUBLIC` no longer has `CONNECT` on it
+  (#91).
+- The scaling design and the notify design and plan agree, under
+  `docs/superpowers/` (#43, #89, #90).
+
+### Fixed
+
+- `catalog.yaml` no longer says the CLI injects `DATABASE_URL_<APP>`; it
+  never did (#91).
+
+### Do this by hand
+
+1. Before the deploy, check that no app holds more connections than its
+   new limit (20 unless its catalog entry says otherwise). On the server:
+
+   ```bash
+   docker exec quarantine-postgres psql -U postgres -c "SELECT usename, count(*) FROM pg_stat_activity WHERE usename IS NOT NULL GROUP BY 1 ORDER BY 2 DESC;"
+   ```
+
+   For an app of your own near or over its limit, set
+   `db_connection_limit` in its `catalog.org.yaml` entry.
+2. Deploy at a quiet time: Postgres restarts once to load its new settings,
+   and every app and Zitadel lose the database for a few seconds.
+3. If a person or a tool connects to an app's database with a role other
+   than that app's own (for example over the VPN), it is now refused. Use
+   the app's role, or the admin role.
+
 ## 1.17.1
 
 ### Changed
