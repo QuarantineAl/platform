@@ -124,6 +124,7 @@ jobs:
             tests/test_reusable_workflows.sh
             tests/test_roots_guard.sh
             tests/test_start_observability.sh
+            tests/test_notify.sh
             tests/test_traefik_tracing.sh
             tests/test_two_roots.sh
             tests/test_watchdog.sh
