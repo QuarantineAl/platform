@@ -62,6 +62,11 @@ source "${QUARANTINE_HOME}/lib/vpn.sh"
 
 require_bash4
 
+# Set only by `sandbox up` for a preview's compose project. A value from the
+# caller's shell would make the app's own deployment load its previews'
+# secrets file (apps/<app>-preview.env), so it never comes in from outside.
+unset QUARANTINE_PREVIEW
+
 # cmd_check [--org <path>] [--env <env>]... — checks an organization's files
 # against this core: quarantine.yaml, each environment's settings.env and
 # overrides, and that its compose file renders. Dummy values only: no

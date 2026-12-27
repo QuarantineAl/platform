@@ -193,6 +193,12 @@ The app's own deployment still loads `<app>.env`. Its previews load
 and previews get no secrets from a file at all. `QUARANTINE_PREVIEW` cannot be
 set in `settings.env`.
 
+This only changes which file the preview loads. A preview still starts with
+the environment's `.env`, so a value the compose file takes with `${}` (a
+`generated_secrets` value, for example) reaches the preview too. Keep
+anything a preview must not hold in the app's `.sops.env`, read through
+`env_file`.
+
 ## Committing generated secrets
 
 The VM writes to the tracked `secrets.sops.yaml` (and `manifest.yaml`) whenever
