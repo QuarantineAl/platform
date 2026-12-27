@@ -311,6 +311,14 @@ assert_contains "$log" "-v quarantine-dev_postgres-data:/var/lib/postgresql/data
 assert_contains "$log" "type=default target=latest maxconn=150" "to the end of the WAL, with the server's max_connections"
 assert_contains "$log" "pgbackrest restore --delta" "with pgBackRest"
 [[ "$log" == *"stop -t 60"*"data:rw"*"start quarantine-postgres"* ]] || fail "stop, restore, start, in that order"
+[[ "$log" == *"SELECT pg_switch_wal();"*"stop -t 60"*"data:ro"*"data:rw"* ]] \
+  || fail "closes the WAL file in use, stops Postgres, then pushes the spool before restoring"
+# A deploy or start of the environment holds its lock: no restore then.
+mkdir -p "$repo/.quarantine-locks"
+exec {held}>"$repo/.quarantine-locks/dev.lock"; flock -n "$held"
+out="$(QUARANTINE_ASSUME_YES=true IMAGE_BUILT=1 backup pitr-restore latest 2>&1)" && fail "pitr-restore runs during a deploy"
+assert_contains "$out" "already running" "says another operation is running"
+exec {held}>&-
 reset
 QUARANTINE_ASSUME_YES=true IMAGE_BUILT=1 backup pitr-restore "2026-12-24 15:04:05+00" >/dev/null 2>&1 || fail "pitr-restore to a time fails"
 assert_contains "$(cat "$STUB_LOG")" "type=time target=2026-12-24 15:04:05+00" "to the time given"

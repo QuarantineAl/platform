@@ -1327,7 +1327,11 @@ do_pitr_restore() {
     die "the time must be like \"2026-12-24 15:04:05+00\" (with its offset from UTC), or latest"
   fi
   require_pitr
+  # Nothing else may start Postgres or read its data meanwhile: not a
+  # deploy or `quarantine start`, a backup or the nightly base backup.
+  acquire_lock "$org_root" "$env"
   acquire_lock "$org_root" "${env}-backup"
+  acquire_lock "$org_root" "${env}-pitr-backup"
   pitr_env
 
   warn "this puts EVERY database back as it was at ${target}: Zitadel and every app. What was written after that is gone."
@@ -1336,10 +1340,14 @@ do_pitr_restore() {
     confirm_typed "Type the environment name to continue" "$env" || die "confirmation failed — aborted"
   fi
 
+  # The WAL file in use is archived only once it is closed; on shutdown
+  # Postgres archives the closed ones. Then they are pushed.
+  log "closing the current WAL file and stopping ${postgres_container}"
+  _psql_admin >/dev/null <<<'SELECT pg_switch_wal();' \
+    || warn "could not close the current WAL file: the last writes cannot be restored"
+  docker stop -t 60 "$postgres_container" >/dev/null
   log "sending the last WAL files"
   pitr_run "$PITR_PUSH_SCRIPT" || warn "could not send the last WAL files: what they hold cannot be restored"
-  log "stopping ${postgres_container}"
-  docker stop -t 60 "$postgres_container" >/dev/null
   # Replays in the pgBackRest container: the postgres image cannot fetch
   # WAL. The restored server keeps archiving (its new timeline must reach
   # the repository too), then the recovery settings are removed again.

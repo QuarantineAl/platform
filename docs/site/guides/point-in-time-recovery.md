@@ -140,12 +140,13 @@ one app's database, use [`backup restore-db`](backups.md#one-apps-database)
 instead.
 :::
 
-`pitr-restore` sends the WAL still in the spool, stops Postgres, restores
-into its volume and replays the WAL in a pgBackRest container, then starts
+`pitr-restore` closes the WAL file in use, stops Postgres, sends the WAL
+still in the spool, restores into its volume and replays the WAL in a pgBackRest container, then starts
 Postgres again. It takes as long as copying the database plus replaying
 the WAL since the base backup. A time after the newest WAL in the
 repository cannot be reached: the restore fails and leaves Postgres
-stopped; run it again with an earlier time or `latest`.
+stopped; run it again with an earlier time or `latest`. While it runs, a
+deploy, `quarantine start` or a backup of the environment is refused.
 
 Afterwards:
 
