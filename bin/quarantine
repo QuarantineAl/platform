@@ -1578,6 +1578,10 @@ compose file sees SUBDOMAIN and QUARANTINE_PREVIEW set to pr-<pr>-<app>.
   down  remove its containers and volumes, then the redirect URI, then
         (for an app with needs_bucket: true) its files: everything under
         pr-<pr>-<app>/ in the app's bucket.
+
+An app with needs_db: true and sandbox_db: own gets its own database per
+preview, <app>_pr_<pr>, owned by its role: up creates it and sets
+DATABASE_NAME_<APP> for the preview, down drops it.
 EOF
 }
 
@@ -1608,10 +1612,14 @@ cmd_sandbox() {
       || die "--ref must be a full commit (40 hex characters), got '${ref}'"
   fi
 
-  local project="pr-${pr}-${app_name}" needs_oidc needs_bucket url
+  local project="pr-${pr}-${app_name}" needs_oidc needs_bucket own_db url
   url="https://${project}.${DOMAIN}"
   needs_oidc="$(catalog_field "$app_name" needs_oidc)"
   needs_bucket="$(catalog_field "$app_name" needs_bucket)"
+  own_db=false
+  if [[ "$(catalog_field "$app_name" needs_db)" == true && "$(catalog_field "$app_name" sandbox_db)" == own ]]; then
+    own_db=true
+  fi
   local -a files=(-f "$(_app_compose_file "$app_name")")
   # Older apps get the shared `edge` network from this file.
   local edge="${QUARANTINE_CORE}/infra/edge/oauth2-proxy/compose.yaml"
@@ -1628,6 +1636,13 @@ cmd_sandbox() {
 
   if [[ "$action" == up ]]; then
     export "$(_app_version_var "$app_name")=${ref}"
+    # Before the containers start, so the app never sees the persistent
+    # database. Only this compose project gets the name.
+    if [[ "$own_db" == true ]]; then
+      local db
+      db="$("${QUARANTINE_CORE}/provisioners/postgres-preview.sh" create "$app_name" "$pr")"
+      export "DATABASE_NAME_$(app_env_var "$app_name")=${db}"
+    fi
     log "starting sandbox ${project} at ${ref}"
     qcompose_scoped "$project" "$QUARANTINE_ENV" "${files[@]}" --profile "$app_name" up -d
     if [[ "$needs_oidc" == true ]]; then
@@ -1637,6 +1652,11 @@ cmd_sandbox() {
   else
     log "removing sandbox ${project}"
     qcompose_scoped "$project" "$QUARANTINE_ENV" "${files[@]}" --profile "$app_name" down -v
+    # After the containers are gone. A failure fails the command, so a
+    # leftover database is noticed.
+    if [[ "$own_db" == true ]]; then
+      "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app_name" "$pr"
+    fi
     # After the containers are gone. A failure here still fails the command:
     # a stale redirect URI should be noticed.
     if [[ "$needs_oidc" == true ]]; then

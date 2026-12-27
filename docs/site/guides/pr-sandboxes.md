@@ -155,9 +155,11 @@ quarantine sandbox down billing 153
 
 ## Known gaps
 
-- No database of its own: a sandbox runs with the environment's `.env`, so
-  the sandbox of a `needs_db` app uses the persistent instance's database.
-  That means a sandbox can change that data.
+- No database of its own unless the app asks: by default the sandbox of a
+  `needs_db` app uses the persistent instance's database, so it can change
+  that data. Set `sandbox_db: own` in the app's catalog entry to give each
+  sandbox an empty database of its own
+  ([A database per preview](../cli/sandbox.md#a-database-per-preview)).
 - The same secrets as the app: a sandbox loads the app's
   `apps/<app>.env` unless the compose file names
   `apps/<app>${QUARANTINE_PREVIEW:+-preview}.env` instead

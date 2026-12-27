@@ -33,6 +33,9 @@ quarantine sandbox down billing 153
    file too. `QUARANTINE_PREVIEW` is set only for previews, so the compose
    file can keep a preview away from the app's secrets
    ([Secrets](../guides/secrets.md#keep-secrets-out-of-pr-previews)).
+   For an app with `needs_db: true` and `sandbox_db: own`, it first creates
+   the preview's own database (see [A database per preview](#a-database-per-preview))
+   and also sets `DATABASE_NAME_<APP>` to its name.
 3. For an app with `needs_oidc: true`, adds the sign-in redirect
    `https://pr-153-billing.<domain>/oauth2/callback` to the app in
    Zitadel.
@@ -44,12 +47,44 @@ redirect again does nothing.
 ## down
 
 Runs `docker compose down -v` for the same project, which **deletes its
-containers and volumes**, then removes the redirect. For an app with
+containers and volumes**, then drops the preview's own database (an app with
+`sandbox_db: own`), then removes the redirect. For an app with
 `needs_bucket: true`, it then deletes every file under `pr-<pr>-<app>/` in
 the app's Garage bucket, with the app's own key. The bucket itself, and
 the files the app's own deployment keeps, stay. A failure to remove the
 redirect or the files still fails the command, so leftovers get noticed.
 The app must still be in the catalog.
+
+## A database per preview
+
+By default the preview of a `needs_db` app uses the app's own database, so it
+can change that data. With `sandbox_db: own` in the app's catalog entry, each
+preview gets an empty database of its own:
+
+```yaml title="catalog.org.yaml"
+  - name: billing
+    needs_db: true
+    sandbox_db: own
+```
+
+| | The app | Its preview `pr-153-billing` |
+|---|---|---|
+| Database | `billing` | `billing_pr_153`, created by `sandbox up`, dropped by `sandbox down` |
+| Role and password | `billing`, `DATABASE_PASSWORD_BILLING` | the same |
+| `DATABASE_NAME_BILLING` | not set | `billing_pr_153` |
+
+The app's compose file passes the name on, with the app's own database as
+the default:
+
+```yaml title="apps/first-party/billing/compose.yaml"
+    environment:
+      DATABASE_NAME: ${DATABASE_NAME_BILLING:-billing}
+```
+
+The preview's database starts empty: the app creates its tables at start,
+as it does on a new environment. Only the app's role (and the metrics
+agent's) may connect to it, and it has the same connection limit as the
+app's role, shared with the app itself.
 
 ## The pr-sandbox workflows
 

@@ -35,6 +35,13 @@
 #                 limit). Default POSTGRES_APP_STATEMENT_TIMEOUT (30s). A
 #                 default for the role, not a cap: a migration or data move
 #                 runs `SET statement_timeout = 0` in its own session.
+#   sandbox_db    optional, needs_db apps: "own" gives each PR preview a
+#                 database of its own, <app>_pr_<n> (hyphens -> underscores),
+#                 owned by the app's role: `quarantine sandbox up` creates it
+#                 and sets DATABASE_NAME_<APP> for that preview only, `down`
+#                 drops it. The app's compose
+#                 file passes ${DATABASE_NAME_<APP>:-<app's database>} to the
+#                 app. Missing: previews use the app's own database.
 #   needs_oidc    if true, `provisioners/zitadel.sh` creates a Zitadel
 #                 project + OIDC client before the app starts, and the
 #                 CLI injects OIDC_CLIENT_ID_<APP> / OIDC_CLIENT_SECRET_<APP>.
