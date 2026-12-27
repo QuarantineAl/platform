@@ -66,7 +66,7 @@ repository:
 | `catalog.yaml`, `apps/third-party/` | Shared apps anyone can switch on, such as Uptime Kuma, Vaultwarden and n8n |
 | `environments/_template/` | What `quarantine init` copies when it creates an environment |
 | `docs/`, `tests/`, `README.md`, `LICENSE`, `VERSION` | Documentation, tests, and the platform version |
-| `.github/workflows/lint-and-validate.yml`, `verify-secrets-encrypted.yml`, `deploy.yml.example`, the reusable `deploy-*.yml` and `pr-sandbox-*.yml`, `.github/dependabot.yml`, `.gitignore`, `renovate.json` | Checks that run on pull requests, the example deploy workflow, and the workflows your repositories call |
+| `.github/workflows/lint-and-validate.yml`, `verify-secrets-encrypted.yml`, `deploy.yml.example`, the reusable `deploy-*.yml` and `pr-sandbox-*.yml`, `.github/dependabot.yml`, `.gitignore` | Checks that run on pull requests, the example deploy workflow, and the workflows your repositories call |
 
 An **environment** is one server with its own domain, such as `dev` on
 `dev.qualisoft.example` and `prod` on `qualisoft.example`. Its folder holds:
