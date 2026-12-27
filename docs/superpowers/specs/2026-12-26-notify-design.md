@@ -1,9 +1,9 @@
 # Notify: one notification service for every app
 
 Date: 2026-12-26. Status: approved by the owner on 2026-12-26. First app: Wishora
-(QualitechAl/wishora). Builds on the scaling design (PR #43,
-`docs/superpowers/specs/2026-12-06-scaling-design.md` on
-`docs/scaling-design`): C4, C5 and C6 before Wishora moves to Postgres,
+(QualitechAl/wishora). Builds on the scaling design
+(`docs/superpowers/specs/2026-12-06-scaling-design.md`, PR #43): C4, C5
+and C6 before Wishora moves to Postgres,
 C8 and C9 before notify runs, and C1, C2, C3 and C7 only when the scaling
 triggers below are hit.
 
@@ -161,7 +161,10 @@ Postgres. No cross-organization trust to design.
 next to dev's real people. With notify's publisher credentials or the
 app's signing key, it could write into their bells, phones and email, or
 read their notifications. So previews get neither: no `NOTIFY_*` settings
-and no signing key. Their `/api/notify` route exists (the labels are
+and no signing key. The core makes this possible (C9): `sandbox up` sets
+`QUARANTINE_PREVIEW`, and the app's compose loads
+`apps/<app>${QUARANTINE_PREVIEW:+-preview}.env`, so a preview never loads
+the file that holds them. Their `/api/notify` route exists (the labels are
 shared) but their ForwardAuth answers 401. Without credentials the app
 doesn't write to its outbox at all and its relay doesn't run, so previews
 log no errors and raise no outbox alerts. Notification changes are tried on dev after merge. If that
