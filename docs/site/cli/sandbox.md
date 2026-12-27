@@ -55,6 +55,18 @@ the files the app's own deployment keeps, stay. A failure to remove the
 redirect or the files still fails the command, so leftovers get noticed.
 The app must still be in the catalog.
 
+## gc
+
+```text
+quarantine sandbox gc
+```
+
+Drops each preview database (`<app>_pr_<n>`) of an app with
+`sandbox_db: own` whose preview (the compose project `pr-<n>-<app>`) no
+longer exists, for example because the runner was offline when the pull
+request closed. A running preview keeps its database however old it is, and
+no other database is ever touched. Prints how many it dropped.
+
 ## A database per preview
 
 By default the preview of a `needs_db` app uses the app's own database, so it

@@ -279,3 +279,15 @@ reset_logs; : > "$STUB_LOG.sql"
 "$q" sandbox down shop-shared-db 13 >/dev/null 2>&1 || fail "sandbox down of a shared-db app fails"
 assert_eq "" "$(cat "$STUB_LOG.sql")" "no preview database without sandbox_db: own"
 [[ "$(cat "$STUB_LOG")" != *"DB=shop"* ]] || fail "no DATABASE_NAME_<APP> without sandbox_db: own"
+
+# gc drops only databases of sandbox_db: own apps whose preview is gone.
+reset_logs; : > "$STUB_LOG.sql"
+out="$(PREVIEW_DBS=$'shop_db_pr_12\nshop_db_pr_14\nshop_shared_db_pr_3\nother_pr_1\n' \
+  COMPOSE_LS='[{"Name":"quarantine-dev"},{"Name":"pr-14-shop-db"}]' "$q" sandbox gc 2>&1)" || fail "sandbox gc fails: $out"
+sql="$(cat "$STUB_LOG.sql")"
+assert_contains "$sql" 'DROP DATABASE IF EXISTS "shop_db_pr_12"' "drops the database of a preview that is gone"
+[[ "$sql" != *'"shop_db_pr_14"'* ]] || fail "keeps the database of a running preview"
+[[ "$sql" != *shop_shared_db_pr_3* ]] || fail "never touches an app without sandbox_db: own"
+[[ "$sql" != *other_pr_1* ]] || fail "never touches a database of no catalog app"
+assert_contains "$out" "dropped 1 preview database" "says how many it dropped"
+assert_fails "sandbox gc takes no arguments" "$q" sandbox gc shop-db

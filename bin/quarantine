@@ -1569,6 +1569,7 @@ sandbox_usage() {
   cat <<'EOF'
 Usage: quarantine sandbox up <app> <pr> --ref <sha>
        quarantine sandbox down <app> <pr>
+       quarantine sandbox gc
 
 A preview of one pull request, at https://pr-<pr>-<app>.<domain>. It is
 its own compose project (pr-<pr>-<app>) and is not in the manifest. Its
@@ -1578,6 +1579,7 @@ compose file sees SUBDOMAIN and QUARANTINE_PREVIEW set to pr-<pr>-<app>.
   down  remove its containers and volumes, then the redirect URI, then
         (for an app with needs_bucket: true) its files: everything under
         pr-<pr>-<app>/ in the app's bucket.
+  gc    drop preview databases (<app>_pr_<n>) whose preview is gone.
 
 An app with needs_db: true and sandbox_db: own gets its own database per
 preview, <app>_pr_<pr>, owned by its role: up creates it and sets
@@ -1590,6 +1592,7 @@ cmd_sandbox() {
   [[ $# -gt 0 ]] && shift
   case "$action" in
     up|down) ;;
+    gc) load_config; [[ $# -eq 0 ]] || die "sandbox gc takes no arguments"; _sandbox_gc; return ;;
     -h|--help|help) sandbox_usage; return 0 ;;
     *) sandbox_usage >&2; die "unknown 'sandbox' subcommand: ${action}" ;;
   esac
@@ -1653,7 +1656,7 @@ cmd_sandbox() {
     log "removing sandbox ${project}"
     qcompose_scoped "$project" "$QUARANTINE_ENV" "${files[@]}" --profile "$app_name" down -v
     # After the containers are gone. A failure fails the command, so a
-    # leftover database is noticed.
+    # leftover database is noticed (`sandbox gc` also finds it).
     if [[ "$own_db" == true ]]; then
       "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app_name" "$pr"
     fi
@@ -1669,6 +1672,30 @@ cmd_sandbox() {
       _sandbox_remove_files "$app_name" "$project"
     fi
   fi
+}
+
+# _sandbox_gc — drops each preview database (<app>_pr_<n>) of a catalog app
+# with sandbox_db: own whose preview (compose project pr-<n>-<app>) no
+# longer exists, for example because the runner was offline when the pull
+# request closed. A running preview keeps its database, however old.
+_sandbox_gc() {
+  local catalog projects dbs app role db pr dropped=0
+  catalog="$(catalog_file "$QUARANTINE_CORE" "$QUARANTINE_REPO")"
+  projects="$(docker compose ls --all --format json | yq -p json '.[].Name')" \
+    || die "could not list the compose projects"
+  dbs="$("${QUARANTINE_CORE}/provisioners/postgres-preview.sh" list)"
+  while IFS= read -r app; do
+    [[ -n "$app" ]] || continue
+    role="$(printf '%s' "$app" | tr '-' '_')"
+    while IFS= read -r db; do
+      [[ "$db" =~ ^${role}_pr_([1-9][0-9]*)$ ]] || continue
+      pr="${BASH_REMATCH[1]}"
+      grep -qxF "pr-${pr}-${app}" <<<"$projects" && continue
+      "${QUARANTINE_CORE}/provisioners/postgres-preview.sh" drop "$app" "$pr"
+      dropped=$((dropped + 1))
+    done <<<"$dbs"
+  done < <(yq '.apps[] | select(.needs_db == true and .sandbox_db == "own") | .name' "$catalog")
+  log "sandbox gc: dropped ${dropped} preview database(s)"
 }
 
 # The S3 client that deletes a preview's files. Garage's own CLI cannot
@@ -2990,6 +3017,7 @@ Commands:
                           https://pr-<pr>-<app>.<domain> (compose project
                           pr-<pr>-<app>). Prints the URL.
   sandbox down <app> <pr> Remove that preview, with its volumes.
+  sandbox gc              Drop preview databases whose preview is gone.
   app add-redirect <name> <redirect_uri>
                           Add one redirect URI to a needs_oidc app's shared
                           Zitadel Application (e.g. a PR sandbox's own

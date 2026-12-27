@@ -5,6 +5,9 @@
 # Usage:
 #   provisioners/postgres-preview.sh create <app> <pr>   prints the database name
 #   provisioners/postgres-preview.sh drop   <app> <pr>
+#   provisioners/postgres-preview.sh list
+#       prints every database named like a preview's (<name>_pr_<n>), one
+#       per line, for `quarantine sandbox gc` to match against its apps.
 #
 # The database is <app>_pr_<pr> (hyphens in the app's name become
 # underscores, as for the app's own database), owned by the app's role, so
@@ -28,7 +31,7 @@ require_bash4
 require_cmd docker
 
 usage() {
-  die "usage: provisioners/postgres-preview.sh create|drop <app> <pr>"
+  die "usage: provisioners/postgres-preview.sh create|drop <app> <pr>, or list"
 }
 
 mode="${1:-}"
@@ -42,6 +45,15 @@ docker inspect "$postgres_container" >/dev/null 2>&1 \
 _psql() {
   docker exec -i "$postgres_container" psql -U "$admin_user" -d postgres -v ON_ERROR_STOP=1 -qAt
 }
+
+if [[ "$mode" == list ]]; then
+  [[ $# -eq 1 ]] || usage
+  _psql <<'SQL'
+SELECT datname FROM pg_catalog.pg_database
+WHERE datname ~ '^[a-z][a-z0-9_]*_pr_[1-9][0-9]*$' ORDER BY datname;
+SQL
+  exit 0
+fi
 
 [[ "$mode" == create || "$mode" == drop ]] || usage
 [[ $# -eq 3 ]] || usage
