@@ -88,9 +88,15 @@ case "$1" in
     # The drill: restic restores the dumps, then a throwaway Postgres loads them.
     if [[ "$args" == *" restore "*"--include /staging/postgres"* ]]; then
       target="$(sed -E 's/.* -v ([^ ]+):\/target.*/\1/' <<<"$args")"
-      mkdir -p "$target/staging/postgres"; exit 0
+      # As a backup taken with umask 077 restores them.
+      mkdir -p "$target/staging/postgres"; echo roles > "$target/staging/postgres/globals.sql"
+      chmod 600 "$target/staging/postgres/globals.sql"; chmod 700 "$target/staging/postgres"; exit 0
     fi
-    if [[ "$args" == *":/dumps:ro"* ]]; then [[ -z "${FAIL_DRILL_DUMPS:-}" ]]; exit; fi
+    if [[ "$args" == *":/dumps:ro"* ]]; then
+      dumps="${args%%:/dumps:ro*}"; dumps="${dumps##* -v }"
+      printf -- '--- DUMPS MODES %s %s\n' "$(stat -c %a "$dumps")" "$(stat -c %a "$dumps/globals.sql")" >> "$STUB_LOG"
+      [[ -z "${FAIL_DRILL_DUMPS:-}" ]]; exit
+    fi
     if [[ "$args" == *" backup "* ]]; then
       staging="$(sed -E 's/.* -v ([^ ]+):\/staging:ro.*/\1/' <<<"$args")"
       rm -rf "$STUB_BASE/uploaded"; cp -r "$staging" "$STUB_BASE/uploaded"
@@ -334,6 +340,8 @@ assert_contains "$log" "restore --tag dev,complete latest --include /staging/pos
 assert_contains "$log" "run --rm -i --network none --user postgres -e DRILL_CHECK -v $base/backups/drill/staging/postgres:/dumps:ro postgres:17.12-alpine" \
   "loads them into the server's Postgres image, with no network"
 [[ "$log" != *quarantine-pgbackrest* ]] || fail "no pgBackRest without point-in-time recovery"
+assert_contains "$log" "--- DUMPS MODES 755 644" "the throwaway Postgres can read the dumps"
+assert_eq "700" "$(stat -c %a "$base/backups")" "the backup folder stays closed"
 assert_contains "$log" "curl -fsS -m 10 -o /dev/null https://status.example.com/drill" "fetches drill_ping_url"
 [[ -f "$base/backups/last-drill" ]] || fail "a passed drill is recorded"
 [[ ! -e "$base/backups/drill" ]] || fail "the restored dumps are removed"

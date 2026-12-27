@@ -1149,6 +1149,9 @@ do_drill() {
     --include /staging/postgres --target /target >&2 \
     || die "drill failed: could not restore the latest backup's dumps"
   [[ -d "${work}/staging/postgres" ]] || die "drill failed: the latest backup has no Postgres dumps"
+  # The throwaway Postgres runs as postgres; the files keep the modes they
+  # were backed up with. $work itself stays closed to everyone but root.
+  chmod -R a+rX "${work}/staging/postgres"
   # The postgres container's own image, so the dumps load into the same
   # Postgres; the pinned one when it is not running.
   image="$(docker inspect -f '{{.Config.Image}}' "$postgres_container" 2>/dev/null \
