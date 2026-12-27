@@ -90,11 +90,21 @@ either, and trusts only a token signed by that app's key.
 The app answers that question at an endpoint of its own, here
 `/api/auth/notify-token`:
 
-- signed in: `200` with a header `X-Notify-Token`, a JWT with `sub` (the
-  person), `app` (`shop`) and `tenant` (or an empty string), valid for at
-  most 60 seconds, signed with a key the app registered with notify
-  (`putKeys`);
+- signed in: `200` with a header `X-Notify-Token`, a JWT signed with a key
+  the app registered with notify (`putKeys`) and these claims:
+  - `sub`: the person;
+  - `app`: the app's name (`shop`);
+  - `tenant`: only if the app has tenants; leave it out otherwise (notify
+    refuses an empty string);
+  - `iat` and `exp`: at most 60 seconds apart (notify refuses a token
+    issued more than 90 seconds ago);
 - not signed in: `401`, and Traefik answers the page with that.
+
+Keep the private key in the app's own secrets file,
+`environments/<env>/apps/<app>.sops.env`, loaded with the preview-safe
+`env_file` above. Never put it in `generated_secrets`, `settings.env` or a
+`${}` in the compose file: those reach PR previews too, and a pull request's
+code could then sign a token for anyone.
 
 Add these labels to the app's backend, next to its own router. Replace
 `<app>` with the app's name and `<port>` with the backend's port, and use the
