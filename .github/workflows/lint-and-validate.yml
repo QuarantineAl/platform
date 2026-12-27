@@ -69,6 +69,7 @@ jobs:
             provisioners/garage.sh
             provisioners/zitadel.sh
             provisioners/backup.sh
+            provisioners/postgres-preview.sh
             scripts/new-app.sh
             scripts/export-core.sh
             scripts/check-core-tree.sh
@@ -103,6 +104,7 @@ jobs:
             tests/test_app_add.sh
             tests/test_export_core.sh
             tests/test_backup_paths.sh
+            tests/test_backup.sh
             tests/test_install_deps.sh
             tests/test_deploy_workflow.sh
             tests/test_repoaccess.sh
