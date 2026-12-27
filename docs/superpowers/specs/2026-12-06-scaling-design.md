@@ -259,6 +259,12 @@ side by side for a short time.
   one-off job that needs longer sets `SET statement_timeout = 0` in its own
   session (Wishora's SQLite-to-Postgres move script, roadmap W-A7, does).
   The guide says so.
+- The limits protect Zitadel only while they add up to less than
+  `max_connections` minus the superuser reserve (97 by default): Zitadel's
+  40 plus 20 per app fits two apps. `quarantine start` warns when they no
+  longer fit; then raise `max_connections` (and memory) or lower limits.
+  Shared apps whose SQL we don't own (n8n, listmonk) keep no statement
+  timeout, and listmonk's pool of 25 gets a limit of 30.
 - Budget the limit from the app's pools: notify needs one `LISTEN`
   connection per notify-api copy plus the API's and pg-boss's pools, so its
   catalog entry sets `db_connection_limit` above the default (notify
