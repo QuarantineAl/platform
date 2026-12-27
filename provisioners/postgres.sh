@@ -194,8 +194,10 @@ BEGIN
     RAISE EXCEPTION 'database ${db_name_lit} is a PR preview''s database: rename the app or remove that preview first';
   END IF;
   -- The same for a preview database whose create stopped before the mark:
-  -- named <owner>_pr_<n> and owned by another role than this app's.
-  IF EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = '${db_name_lit}'
+  -- named <owner>_pr_<n> and owned by another role than this app's. Only
+  -- for a new app (no role yet), so an existing app is never blocked.
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '${db_role_lit}')
+     AND EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = '${db_name_lit}'
              AND pg_catalog.pg_get_userbyid(datdba) <> '${db_role_lit}'
              AND datname ~ ('^' || pg_catalog.pg_get_userbyid(datdba) || '_pr_[1-9][0-9]*\$')
              AND pg_catalog.shobj_description(oid, 'pg_database') IS NULL) THEN
