@@ -5,6 +5,30 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.22.0
+
+### Added
+
+- `deploy-app.yml` and `pr-sandbox-up.yml` have a new input,
+  `package_token`, off by default. With `package_token: true`, an app's
+  image build can install packages from GitHub Packages: it can read the
+  job's GitHub token as the build secret `github_token`, which never lands
+  in the image or the job log. See
+  [Packages from GitHub Packages](docs/site/cli/app-deploy.md#packages-from-github-packages)
+  (#104).
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing.
+
 ## 1.21.0
 
 ### Added

@@ -66,7 +66,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: QuarantineAl/platform/.github/workflows/deploy-app.yml@v1.21.0
+    uses: QuarantineAl/platform/.github/workflows/deploy-app.yml@v1.22.0
     with:
       app: billing
       environment: dev
@@ -116,7 +116,7 @@ Things to know:
 ### Packages from GitHub Packages
 
 GitHub Packages' npm registry asks for a token even for a public package. With
-`package_token: true` (in the platform release after 1.21.0), every image
+`package_token: true` (from platform 1.22.0), every image
 build can read the job's own GitHub token as the build secret
 `github_token`. The caller must grant `packages: read`; the `packages: write`
 above includes it. The package must be public, or give the app's
