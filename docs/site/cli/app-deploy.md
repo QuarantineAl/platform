@@ -88,6 +88,7 @@ only the platform deploy does.
 | `ref` | required | Commit to build and deploy, 40 hex characters (`github.sha`) |
 | `images` | one image at the repository root | JSON list of `{name, context, file, build_args}`. An image is `<image_prefix>/<app>-<name>`, or `<image_prefix>/<app>` when `name` is empty. |
 | `image_prefix` | `ghcr.io/<repository owner, lower case>` | Where images go |
+| `package_token` | `false` | Give the image builds the job's GitHub token as the build secret `github_token` (see [below](#packages-from-github-packages)) |
 | `health_url` | none | Passed as `--health-url` |
 | `wait` | `false` | Passed as `--wait` |
 | `upgrade_tenants` | `false` | Passed as `--tenants` |
@@ -100,8 +101,8 @@ Things to know:
   the app's repository. An app with a backend and a frontend image must pass
   `images`, as above. Every image gets the build argument `BUILD_SHA=<ref>`.
 - **No secrets in `build_args`.** The workflow prints them in the job log
-  (and they stay in the image's history). It has no input for build
-  secrets, so a build that needs a secret cannot get it from this workflow.
+  (and they stay in the image's history). The only secret a build can get
+  is the job's GitHub token, with `package_token`.
 - **Tags.** The app's compose file must read its image tag from
   `<APP>_VERSION` (`billing` → `BILLING_VERSION`, `shop-api` →
   `SHOP_API_VERSION`).
@@ -111,6 +112,36 @@ Things to know:
   `app deploy` exists from 1.8.0, so the server must run 1.8.0 or newer.
 - **Trusted code only.** The runner is root on the server. Never run this
   for a pull request from a fork.
+
+### Packages from GitHub Packages
+
+GitHub Packages' npm registry asks for a token even for a public package. With
+`package_token: true` (in the platform release after 1.21.0), every image
+build can read the job's own GitHub token as the build secret
+`github_token`. The caller must grant `packages: read`; the `packages: write`
+above includes it. The package must be public, or give the app's
+repository access.
+
+1. In the app, an `.npmrc` that names the registry, and no token in it:
+
+   ```ini title=".npmrc"
+   @acme:registry=https://npm.pkg.github.com
+   //npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+   ```
+
+2. In the Dockerfile, mount the secret in the one step that installs:
+
+   ```dockerfile title="Dockerfile"
+   COPY package.json package-lock.json .npmrc ./
+   RUN --mount=type=secret,id=github_token,env=NODE_AUTH_TOKEN,required=true npm ci
+   ```
+
+3. In the caller, add `package_token: true` under `with:`.
+
+The token exists only while that `RUN` runs. It is not in the image, its
+history or the bake file in the job log. Never copy it into an `ARG`, an
+`ENV` or a file. Without `package_token`, a build with `required=true` stops
+with `secret github_token: not found`.
 
 ## Roll back an app
 

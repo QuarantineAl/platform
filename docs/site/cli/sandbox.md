@@ -185,6 +185,7 @@ without the comment.
 | `ref` | up | required | Commit to build, 40 hex characters (`github.event.pull_request.head.sha`) |
 | `images` | up | one image at the repository root | Same format as in [`deploy-app.yml`](app-deploy.md#the-deploy-app-workflow) |
 | `image_prefix` | up | `ghcr.io/<repository owner, lower case>` | Where images go |
+| `package_token` | up | `false` | Same as in [`deploy-app.yml`](app-deploy.md#packages-from-github-packages) |
 | `rebuild_hint` | up | `Rebuilt on every push while the PR is ready for review, with its own empty data.` | The first sentence of the small print under a ready preview. Set it when the caller builds previews only on request, for example `Comment /preview-web to build again.` |
 
 Things to know:
@@ -192,8 +193,8 @@ Things to know:
 - **Images.** The default builds one image from the repository root. An app
   with a backend and a frontend image must pass `images`, as above.
 - **No secrets in `build_args`.** `pr-sandbox-up.yml` prints them in the
-  job log (and they stay in the image's history). It has no input for build
-  secrets, so a build that needs a secret cannot get it from this workflow.
+  job log (and they stay in the image's history). The only secret a build
+  can get is the job's GitHub token, with `package_token`.
 - **The server's release.** The workflows run the `quarantine` command of
   the release the server runs (`/opt/quarantine/core/current`, or
   `/opt/quarantine/repo` in the fork layout). `sandbox` exists from 1.8.0,
