@@ -48,6 +48,14 @@ on:
         required: false
         default: ""
         type: string
+      package_token:
+        description: >-
+          Give the image builds the job's GitHub token as the build secret
+          github_token, to install packages from GitHub Packages. A
+          Dockerfile gets it only in a RUN that mounts it.
+        required: false
+        default: false
+        type: boolean
       rebuild_hint:
         description: >-
           The first sentence of the small print under a ready preview: when it
@@ -120,12 +128,15 @@ jobs:
             pr-${{ inputs.pr_number }}
             ${{ inputs.ref }}
           BUILD_SHA: ${{ inputs.ref }}
+          # Empty unless asked for. The bake file names it, never its value.
+          PACKAGE_TOKEN: ${{ inputs.package_token && secrets.GITHUB_TOKEN || '' }}
         run: |
           set -euo pipefail
           prefix="${PREFIX:-ghcr.io/${OWNER,,}}"
           bake="${RUNNER_TEMP}/bake.json"
           jq -n --argjson images "$IMAGES" --arg app "$APP" --arg prefix "$prefix" \
-                --arg sha "$BUILD_SHA" --arg tags "$TAGS" '
+                --arg sha "$BUILD_SHA" --arg tags "$TAGS" \
+                --argjson token "$([[ -n "$PACKAGE_TOKEN" ]] && echo true || echo false)" '
             def target: (.name // "") | if . == "" then "app" else . end;
             def repo: $prefix + "/" + $app + ((.name // "") | if . == "" then "" else "-" + . end);
             ($tags | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $t
@@ -133,12 +144,12 @@ jobs:
                 group: { default: { targets: [ $images[] | target ] } },
                 target: ( [ $images[] | {
                   key: target,
-                  value: {
+                  value: ({
                     context: ("app/" + (.context // ".")),
                     dockerfile: (.file // "Dockerfile"),
                     args: ({ BUILD_SHA: $sha } + (.build_args // {})),
                     tags: [ repo as $r | $t[] | $r + ":" + . ]
-                  }
+                  } + (if $token then { secret: ["id=github_token,env=PACKAGE_TOKEN"] } else {} end))
                 } ] | from_entries )
               }' > "$bake"
           echo "::group::bake file"; cat "$bake"; echo "::endgroup::"

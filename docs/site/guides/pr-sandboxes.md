@@ -80,7 +80,7 @@ Requirements on the app:
 ## What pr-sandbox-up.yml does
 
 Inputs: `app`, `environment`, `pr_number`, `ref` (all required), and
-`images` and `image_prefix` (optional; see
+`images`, `image_prefix` and `package_token` (optional; see
 [`quarantine sandbox`](../cli/sandbox.md#the-pr-sandbox-workflows)).
 
 ```mermaid

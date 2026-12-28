@@ -58,3 +58,40 @@ assert_eq '${{ inputs.rebuild_hint }}' \
   "the comment step gets rebuild_hint through its environment"
 assert_eq 1 "$(grep -c 'inputs\.rebuild_hint' "$up")" "rebuild_hint is read in that one place only, never in a script"
 assert_contains "$(cat "$up")" '`<sub>${hint} Removed when the PR closes.' "the ready comment starts its small print with the hint"
+
+# package_token: opt-in, the token reaches a build only as a build secret.
+# Runs each workflow's own build script with a stand-in for docker.
+tmp="$HARNESS_TMP/build"
+mkdir -p "$tmp/bin"
+printf '#!/usr/bin/env bash\necho "docker $*"\n' > "$tmp/bin/docker"
+chmod +x "$tmp/bin/docker"
+build_script() { # <workflow>
+  yq '.jobs[].steps[] | select(.name == "Build and push images") | .run' "$wf/$1.yml"
+}
+run_build() { # <workflow> <token>; prints the job log, leaves bake.json
+  # The script uses ${OWNER,,}, which macOS's bash 3 lacks: give a prefix.
+  build_script "$1" > "$tmp/build.sh"
+  env PATH="$tmp/bin:$PATH" RUNNER_TEMP="$tmp" APP=shop PREFIX=ghcr.io/acme OWNER=acme \
+    IMAGES='[{"name":"api","context":"api"},{"name":"web","context":"web"}]' \
+    TAGS=dev BUILD_SHA=abc PACKAGE_TOKEN="$2" bash "$tmp/build.sh" 2>&1
+}
+for name in deploy-app pr-sandbox-up; do
+  f="$wf/$name.yml"
+  assert_eq "false" "$(yq '.on.workflow_call.inputs.package_token.default' "$f")" "$name: package_token is off by default"
+  assert_eq '${{ inputs.package_token && secrets.GITHUB_TOKEN || '"''"' }}' \
+    "$(yq '.jobs[].steps[] | select(.name == "Build and push images") | .env.PACKAGE_TOKEN' "$f")" \
+    "$name: the build step gets the token only when asked"
+
+  log="$(run_build "$name" "")" || fail "$name: the build script runs without a token"
+  assert_eq "null null" "$(jq -r '[.target.api.secret, .target.web.secret] | map(tostring) | join(" ")' "$tmp/bake.json")" \
+    "$name: no build secret by default"
+
+  log="$(run_build "$name" "s3cret-token")" || fail "$name: the build script runs with a token"
+  for t in api web; do
+    assert_eq "id=github_token,env=PACKAGE_TOKEN" "$(jq -r ".target.$t.secret // [] | join(\" \")" "$tmp/bake.json")" \
+      "$name: image $t gets the build secret github_token"
+  done
+  if grep -q 's3cret-token' "$tmp/bake.json" || [[ "$log" == *s3cret-token* ]]; then
+    fail "$name puts the token in the bake file or the job's log"
+  fi
+done
