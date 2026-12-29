@@ -5,6 +5,34 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.23.0
+
+### Added
+
+- notify can send push notifications to phones, through Expo. Nothing is
+  sent until you save an Expo access token as `NOTIFY_EXPO_ACCESS_TOKEN` in
+  `environments/<env>/apps/notify.sops.env`, which only `notify-worker`
+  reads. See
+  [Send pushes to phones](docs/site/guides/apps/notifications.md#send-pushes-to-phones)
+  (#106).
+
+### Changed
+
+- notify is pinned at 0.3.0 (from 0.1.0). Its database gets two new tables
+  at start (#106).
+- `notify-worker` is on the `edge` network too, so it can reach Expo.
+  Nothing is routed to it (#106).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing, unless your `manifest.yaml` sets a `version` for `notify`. Then
+change it to `0.3.0` in the same pull request as this upgrade, so that both
+notify containers move together and pushes can work.
+
 ## 1.22.0
 
 ### Added
