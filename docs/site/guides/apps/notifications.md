@@ -139,6 +139,46 @@ Keep `compress` and `retry` middlewares off this router: the stream at
 `/v1/me/stream` must not be held back or repeated
 ([Live updates](live-updates.md#labels)).
 
+## Send pushes to phones
+
+notify can also push to the phones of an app's people, through
+[Expo's push service](https://docs.expo.dev/push-notifications/overview/).
+It needs notify 0.3.0 or newer and an Expo access token. Without the token
+the inbox works as before and no push is sent.
+
+**1. Create the token** on [expo.dev](https://expo.dev), in the account that
+owns the app, under Account settings, Access tokens. Use a robot user, not
+your own token: yours can do everything you can. Give the robot the lowest
+role that still sends. Expo's documentation does not say which one that is,
+so start low and raise it if the worker's log says that pushes failed.
+
+**2. Save it** as `NOTIFY_EXPO_ACCESS_TOKEN` in notify's own
+[secrets file](../secrets.md#secrets-you-supply-for-one-app). Only
+`notify-worker` reads it, and PR previews never do. Do not put it in
+`settings.env`, which is not encrypted.
+
+```bash title="dev server"
+cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo
+mkdir -p environments/dev/apps
+SOPS_AGE_KEY_FILE=/opt/quarantine/keys/age-dev.txt sops --config .sops.yaml \
+  --input-type dotenv --output-type dotenv environments/dev/apps/notify.sops.env
+quarantine start
+```
+
+In the editor that opens, write one line, `NOTIFY_EXPO_ACCESS_TOKEN=` and the
+token, without quotes. Commit `notify.sops.env` (it is encrypted) through a
+pull request.
+
+**3. Check it.** The worker says at start when it has no token:
+
+```bash title="dev server: prints nothing once pushes are on"
+docker logs quarantine-notify-worker 2>&1 | grep 'pushes are off' | tail -1
+```
+
+The app then registers each phone with
+`PUT /api/notify/v1/me/devices/<installation id>`, and turns push on for the
+types that should send one (`channels.push` and a `push` text).
+
 ## PR previews
 
 A [PR preview](../pr-sandboxes.md) never reaches notify as the app. Its

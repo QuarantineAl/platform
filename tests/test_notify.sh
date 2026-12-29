@@ -4,7 +4,8 @@
 #   - the labels, rendered for an app and for its PR preview: names follow
 #     ${SUBDOMAIN}, only /api/notify/v1/me goes to notify, the app is asked
 #     first, and the cookie and bearer token never reach notify;
-#   - notify's own compose file: one public route, /v1/unsubscribe.
+#   - notify's own compose file: one public route, /v1/unsubscribe; only the
+#     worker gets the organization's notify.env, and starts without one.
 # shellcheck source=tests/helpers.sh
 source "$(dirname "$0")/helpers.sh"
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -89,5 +90,24 @@ assert_eq "traefik.http.routers.notify-unsubscribe.rule=Host(\`notify.\${DOMAIN}
   "$(yq '.services["notify-api"].labels[] | select(test("routers.notify-unsubscribe.rule"))' "$compose")" \
   "its only public route is /v1/unsubscribe"
 assert_eq "" "$(yq '.services["notify-worker"].labels // [] | .[]' "$compose")" "the worker has no route"
-assert_eq "db" "$(yq '.services["notify-worker"].networks[]' "$compose" | xargs)" "the worker is on the database network only"
+assert_eq "edge db" "$(yq '.services["notify-worker"].networks[]' "$compose" | xargs)" \
+  "the worker reaches the internet (Expo) and the database"
 assert_eq "api worker" "$(yq '.services[].environment.ROLE' "$compose" | xargs)" "one image, two roles"
+
+# environments/<env>/apps/notify.env, decrypted by `quarantine start`, holds
+# the Expo token. It is in the organization's repository, not next to this
+# compose file, so the path starts at QUARANTINE_REPO, which the CLI exports.
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  org="$HARNESS_TMP/org"
+  mkdir -p "$org/environments/dev/apps"
+  # The token that <service> gets.
+  token_of() {
+    env -i PATH="$PATH" HOME="$HOME" QUARANTINE_REPO="$org" QUARANTINE_ENV=dev \
+      docker compose --env-file "$root/tests/fixtures/ci.env" --profile notify -f "$compose" config --format json 2>/dev/null \
+      | yq -p json ".services[\"$1\"].environment.NOTIFY_EXPO_ACCESS_TOKEN // \"none\""
+  }
+  assert_eq "none" "$(token_of notify-worker)" "with no notify.env the worker still starts, without a token"
+  printf 'NOTIFY_EXPO_ACCESS_TOKEN=dummy-expo-token\n' > "$org/environments/dev/apps/notify.env"
+  assert_eq "dummy-expo-token" "$(token_of notify-worker)" "the worker gets the Expo token from the organization's notify.env"
+  assert_eq "none" "$(token_of notify-api)" "notify-api, which never sends, does not get it"
+fi
