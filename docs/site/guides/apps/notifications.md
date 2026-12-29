@@ -34,7 +34,7 @@ Who reaches what:
 |---|---|---|
 | Your app's backend | `http://quarantine-notify-api:3000/v1/...` | the internal network, with its machine user's token |
 | Your app's people | `https://<app's host>/api/notify/v1/me/...` | the app's own host; the app says who is asking (below) |
-| Anyone | `https://notify.<domain>/v1/unsubscribe` | links in emails, once notify sends email |
+| Anyone | `https://notify.<domain>/v1/unsubscribe` | the unsubscribe links in emails |
 
 ## Let an app publish
 
@@ -94,6 +94,8 @@ The app answers that question at an endpoint of its own, here
   the app registered with notify (`putKeys`) and these claims:
   - `sub`: the person;
   - `app`: the app's name (`shop`);
+  - `email`: the person's confirmed address, only if the app wants notify to
+    send emails ([below](#send-a-daily-email)); never one nobody confirmed;
   - `tenant`: only if the app has tenants; leave it out otherwise (notify
     refuses an empty string);
   - `iat` and `exp`: at most 60 seconds apart (notify refuses a token
@@ -178,6 +180,42 @@ docker logs quarantine-notify-worker 2>&1 | grep 'pushes are off' | tail -1
 The app then registers each phone with
 `PUT /api/notify/v1/me/devices/<installation id>`, and turns push on for the
 types that should send one (`channels.push` and a `push` text).
+
+## Send a daily email
+
+notify can email people what they have not read: one email a day at most,
+with what has been unread for four hours, and nothing when they have read it
+all. Each email has an unsubscribe link that works without signing in. It
+needs notify 0.4.0 or newer and a mail account that speaks SMTP. Without one
+the inbox works as before and no email is sent.
+
+**1. Save the mail account** in notify's own secrets file, the same way as
+the Expo token above, one setting per line and without quotes:
+
+```bash title="environments/dev/apps/notify.sops.env (in the editor)"
+NOTIFY_SMTP_HOST=smtp.example.com
+NOTIFY_SMTP_PORT=587
+NOTIFY_SMTP_USER=notifications@example.com
+NOTIFY_SMTP_PASSWORD=<the account's password>
+NOTIFY_SMTP_FROM=notifications@example.com
+```
+
+The connection is always encrypted: from the start on port 465, and with
+STARTTLS on any other. Run `quarantine start` and commit the file through a
+pull request. The worker says at start when it has no mail server:
+
+```bash title="dev server: prints nothing once emails are on"
+docker logs quarantine-notify-worker 2>&1 | grep 'emails are off' | tail -1
+```
+
+**2. Let the app ask for it.** The app registers its name, address and the
+email's words with its types, sets `channels.email` to `digest` on the types
+that belong in it, and puts the claim `email` in the token above. notify
+remembers a person's address when they read their notifications, so nobody
+is emailed before their next visit.
+
+People change the same choice in the app with `GET` and `PUT` on
+`/api/notify/v1/me/preferences`.
 
 ## PR previews
 
