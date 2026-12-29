@@ -91,8 +91,14 @@ assert_eq "traefik.http.routers.notify-unsubscribe.rule=Host(\`notify.\${DOMAIN}
   "its only public route is /v1/unsubscribe"
 assert_eq "" "$(yq '.services["notify-worker"].labels // [] | .[]' "$compose")" "the worker has no route"
 assert_eq "edge db" "$(yq '.services["notify-worker"].networks[]' "$compose" | xargs)" \
-  "the worker reaches the internet (Expo) and the database"
+  "the worker reaches the internet (Expo, the mail server) and the database"
 assert_eq "api worker" "$(yq '.services[].environment.ROLE' "$compose" | xargs)" "one image, two roles"
+
+# The worker signs the unsubscribe links in its emails, notify-api checks them.
+assert_eq "1" "$(yq '[.services[].environment.NOTIFY_UNSUBSCRIBE_SECRET] | unique | length' "$compose")" \
+  "both containers get the same unsubscribe secret"
+assert_eq "https://notify.\${DOMAIN}" "$(yq '.services["notify-worker"].environment.NOTIFY_PUBLIC_URL' "$compose")" \
+  "the links go to the host of the public route"
 
 # environments/<env>/apps/notify.env, decrypted by `quarantine start`, holds
 # the Expo token. It is in the organization's repository, not next to this

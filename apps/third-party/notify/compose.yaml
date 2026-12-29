@@ -5,7 +5,8 @@
 # an inbox per person, with a live unread count over SSE. One image, two
 # containers: notify-api (ROLE=api) answers HTTP, notify-worker
 # (ROLE=worker) fans events out to their recipients, sends pushes to phones
-# through Expo, and prunes old rows.
+# through Expo, emails people what they have not read (once a day at most),
+# and prunes old rows.
 #
 # needs_db: true. Database and role "notify" on the shared Postgres, password
 # from generated_secrets (DATABASE_PASSWORD_NOTIFY). Both containers run the
@@ -29,8 +30,7 @@
 #     docs/site/guides/apps/notifications.md: the app says who is asking
 #     (ForwardAuth), and Traefik removes the cookie and the bearer token;
 #   - the only public route on notify.${DOMAIN} is /v1/unsubscribe, for the
-#     links in emails (email comes in a later notify release; until then
-#     the route answers 404).
+#     links in emails.
 #
 # Set by hand, in environments/<env>/settings.env (not secret: app names
 # and Zitadel user ids):
@@ -40,14 +40,17 @@
 # (`quarantine start` decrypts it to notify.env):
 #   NOTIFY_EXPO_ACCESS_TOKEN   sends pushes to phones; without it notify
 #                              sends none
+#   NOTIFY_SMTP_HOST, _PORT, _USER, _PASSWORD, _FROM
+#                              the mail account emails go out through;
+#                              without a host notify sends none
 # notify has no PR previews: it is a catalog app, deployed only from here.
 #
-# PIN CHECKPOINT: ghcr.io/quarantineal/notify:0.3.0 (public, 2026-12-29).
+# PIN CHECKPOINT: ghcr.io/quarantineal/notify:0.4.0 (public, 2026-12-29).
 # Set NOTIFY_VERSION in manifest.yaml to take another.
 
 services:
   notify-api:
-    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.3.0}
+    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.4.0}
     container_name: quarantine-notify-api
     restart: unless-stopped
     profiles: [notify]
@@ -114,7 +117,7 @@ services:
       - traefik.http.routers.notify-unsubscribe.service=notify-api
 
   notify-worker:
-    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.3.0}
+    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.4.0}
     container_name: quarantine-notify-worker
     restart: unless-stopped
     profiles: [notify]
@@ -137,13 +140,17 @@ services:
       DATABASE_USER: notify
       DATABASE_PASSWORD: ${DATABASE_PASSWORD_NOTIFY}
       DATABASE_POOL_MAX: 10
+      # For the unsubscribe links in emails: notify-api's public route, and
+      # the secret it checks them with. Unused without a mail account.
+      NOTIFY_PUBLIC_URL: https://notify.${DOMAIN}
+      NOTIFY_UNSUBSCRIBE_SECRET: ${NOTIFY_UNSUBSCRIBE_SECRET}
     env_file:
       # A full path: this file may sit in the core's folder, away from the
       # organization's environments/. The CLI exports QUARANTINE_REPO.
       - path: ${QUARANTINE_REPO:-}/environments/${QUARANTINE_ENV:-}/apps/notify.env
         required: false
     networks:
-      # edge: the way out to Expo. The worker has no Traefik labels, so
+      # edge: the way out to Expo and the mail server. The worker has no Traefik labels, so
       # nothing is routed to it.
       - edge
       - db
