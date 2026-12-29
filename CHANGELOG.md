@@ -5,6 +5,33 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.24.0
+
+### Added
+
+- notify can send people one email a day with what they have not read.
+  Nothing is sent until you save a mail account (`NOTIFY_SMTP_HOST` and the
+  settings next to it) in `environments/<env>/apps/notify.sops.env`, and an
+  app asks for the email. See
+  [Send a daily email](docs/site/guides/apps/notifications.md#send-a-daily-email)
+  (#108).
+
+### Changed
+
+- notify is pinned at 0.4.0 (from 0.3.0). Its database gets three new
+  tables and a few new columns at start (#108).
+- `notify-worker` gets notify's public address and the secret that signs
+  the unsubscribe links, the same one `notify-api` has (#108).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing, unless your `manifest.yaml` sets a `version` for `notify`. Then
+change it to `0.4.0` in the same pull request as this upgrade.
+
 ## 1.23.0
 
 ### Added
