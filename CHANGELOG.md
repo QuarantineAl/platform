@@ -5,6 +5,39 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.27.0
+
+### Added
+
+- The panel: a web page at `panel.<domain>` that shows every server of the
+  organization as a live map. New apps `panel` and `panel-agent`, both off
+  until you add them. It only looks; nothing can be changed from it. See
+  [The panel](docs/site/guides/panel.md) (#116).
+- `quarantine panel install`, `join`, `leave`, `list` and `access`: this
+  server's side of it. See [quarantine panel](docs/site/cli/panel.md).
+- `quarantine status --json`: every component of the environment, what the
+  configuration wants, and what Docker has (#116).
+- Settings `PANEL_ORG_TITLE` and `PANEL_ORG_LOGO_URL`.
+- Optional catalog fields `title`, `summary` and `category` for your own
+  apps in `catalog.org.yaml`: how the panel shows them.
+
+### Changed
+
+Nothing.
+
+### Removed
+
+Nothing.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing, unless you want the panel: then follow
+[Turn it on](docs/site/guides/panel.md#turn-it-on).
+
 ## 1.26.0
 
 ### Added
