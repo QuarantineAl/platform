@@ -103,8 +103,8 @@ their people are missing that news. *Retry* sends one again, and *Discard*
 deletes it, which can't be undone. A retried event that is more than an hour old
 still comes to the bell and, if its type goes in the daily email and it stays
 unread, to that email. Only phones stay quiet. One that was only a push can then
-only be discarded. *Retry all* and *Discard all* work in steps: if you close or
-reload the browser tab meanwhile, they stop after the step under way. *Find a
+only be discarded. *Retry all* and *Discard all* work in steps: if you leave the
+page or change the filters meanwhile, they stop after the step under way. *Find a
 person* shows what notify did for one person of an app: choose the app, then
 enter their id or email address. It covers 30 days and never shows the text of
 a message. The history records that someone was looked up, but not who it was.
