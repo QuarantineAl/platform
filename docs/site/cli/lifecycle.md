@@ -179,8 +179,8 @@ The `variable is not set` warnings come from apps in the compose graph that are
 not in this environment's manifest (here n8n); they are harmless.
 
 `quarantine status --json` prints one line of JSON instead: every platform
-service and catalog app, whether `manifest.yaml` wants it, and its containers
-(stopped ones too), with the server's memory and disk. The web panel reads
+service and catalog app, whether `manifest.yaml` wants it, the services it
+should have, and its containers (stopped ones too), with the server's memory and disk. The web panel reads
 it. It holds no secrets and no environment variables. When Docker does not
 answer, it prints nothing and exits with an error.
 

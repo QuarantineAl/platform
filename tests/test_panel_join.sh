@@ -18,6 +18,9 @@ test_panel_join_local() {
   assert_contains "$(grep '^curl' "$CALLS")" "http://172.18.0.9:8080/agent/v1/join" "asks the container"
   assert_eq "[{\"id\":\"$ID\",\"panel\":\"https://panel.dev.example.test\",\"url\":\"http://quarantine-panel:8080\",\"token\":\"$TOKEN\"}]" "$(pj .)" "entry"
   assert_eq 640 "$(mode "$file")" "file mode"
+  assert_contains "$(cat "$CALLS")" "chgrp quarantine-panel $QUARANTINE_PANEL_DIR/.panels.json" "the agent's group can read it"
+  assert_contains "$(grep -B99 '^curl' "$CALLS")" "flock -w 5 9" "locked before the code is used"
+  assert_contains "$(grep '^docker' "$CALLS")" ".State.Running" "only a running panel"
   assert_eq "{\"code\":\"$CODE\",\"environment\":\"dev\",\"domain\":\"dev.example.test\"}" "$(cat "$CURL_BODY")" "body"
 }
 
@@ -34,6 +37,7 @@ test_panel_join_remote() {
   local out; out="$(join https://panel.example.test/)" || fail "join: $out"
   assert_eq '"https://panel.example.test"' "$(pj '.[0].url')" "url without the slash"
   assert_contains "$(grep '^curl' "$CALLS")" "https://panel.example.test/agent/v1/join" "asks the panel"
+  assert_contains "$(grep '^curl' "$CALLS")" "--proto =https" "https only"
   [[ "$(grep '^curl' "$CALLS")" != *" -L"* && "$(grep '^curl' "$CALLS")" != *--location* ]] || fail "follows redirects"
 }
 

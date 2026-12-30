@@ -91,7 +91,7 @@ Throwaway: the real page is written fresh from what is approved here. Load `ui-s
  "host":{"memory_total":0,"memory_available":0,"disk_total":0,"disk_available":0},
  "components":[{"name":"uptime-kuma","title":"Uptime Kuma","summary":"…","category":"tools",
    "wanted":true,"always_on":false,"version":"","url":"https://status.dev.example.test",
-   "needs":["zitadel"],"interface_up":null,
+   "needs":["zitadel"],"services":["uptime-kuma","oauth2-proxy-uptime-kuma"],"interface_up":null,
    "containers":[{"service":"uptime-kuma","state":"running","health":"healthy",
      "exit_code":0,"restart":"unless-stopped","started_at":"…","finished_at":"…"}]}]}
 ```
@@ -102,7 +102,7 @@ Throwaway: the real page is written fresh from what is approved here. Load `ui-s
 - `needs`: `needs_db` → `postgres`, `needs_oidc` → `zitadel`, `needs_bucket` → `garage`. `url` only when the catalog entry has a subdomain.
 - `title` falls back to the name with hyphens as spaces and a capital first letter; `summary` to `""` (never to `notes`, which is long).
 
-- [ ] **Step 1: Write failing tests** with a fake `docker` that prints a fixture for `ps` and `inspect`:
+- [x] **Step 1: Write failing tests** with a fake `docker` that prints a fixture for `ps` and `inspect`:
   - `test_wanted_and_real`: an app in the manifest and running → `wanted` true with its container; an app only in the catalog → `wanted` false, `containers` `[]`.
   - `test_stopped_containers_are_listed`: an exited container appears with `exit_code` 1.
   - `test_signoz_is_one_component`: with `observability: true`, `signoz` holds containers of both compose files, including the finished migrator with `exit_code` 0 and `restart` `on-failure`.
@@ -110,11 +110,11 @@ Throwaway: the real page is written fresh from what is approved here. Load `ui-s
   - `test_docker_down`: `docker ps` fails → non-zero exit, nothing on stdout.
   - `test_every_component_file_exists`: each `compose_paths` entry exists, and every path in `infra/components.txt` except redis is covered.
   - `test_plain_status_unchanged`: without `--json`, `docker compose … ps` is called as before.
-- [ ] **Step 2: Run** `bash tests/test_status_json.sh`. Expected: fails, `status_json` is missing.
-- [ ] **Step 3: Implement.** Pass values to `yq` through the environment, as `_vpn_api_error` does. Read `access` from `${PANEL_DIR}/access`, `org_title` from `PANEL_ORG_TITLE` in `settings.env`.
-- [ ] **Step 4: Add `title`, `summary` and `category`** to the ten entries in `catalog.yaml`. Summaries: one plain sentence, at most 90 characters. `garage` is `shared`.
-- [ ] **Step 5: Run** the file and `bash tests/run.sh`. Expected: pass.
-- [ ] **Step 6: Commit** `feat(status): machine-readable status`.
+- [x] **Step 2: Run** `bash tests/test_status_json.sh`. Expected: fails, `status_json` is missing.
+- [x] **Step 3: Implement.** Pass values to `yq` through the environment, as `_vpn_api_error` does. Read `access` from `${PANEL_DIR}/access`, `org_title` from `PANEL_ORG_TITLE` in `settings.env`.
+- [x] **Step 4: Add `title`, `summary` and `category`** to the ten entries in `catalog.yaml`. Summaries: one plain sentence, at most 90 characters. `garage` is `shared`.
+- [x] **Step 5: Run** the file and `bash tests/run.sh`. Expected: pass.
+- [x] **Step 6: Commit** `feat(status): machine-readable status`.
 
 ### Task 3: `quarantine panel install`, `access` and `api`
 
@@ -126,11 +126,11 @@ Throwaway: the real page is written fresh from what is approved here. Load `ui-s
 
 Copy the shape of `vpn_install`, `vpn_api` and the two VPN units: one line in (at most 65536 bytes), one line out, everything else to stderr. `RuntimeMaxSec=20`. In a container, refuse all of them, as `vpn install|api` do.
 
-- [ ] **Step 1: Write failing tests.** API: status answers one JSON line; `not json`, an empty line, two objects, a 70000-byte line and `{"op":"nope"}` each give `ok:false` with the right code; a failing `status_json` gives `internal` and no partial output. Install: a second run changes nothing; a group with another GID dies with the `groupmod` hint; folder and file modes. Access: default `view`; `manage` is stored; `admin` is refused.
-- [ ] **Step 2: Run** both files. Expected: fail, unknown command `panel`.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** both files and `bash tests/run.sh`. Expected: pass.
-- [ ] **Step 5: Commit** `feat(panel): local status API and access level`.
+- [x] **Step 1: Write failing tests.** API: status answers one JSON line; `not json`, an empty line, two objects, a 70000-byte line and `{"op":"nope"}` each give `ok:false` with the right code; a failing `status_json` gives `internal` and no partial output. Install: a second run changes nothing; a group with another GID dies with the `groupmod` hint; folder and file modes. Access: default `view`; `manage` is stored; `admin` is refused.
+- [x] **Step 2: Run** both files. Expected: fail, unknown command `panel`.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** both files and `bash tests/run.sh`. Expected: pass.
+- [x] **Step 5: Commit** `feat(panel): local status API and access level`.
 
 ### Task 4: `quarantine panel join`, `leave` and `list`
 
@@ -147,11 +147,11 @@ Rules:
 - Joining the same panel again replaces its entry. `leave <URL>` removes it. `list` prints panel URLs, never tokens.
 - Both take a lock on `${PANEL_DIR}/.lock` for 5 seconds.
 
-- [ ] **Step 1: Write failing tests** with a fake `curl` that records its input: local join stores the internal URL; remote join on `dev` stores the https URL; remote join on `prod` dies and `curl` is not called; `http://` remote is refused; 403 gives `the code is wrong, used or expired` and leaves the file unchanged; joining twice keeps one entry; two different panels keep two; the code and token appear in neither the arguments of `curl` nor the output; file mode 0640.
-- [ ] **Step 2: Run** it. Expected: fail.
-- [ ] **Step 3: Implement.** Send the body to `curl` on stdin (`--data-binary @-`), `--max-time 10`, no redirects.
-- [ ] **Step 4: Run** it and `bash tests/run.sh`. Expected: pass.
-- [ ] **Step 5: Commit** `feat(panel): join and leave a panel`.
+- [x] **Step 1: Write failing tests** with a fake `curl` that records its input: local join stores the internal URL; remote join on `dev` stores the https URL; remote join on `prod` dies and `curl` is not called; `http://` remote is refused; 403 gives `the code is wrong, used or expired` and leaves the file unchanged; joining twice keeps one entry; two different panels keep two; the code and token appear in neither the arguments of `curl` nor the output; file mode 0640.
+- [x] **Step 2: Run** it. Expected: fail.
+- [x] **Step 3: Implement.** Send the body to `curl` on stdin (`--data-binary @-`), `--max-time 10`, no redirects.
+- [x] **Step 4: Run** it and `bash tests/run.sh`. Expected: pass.
+- [x] **Step 5: Commit** `feat(panel): join and leave a panel`.
 
 ---
 
@@ -192,6 +192,7 @@ Agent settings: `PANEL_API_SOCKET` (default `/run/quarantine-panel/api.sock`), `
   - one `unhealthy`, `restarting`, `paused` or `dead` → `attention`, even if another is starting;
   - exited 0 with `restart` `no` or `on-failure` → ignored; exited 1 → `attention`; exited 0 with `unless-stopped` → `attention`;
   - **only** finished containers and nothing running → `attention`;
+  - wanted with some containers, but a name in `services` has none → `attention`, naming it;
   - wanted without containers → `not-started`; not wanted with one running → `unexpected`; not wanted with none, or only stopped ones → `off`;
   - `runner` with no running container: finished 60 s ago → `running`; 121 s ago → `attention`;
   - `vpn`: gateway running and `interface_up` false → `attention`; not wanted but the interface up → `unexpected`.

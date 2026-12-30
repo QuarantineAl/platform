@@ -45,6 +45,8 @@ test_panel_api_failures() {
   out="$(QUARANTINE_CONFIG_FILE="$d/none.yaml" api '{"op":"status"}')"
   one_line "$out" "no config"
   assert_eq internal "$(field "$out" .code)" "no config"
+  out="$(printf '{"op":"status"}\n' | QUARANTINE_CONFIG_FILE="$d/none.yaml" "$q" panel api 2>&1 >/dev/null)"
+  assert_contains "$out" "no config at" "the journal says why"
 }
 
 test_panel_api_in_container() {

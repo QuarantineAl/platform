@@ -44,7 +44,6 @@ cp "$root"/lib/*.sh "$repo/lib/"
 cp -R "$root/infra" "$root/apps" "$repo/"
 cp "$root/catalog.yaml" "$root/defaults.env" "$root/VERSION" "$repo/"
 [[ -f "$root/components.yaml" ]] && cp "$root/components.yaml" "$repo/"
-printf 'MemTotal:       16000 kB\nMemFree: 1 kB\nMemAvailable:    4000 kB\n' > "$d/host/proc/meminfo"
 export QUARANTINE_CONFIG_FILE="$d/quarantine.yaml"
 printf 'repo: %s\nenv: dev\ndomain: example.test\nemail: ops@example.test\n' "$repo" > "$QUARANTINE_CONFIG_FILE"
 q="$repo/bin/quarantine"
@@ -56,6 +55,7 @@ c() {
     "$1" "${6:-False}" "$2" "${3:-}" "${4:-0}" "${5:-unless-stopped}" >> "$FIXTURE"
 }
 fresh() {
+  printf 'MemTotal:       16000 kB\nMemFree: 1 kB\nMemAvailable:    4000 kB\n' > "$d/host/proc/meminfo"
   : > "$FIXTURE"; : > "$CALLS"
   QUARANTINE_PANEL_DIR="$(mktemp -d "$d/panel.XXXXXX")"
   : > "$repo/catalog.org.yaml"; : > "$repo/quarantine.yaml"; : > "$repo/environments/dev/settings.env"
@@ -149,6 +149,10 @@ test_status_no_env_leaks() {
   local out; out="$("$q" status --json 2>&1)"
   [[ "$out" == *'"components"'* ]] || fail "no report: $out"
   [[ "$out" != *hunter2* && "$out" != *SECRET_X* ]] || fail "a container's environment is in the output"
+  # The fake cannot run a template, so check what Docker is asked for: these
+  # fields and nothing else.
+  local asked; asked="$(grep 'docker inspect' "$CALLS" | grep -oE '\.(Config|State|HostConfig|NetworkSettings|Mounts|Args|Path|Name)[A-Za-z.]*' | sort -u | tr '\n' ' ')"
+  assert_eq ".Config.Labels .HostConfig.RestartPolicy.Name .State.ExitCode .State.FinishedAt .State.Health .State.Health.Status .State.StartedAt .State.Status " "$asked" "the fields asked for"
 }
 
 test_status_docker_down() {
@@ -192,6 +196,82 @@ YAML
   assert_eq 'A "quoted" <b>line</b>' "$(printf '%s' "$out" | yq -p json -r '.components[] | select(.name == "my-app") | .summary')" "summary"
   assert_eq 'Quali & Söhne "AG"' "$(printf '%s' "$out" | yq -p json -r .org_title)" "org title"
   assert_eq '[]' "$(comp "$out" not-there .containers)" "a missing compose file does not stop the report"
+}
+
+# A container that was never made, or was removed, is not in Docker's list.
+# The report says what should be there, so it can be missed.
+test_status_expected_services() {
+  fresh
+  c zitadel-api running healthy
+  local out; out="$(status)"
+  assert_eq '["zitadel-api","zitadel-login"]' "$(comp "$out" zitadel .services)" "zitadel's services"
+  assert_eq '["zitadel-api"]' "$(comp "$out" zitadel '[.containers[].service]')" "only one exists"
+  mkdir -p "$repo/apps/first-party/multi"
+  printf 'services:\n  multi: {image: x, profiles: [multi]}\n  multi-tool: {image: x, profiles: [by-hand]}\n  multi-db: {image: x}\n' > "$repo/apps/first-party/multi/compose.yaml"
+  printf 'apps:\n  - {name: multi, kind: app, compose_path: apps/first-party/multi/compose.yaml}\n' > "$repo/catalog.org.yaml"
+  printf 'apps: [{name: multi}]\n' > "$manifest"
+  assert_eq '["multi","multi-db"]' "$(comp "$(status)" multi .services)" "a service that start never starts is not expected"
+}
+
+# overrides/<app name>.yaml, as lib/assemble.sh reads them.
+test_status_overrides() {
+  fresh
+  mkdir -p "$repo/apps/first-party/shop" "$repo/environments/dev/overrides"
+  printf 'services:\n  shop: {image: x}\n' > "$repo/apps/first-party/shop/compose.yaml"
+  printf 'apps:\n  - {name: webshop, kind: app, compose_path: apps/first-party/shop/compose.yaml}\n' > "$repo/catalog.org.yaml"
+  printf 'apps: [{name: webshop}, {name: garage}]\n' > "$manifest"
+  printf 'services:\n  shop-worker: {image: x}\n' > "$repo/environments/dev/overrides/webshop.yaml"
+  printf 'services:\n  postgres: {mem_limit: 1g}\n' > "$repo/environments/dev/overrides/garage.yaml"
+  printf 'services:\n  extra-ui: {image: x}\n' > "$repo/environments/dev/overrides/garage-ui.yaml"
+  c shop running healthy
+  c shop-worker exited "" 1
+  c postgres running healthy
+  local out; out="$(status)"
+  assert_eq '["shop","shop-worker"]' "$(comp "$out" webshop '[.containers[].service]')" "found by the app's name"
+  assert_eq '["postgres"]' "$(comp "$out" postgres '[.containers[].service]')" "a service stays with its owner"
+  assert_eq '["garage"]' "$(comp "$out" garage .services)" "garage does not own it"
+  assert_eq '["garage-ui"]' "$(comp "$out" garage-ui .services)" "an app that is off: its override is not used"
+  # A handwritten compose.yaml does not use overrides/ at all.
+  printf 'services: {}\n' > "$repo/environments/dev/compose.yaml"
+  assert_eq '["shop"]' "$(comp "$(status)" webshop .services)" "handwritten compose.yaml"
+  mv "$repo/environments/dev/compose.yaml" "$d/unused-compose.yaml"
+  mv "$repo/environments/dev/overrides" "$d/unused-overrides"
+}
+
+test_status_half_disabled() {
+  fresh
+  printf 'apps: []\nobservability: true\n' > "$manifest"
+  printf 'disable: [otel-collector]\n' > "$repo/quarantine.yaml"
+  local out; out="$(status)"
+  assert_eq true "$(comp "$out" signoz .wanted)" "SigNoz itself is still wanted"
+  assert_eq false "$(comp "$out" signoz '.services | contains(["ingester"])')" "the disabled part is not expected"
+}
+
+# A 64 GB server: some awk versions cut %d off at 2 GB.
+test_status_big_memory() {
+  fresh
+  printf 'MemTotal: 65800000 kB\nMemAvailable: 33000000 kB\n' > "$d/host/proc/meminfo"
+  local out; out="$(status)"
+  assert_eq 67379200000 "$(get "$out" .host.memory_total)" "total"
+  assert_eq 33792000000 "$(get "$out" .host.memory_available)" "available"
+  [[ "$(grep -c '%d' "$root/lib/status.sh")" == 0 ]] || fail "awk %d in lib/status.sh"
+}
+
+# One bad file of an app nobody runs must not blank the whole server.
+test_status_broken_files() {
+  fresh
+  mkdir -p "$repo/apps/first-party/bad"
+  printf 'services: [\n' > "$repo/apps/first-party/bad/compose.yaml"
+  printf 'apps:\n  - {name: bad, kind: app, title: 2048, summary: 7, compose_path: apps/first-party/bad/compose.yaml}\n  - {name: no-title, kind: app, title: "", compose_path: apps/first-party/none/compose.yaml}\n' > "$repo/catalog.org.yaml"
+  c uptime-kuma running
+  local out; out="$(status)"
+  assert_eq 1 "$(comp "$out" uptime-kuma '.containers | length')" "the others are there"
+  assert_eq '"2048"' "$(comp "$out" bad .title)" "texts are always strings"
+  assert_eq '"7"' "$(comp "$out" bad .summary)" "texts are always strings"
+  assert_eq '"No title"' "$(comp "$out" no-title .title)" "an empty title"
+  # The same file for an app that is on: better no report than a false one.
+  printf 'apps: [{name: bad}]\n' > "$manifest"
+  assert_eq "" "$(status)" "a broken file of a wanted app"
 }
 
 test_status_access() {

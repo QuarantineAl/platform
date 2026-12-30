@@ -72,8 +72,10 @@ panel_install() {
   log "next: quarantine panel join https://panel.<domain>"
 }
 
-# panel_level — "manage" only when the file says exactly that.
+# panel_level — "manage" only when the file says exactly that. Dies when the
+# folder is closed to this user: "view" would be a guess.
 panel_level() {
+  [[ ! -d "$PANEL_DIR" || -x "$PANEL_DIR" ]] || die "cannot read ${PANEL_DIR}; run this as root"
   if [[ -f "${PANEL_DIR}/access" && "$(cat "${PANEL_DIR}/access" 2>/dev/null)" == manage ]]; then
     echo manage
   else
@@ -82,6 +84,7 @@ panel_level() {
 }
 
 panel_access() {
+  _panel_root access
   if [[ $# -eq 0 ]]; then
     panel_level
     return
@@ -90,7 +93,6 @@ panel_access() {
     view|manage) ;;
     *) die "usage: quarantine panel access [view|manage]" ;;
   esac
-  _panel_root access
   _panel_installed
   _panel_write access "$1"
   log "panels may now ${1} this server"
@@ -191,6 +193,7 @@ panel_leave() {
 
 panel_list() {
   local joined
+  _panel_root list
   _panel_installed
   joined="$(_panel_joined)" || exit 1
   printf '%s' "$joined" | yq -p json -r '.[].panel'

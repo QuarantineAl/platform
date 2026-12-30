@@ -38,7 +38,7 @@ test_panel_install_units() {
   for line in ListenStream=/run/quarantine-panel/api.sock SocketMode=0660 SocketGroup=quarantine-panel DirectoryMode=0750 Accept=yes; do
     grep -qx "$line" "$s" || fail "socket: no $line"
   done
-  for line in "ExecStart=/usr/local/bin/quarantine panel api" StandardOutput=socket StandardError=journal RuntimeMaxSec=20 NoNewPrivileges=yes; do
+  for line in "ExecStart=/usr/local/bin/quarantine panel api" StandardOutput=socket StandardError=journal RuntimeMaxSec=20 NoNewPrivileges=yes CollectMode=inactive-or-failed; do
     grep -qx "$line" "$v" || fail "service: no $line"
   done
 }
@@ -49,6 +49,10 @@ test_panel_install_access() {
   "$q" panel access manage >/dev/null 2>&1 || fail "manage"
   assert_eq manage "$("$q" panel access 2>/dev/null)" "stored"
   assert_eq 640 "$(mode "$QUARANTINE_PANEL_DIR/access")" "file mode"
+  assert_contains "$(cat "$CALLS")" "chgrp quarantine-panel $QUARANTINE_PANEL_DIR/.access" "the agent's group can read it"
+  # Without root the folder cannot be read: an error, never a guess.
+  assert_fails "access as a normal user" env FAKE_UID=1000 "$q" panel access
+  assert_fails "list as a normal user" env FAKE_UID=1000 "$q" panel list
   assert_fails "admin is refused" "$q" panel access admin
   assert_eq manage "$("$q" panel access 2>/dev/null)" "unchanged after a refusal"
   "$q" panel access view >/dev/null 2>&1 || fail "view"

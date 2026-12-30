@@ -219,6 +219,7 @@ Compared from two facts: what the manifest wants, and what Docker reports.
 | on | all containers running and healthy, or with no health check | running |
 | on | any container starting | starting |
 | on | any container unhealthy, restarting or stopped, except as below | needs attention |
+| on | one of its containers is missing | needs attention |
 | on | no containers | not started |
 | off | containers running | running, not in the configuration |
 | off | none | off |
@@ -269,7 +270,8 @@ each change it sees, and shows no time when it did not see the change.
 
 - `quarantine status --json`: environment, domain, core version, deployed
   organization commit, each catalog component with wanted state, version,
-  address and containers (service, state, health, exit code, start time),
+  address, the services it should have, and its containers (service, state,
+  health, exit code, start time),
   whether the VPN interface is up, and the host's memory and disk use.
   Stopped containers are included, which the text command leaves out today.
   No environment variables and no secrets.

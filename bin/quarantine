@@ -3046,7 +3046,7 @@ cmd_vpn() {
 # Socket-activated by systemd on the server (quarantine-panel-api.socket).
 cmd_panel_api() {
   # A config that cannot load still gets a reply, not a closed connection.
-  if ! ( load_config ) >/dev/null 2>&1; then
+  if ! ( load_config ) >/dev/null; then
     printf '%s\n' '{"ok":false,"code":"internal","error":"could not load this server'"'"'s config"}'
     exit 1
   fi

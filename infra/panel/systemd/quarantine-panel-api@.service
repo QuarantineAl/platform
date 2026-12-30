@@ -3,6 +3,8 @@
 [Unit]
 Description=Quarantine panel API request
 Requires=quarantine-panel-api.socket
+# Each request is a unit of its own; do not keep the failed ones.
+CollectMode=inactive-or-failed
 
 [Service]
 Type=simple
