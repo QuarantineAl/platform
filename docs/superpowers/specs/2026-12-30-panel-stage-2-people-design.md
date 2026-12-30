@@ -1,6 +1,7 @@
 # Panel stage 2: people
 
-Date: 2026-12-30. Status: waiting for the owner's approval. Nothing is built.
+Date: 2026-12-30. Status: approved by the owner on 2026-12-30.
+Nothing is built yet; see the [plan](../plans/2026-12-30-panel-stage-2-people.md).
 Part of [the panel's design](2026-12-30-panel-design.md); its rules apply here
 too.
 
@@ -195,14 +196,11 @@ owner's OK, and stays at `view` until the owner runs the command there.
 - the map still updates every 10 seconds while a change runs;
 - no code, password or token is in the browser, the panel's database or a log.
 
-## To check first when planning
+## Checked while planning
 
-- Can one request read everyone's roles, or does it take one per app
-  organization?
-- How does the panel confirm a role with Zitadel at that moment?
-- What does "send the email again" do for someone who already has a password?
-  Until that is known, it is offered only while the email is not confirmed.
-- Do Traefik and Cloudflare keep the agent's open request alive long enough?
+The four open questions are answered in the plan: one request reads
+everyone's roles, Zitadel confirms a role live, the email can be sent again
+until the person has a password, and the open request lasts 25 seconds.
 
 ## Calls made while writing (the owner can overrule any)
 

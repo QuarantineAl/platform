@@ -302,8 +302,8 @@ without a reload.
 
 ## Stage 2: people
 
-Its own design: [people](2026-12-30-panel-stage-2-people-design.md), waiting for
-approval. Where the two differ, that one is newer.
+Its own design: [people](2026-12-30-panel-stage-2-people-design.md), approved on
+2026-12-30. Where the two differ, that one is newer.
 
 Users, invitations and roles per app, for the chosen server: dev and prod
 have different users, and the page says which it is showing. Uses the CLI's
