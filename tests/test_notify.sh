@@ -5,10 +5,12 @@
 #     ${SUBDOMAIN}, only /api/notify/v1/me goes to notify, the app is asked
 #     first, and the cookie and bearer token never reach notify;
 #   - notify's own compose file: one public route, /v1/unsubscribe, and the
-#     admin page behind its login proxy; only the worker gets the
-#     organization's notify.env, and starts without one; only the worker and
-#     the page get the key for saved secrets, and the old key during a change.
-#   - the steps of "Change the key" in the guide, stopped at every point.
+#     admin page behind its login proxy; apps and accounts are entered on
+#     that page, so no container gets one from a variable or from notify.env;
+#     only the worker and the page get the key for saved secrets, and the old
+#     key during a change;
+#   - the steps of "Change the key" in the guide, stopped at every point;
+#   - the command that empties notify's database, in "Move from 0.5.0".
 # shellcheck source=tests/helpers.sh
 source "$(dirname "$0")/helpers.sh"
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -107,6 +109,11 @@ assert_eq "edge db" "$(yq '.services["notify-worker"].networks[]' "$compose" | x
 assert_eq "api worker admin" "$(yq '.services[].environment.ROLE | select(. != null)' "$compose" | xargs)" "one image, three roles"
 assert_eq "1" "$(yq '[.services[] | select(.environment.ROLE != null) | .image] | unique | length' "$compose")" \
   "the three run the same version"
+# Apps and accounts are entered on the page since 0.6.0. An older one would
+# start without them and send nothing.
+assert_eq "ghcr.io/quarantineal/notify:\${NOTIFY_VERSION:-0.6.0}" \
+  "$(yq '[.services[] | select(.environment.ROLE != null) | .image] | unique | .[]' "$compose")" "the pinned version"
+assert_eq "NOTIFY_VERSION=0.6.0" "$(grep '^NOTIFY_VERSION=' "$root/tests/fixtures/ci.env")" "CI renders the same version"
 
 # The admin page: only the login proxy leads to it from outside.
 assert_eq "" "$(yq '.services["notify-admin"].labels // [] | .[]' "$compose")" "the page has no Traefik labels"
@@ -161,15 +168,16 @@ assert_eq "https://notify.\${DOMAIN} https://notify.\${DOMAIN}" \
   "$(yq '.services["notify-worker", "notify-admin"].environment.NOTIFY_PUBLIC_URL' "$compose" | xargs)" \
   "the links go to the host of the public route, and the page takes changes from it"
 
-# environments/<env>/apps/notify.env, decrypted by `quarantine start`, holds
-# the Expo token. It is in the organization's repository, not next to this
-# compose file, so the path starts at QUARANTINE_REPO, which the CLI exports.
+# What Compose gives each container. environments/ is in the organization's
+# repository, not next to this compose file, so the paths in it start at
+# QUARANTINE_REPO, which the CLI exports.
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   org="$HARNESS_TMP/org"
   mkdir -p "$org/environments/dev/apps"
   # variable_of <service> <name>: what the container gets, or "none".
   variable_of() {
     env -i PATH="$PATH" HOME="$HOME" QUARANTINE_REPO="$org" QUARANTINE_ENV=dev \
+      NOTIFY_PUBLISHERS=shop=1 NOTIFY_SMTP_SECURITY=starttls \
       docker compose --env-file "$root/tests/fixtures/ci.env" --profile notify -f "$compose" config --format json 2>/dev/null \
       | yq -p json ".services[\"$1\"].environment | select(has(\"$2\")) | .$2" | grep . || echo none
   }
@@ -181,10 +189,20 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
       [[ "$(variable_of "$svc" "$1")" == none ]] || printf '%s ' "$svc"
     done | xargs
   }
-  assert_eq "none" "$(variable_of notify-worker NOTIFY_EXPO_ACCESS_TOKEN)" "with no notify.env the worker still starts, without a token"
-  printf 'NOTIFY_EXPO_ACCESS_TOKEN=dummy-expo-token\n' > "$org/environments/dev/apps/notify.env"
-  assert_eq "dummy-expo-token" "$(variable_of notify-worker NOTIFY_EXPO_ACCESS_TOKEN)" "the worker gets the Expo token from the organization's notify.env"
-  assert_eq "notify-worker" "$(have NOTIFY_EXPO_ACCESS_TOKEN)" "nothing else, which never sends, gets it"
+  # An organization that ran 0.5.0 may still have these in settings.env and
+  # notify.sops.env. Nothing reads them any more.
+  printf '%s=dummy\n' NOTIFY_EXPO_ACCESS_TOKEN NOTIFY_SMTP_HOST NOTIFY_SMTP_PORT NOTIFY_SMTP_USER \
+    NOTIFY_SMTP_PASSWORD NOTIFY_SMTP_FROM > "$org/environments/dev/apps/notify.env"
+  for gone in NOTIFY_PUBLISHERS NOTIFY_EXPO_ACCESS_TOKEN NOTIFY_SMTP_HOST NOTIFY_SMTP_PORT NOTIFY_SMTP_USER \
+    NOTIFY_SMTP_PASSWORD NOTIFY_SMTP_FROM; do
+    assert_eq "" "$(have "$gone")" "no container gets $gone"
+  done
+  # Any value but "none" stops notify, and "none" is for tests.
+  assert_eq "" "$(have NOTIFY_SMTP_SECURITY)" "no container gets NOTIFY_SMTP_SECURITY"
+  # The worker does not start without these three.
+  for needed in NOTIFY_PUBLIC_URL NOTIFY_UNSUBSCRIBE_SECRET NOTIFY_SETTINGS_KEY; do
+    [[ "$(variable_of notify-worker "$needed")" != none ]] || fail "the worker has no $needed"
+  done
 
   # The key that encrypts what is saved on the page.
   assert_eq "notify-worker notify-admin" "$(have NOTIFY_SETTINGS_KEY)" "only the worker and the page get the key"
@@ -226,10 +244,13 @@ if command -v sops >/dev/null 2>&1 && command -v age-keygen >/dev/null 2>&1; the
 for arg in "$@"; do [[ "$arg" != "${STOP_AT:-}" ]] || exit 1; done
 exec "$REAL_SOPS" "$@"
 STUB
+  # What the worker logs is in notify's service/src/accounts/accounts.service.ts
+  # and main.ts. It says nothing about secrets when there is nothing to do.
   # start: a new key for CHANGEME, then the worker, then the page. $STOP_AT
   # stops it before one of these. "sealed" is the key the saved secret is
   # encrypted with; a starting worker encrypts it again if it can open it.
-  # $WORKER: "cannot-encrypt" or "silent" (it logs nothing).
+  # $WORKER: "cannot-encrypt", "cannot-look" (at any account) or "silent" (it
+  # logs nothing).
   cat > "$k/bin/quarantine" <<'STUB'
 #!/usr/bin/env bash
 export SOPS_AGE_KEY_FILE="$KEY_FILE"
@@ -260,16 +281,25 @@ case "$1" in
     key="$(sed -n 's/^NOTIFY_SETTINGS_KEY=//p' "$K/worker.env")"
     old="$(sed -n 's/^NOTIFY_SETTINGS_KEY_PREVIOUS=//p' "$K/worker.env")"
     sealed="$(cat "$K/sealed")"
+    up='Listening on :3000 as worker'
     if [[ "${WORKER:-}" == silent ]]; then
-      : > "$K/log"
+      up=""
     elif [[ "${WORKER:-}" == cannot-encrypt ]]; then
-      printf '%s\n' 'Saved secrets could not be encrypted with the new key: timeout' 'Email: on (page), push: off' > "$K/log"
-    elif [[ "$sealed" == "$key" || "$sealed" == "$old" ]]; then
-      printf '%s' "$key" > "$K/sealed"; echo 'Email: on (page), push: off' > "$K/log"
+      echo 'The secret of account 7d1f could not be encrypted with the new key: timeout'
+    elif [[ "${WORKER:-}" == cannot-look ]]; then
+      echo 'Secrets of accounts could not be encrypted with the new key: timeout'
+    elif [[ "$sealed" == "$key" ]]; then
+      :
+    elif [[ "$sealed" == "$old" ]]; then
+      printf '%s' "$key" > "$K/sealed"; echo 'Encrypted 1 secret(s) of accounts again, with the current key'
     else
-      echo 'Email: unreadable, push: off' > "$K/log"
-    fi ;;
-  logs) cat "$K/log" ;;
+      echo 'Account 7d1f can not be read, so its secret keeps its old key. Enter it again on the page'
+    fi > "$K/log"
+    echo "$up" >> "$K/log" ;;
+  inspect) echo "started-now" ;;
+  logs) # --since <when> <container>: only what this start logged counts.
+    [[ "$2 $3" == "--since started-now" ]] || { echo "logs of earlier starts"; exit 0; }
+    cat "$K/log" ;;
 esac
 STUB
   printf '#!/bin/sh\n' > "$k/bin/sleep"
@@ -313,13 +343,14 @@ STUB
     [[ ! -e "$previous" ]] || fail "stop at $stop: step 3 removes the old key"
     [[ "$(current_key)" != "$first" ]] || fail "stop at $stop: the key was not changed"
     assert_eq "$(current_key)" "$(cat "$k/sealed")" "stop at $stop: the saved secret opens with the new key alone"
-    assert_eq "Email: on (page), push: off" "$(cat "$k/log")" "stop at $stop: email still works"
+    assert_eq "Listening on :3000 as worker" "$(cat "$k/log")" "stop at $stop: the worker has nothing to complain about"
   done
 
   # Everything starts, but the worker says that the old key must stay.
   fresh
   assert_eq "0" "$(block 1 | grep -c 'earlier change' || true)" "a first change is not called an earlier one"
   assert_eq "Keep the old key" "$(WORKER=cannot-encrypt block 2 | tail -1)" "not encrypted again: the old key must stay"
+  assert_eq "Keep the old key" "$(WORKER=cannot-look block 2 | tail -1)" "no account was looked at: the old key must stay"
   assert_contains "$(WORKER=silent block 2)" "docker logs quarantine-notify-worker" "a silent worker: says where to look"
   assert_eq "0" "$(WORKER=silent block 2 | grep -c "$safe" || true)" "a silent worker: not called safe"
   assert_contains "$(block 1)" "earlier change" "step 1 says that it goes on with an unfinished change"
@@ -334,3 +365,32 @@ STUB
 else
   echo "  skip: sops or age not available, the key change not run"
 fi
+
+# "Move from 0.5.0" in the guide: the command that empties the database, as
+# written, with a stand-in for docker that writes down its calls.
+m="$HARNESS_TMP/empty"
+mkdir -p "$m/bin"
+awk '
+  $0 == "<!-- notify-empty -->" { marked = 1; next }
+  marked && /^```bash/          { inside = 1; next }
+  inside && /^```$/             { exit }
+  inside                        { print }
+' "$guide" > "$m/block"
+[[ -s "$m/block" ]] || fail "no bash block after <!-- notify-empty --> in the guide"
+cat > "$m/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALLS"
+[[ "$1" != "${STOP_AT:-}" ]]
+STUB
+chmod +x "$m/bin/docker"
+# empty [stop at]: the calls it makes.
+empty() {
+  : > "$m/calls"
+  CALLS="$m/calls" STOP_AT="${1:-}" PATH="$m/bin:$PATH" bash "$m/block" >/dev/null 2>&1 || true
+  cat "$m/calls"
+}
+stopped="stop quarantine-notify-api quarantine-notify-worker quarantine-notify-admin"
+assert_eq "$stopped
+exec quarantine-postgres psql -U postgres -v ON_ERROR_STOP=1 -c DROP DATABASE IF EXISTS notify WITH (FORCE)" \
+  "$(empty)" "stops notify, then drops the one database called notify"
+assert_eq "$stopped" "$(empty stop)" "notify could not be stopped: nothing is dropped"

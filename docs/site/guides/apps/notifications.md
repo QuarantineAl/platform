@@ -17,6 +17,12 @@ database on the shared Postgres. A fourth, `oauth2-proxy-notify`, is the login
 of [the admin page](#open-the-admin-page). The examples use the app `shop` on
 the dev server.
 
+One notify can serve several **customers**. A customer is an organization whose
+apps send with notify; your own organization is one too. Each has its own apps,
+and its own mail server and Expo account to send with. This page is about notify
+0.6.0 and newer. If you run 0.5.0, read [Move from 0.5.0](#move-from-050)
+before you upgrade.
+
 ## Turn it on
 
 ```bash title="dev server"
@@ -28,8 +34,9 @@ This creates the `notify` database, an OIDC client for notify and two roles:
 `notify:publish` for the machine users of your apps, and `notify:admin` for
 the people who may use the admin page. Commit `manifest.yaml` and
 `secrets.sops.yaml` as usual.
-Nothing reaches anyone yet: no app is allowed to publish, and no host routes
-people to notify.
+Nothing reaches anyone yet: notify knows no app, and no host routes people to
+it. The next sections do both. In short: open the admin page, add a customer,
+add its app with the app's machine user, and add the accounts it sends with.
 
 Who reaches what:
 
@@ -42,10 +49,9 @@ Who reaches what:
 
 ## Open the admin page
 
-The page at `https://notify.<domain>` says whether the bell, push and email
-work, and if not, why. Under *Settings* you enter the mail account and the
-Expo token, test them, and see who changed what. It needs notify 0.5.0 or
-newer.
+The page at `https://notify.<domain>` lists the customers. There you add their
+apps and accounts, test them, and see who changed what. What is broken is on
+top of the list. To give someone the page:
 
 **1. Verify their email address.** The login fails with an address that isn't
 [verified](../users/verify-email.md).
@@ -56,8 +62,8 @@ to their own account at `https://auth.<domain>/ui/console`. From then on
 Zitadel asks for it when they sign in. To see whether someone has one, open
 them under Users in the same Console.
 
-**3. Give the role.** Whoever has it sees every app on this server and may
-change everything on the page, so give it to few people:
+**3. Give the role.** Whoever has it sees every customer and may change
+everything on the page, so give it to few people:
 
 ```bash title="dev server"
 quarantine user grant ana@example.com notify notify:admin
@@ -76,10 +82,17 @@ quarantine user revoke ana@example.com notify notify:admin
 This counts at their next login, 12 hours later at most. To lock them out at
 once, also [end all sessions](#end-all-sessions).
 
+## Add a customer
+
+On the admin page, press *Add a customer* and enter the organization's name. You
+can rename a customer later, and *Pause sending* stops its pushes and emails.
+
 ## Let an app publish
 
 Each app publishes with a machine user of its own, so one app can never
-publish as another. Create it and hand its credentials to the app:
+publish as another.
+
+**1. Create the machine user** and hand its credentials to the app:
 
 ```bash title="dev server"
 quarantine machine onboard shop-notify --grant notify notify:publish --deliver-to shop
@@ -88,17 +101,24 @@ quarantine machine list --json
 
 Commit both files `onboard` changed (see
 [machine onboard](../../cli/machine.md#deliver-the-credentials-to-an-app)).
-Then tell notify which app the machine user is: take its `userId` from the
-list, and add it to the environment's `settings.env` (more apps are
-comma-separated):
+The list shows the machine user's `userId`. You need it in the next step.
 
-```bash title="environments/dev/settings.env"
-NOTIFY_PUBLISHERS=shop=312909075212468632
-```
+**2. Add the app** on the admin page: open the customer and press *Add an app*.
 
-Run `quarantine start` again. In the app's compose file, give the app the
-rest of what it needs. Load the credentials with the preview-safe `env_file`
-from [Keep secrets out of PR previews](../secrets.md#keep-secrets-out-of-pr-previews),
+- *App*: the app's name, here `shop`. The app itself must use the same name.
+  Check it well: **an app can't be renamed or removed later**.
+- *Machine user*: the `userId` from the list. This one can be changed later.
+
+Do this before the app starts with notify for the first time. Until then notify
+answers its machine user with `401`. The client below takes that as "try again
+later", so its events wait in the app.
+
+If the app is running already, restart its backend after you added it. It then
+registers its types and keys, and its waiting events go out.
+
+**3. Give the app the rest of what it needs**, in its compose file. Load the
+credentials with the preview-safe `env_file` from
+[Keep secrets out of PR previews](../secrets.md#keep-secrets-out-of-pr-previews),
 so a pull request's code never holds them:
 
 ```yaml title="apps/first-party/shop/compose.yaml (the backend)"
@@ -119,6 +139,9 @@ it registers the app's notification types and its public keys on every
 deploy, and publishes through an outbox in the app's own database, so an
 event is never lost when notify is down. The backend must be on the `edge`
 network, where `quarantine-notify-api` is.
+
+Deploy the app. The customer's page says *Not connected yet* under the app's
+name until the app has registered its types, which it does when it starts.
 
 ## Let people read
 
@@ -185,8 +208,8 @@ Keep `compress` and `retry` middlewares off this router: the stream at
 
 notify can also push to the phones of an app's people, through
 [Expo's push service](https://docs.expo.dev/push-notifications/overview/).
-It needs an Expo access token. Without one the inbox works as before and no
-push is sent.
+That needs an Expo account, with an access token. Each customer has its own.
+Without one the inbox works as before and no push is sent.
 
 **1. Create the token** on [expo.dev](https://expo.dev), in the account that
 owns the app, under Account settings, Access tokens. Use a robot user, not
@@ -194,38 +217,16 @@ your own token: yours can do everything you can. Give the robot the lowest
 role that still sends. Expo's documentation does not say which one that is,
 so start low and raise it if the worker's log says that pushes failed.
 
-**2. Save it** on [the admin page](#open-the-admin-page), under *Settings*,
-*Push*, and press *Check it*. It is used from the next push on, without a
-restart. notify keeps it encrypted and never shows it again.
+**2. Add the account.** On [the admin page](#open-the-admin-page), open the
+customer, press *Add an account* and choose *Expo*. Enter the token, save it and
+press *Check it*. notify keeps the token encrypted and never shows it again.
 
-You can also keep it in git, encrypted, as a variable. A token saved on the
-page wins over the variable, and *Remove* on the page goes back to the
-variable. Save it as `NOTIFY_EXPO_ACCESS_TOKEN` in notify's own
-[secrets file](../secrets.md#secrets-you-supply-for-one-app). Only
-`notify-worker` reads it, and PR previews never do. Do not put it in
-`settings.env`, which is not encrypted.
+**3. Choose it for the app.** Under *Apps*, press *Edit* next to the app and
+choose the account for *Push*. It counts from the next push on, without a
+restart. *Off* means that the app sends no pushes. notify never uses another
+customer's account instead.
 
-```bash title="dev server"
-cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo
-mkdir -p environments/dev/apps
-SOPS_AGE_KEY_FILE=/opt/quarantine/keys/age-dev.txt sops --config .sops.yaml \
-  --input-type dotenv --output-type dotenv environments/dev/apps/notify.sops.env
-quarantine start
-```
-
-In the editor that opens, write one line, `NOTIFY_EXPO_ACCESS_TOKEN=` and the
-token, without quotes. Commit `notify.sops.env` (it is encrypted) through a
-pull request.
-
-**3. Check it.** The page's *Overview* says whether push works. For a
-variable, the worker also says at start what it uses:
-
-```bash title="dev server"
-docker logs quarantine-notify-worker 2>&1 | grep 'Email: ' | tail -1
-```
-
-The line should end with `push: on (variables)`. `on (page)` means that a
-token saved on the page is used instead.
+The page says whether the account works, and if not, why.
 
 The app then registers each phone with
 `PUT /api/notify/v1/me/devices/<installation id>`, and turns push on for the
@@ -236,33 +237,19 @@ types that should send one (`channels.push` and a `push` text).
 notify can email people what they have not read: one email a day at most,
 with what has been unread for four hours, and nothing when they have read it
 all. Each email has an unsubscribe link that works without signing in. It
-needs a mail account that speaks SMTP. Without one the inbox works as before
-and no email is sent.
+needs a mail account that speaks SMTP. Each customer has its own. Without one the
+inbox works as before and no email is sent.
 
-**1. Save the mail account** on [the admin page](#open-the-admin-page), under
-*Settings*, *Email*: the mail server, port (465, 587 or 2525), user, password
-and the address emails come from. Then press *Send me a test*: it sends an
-email to the address in your own login. The account is used from the next
-email on, without a restart. notify keeps the password encrypted and never
-shows it again. To change the server, port or user, enter the password again.
-
-You can also keep the account in git, encrypted, as variables. An account
-saved on the page wins over the variables, and *Remove* on the page goes back
-to them. Save them in notify's own secrets file, the same way as the Expo
-token above, one setting per line and without quotes:
-
-```bash title="environments/dev/apps/notify.sops.env (in the editor)"
-NOTIFY_SMTP_HOST=smtp.example.com
-NOTIFY_SMTP_PORT=587
-NOTIFY_SMTP_USER=notifications@example.com
-NOTIFY_SMTP_PASSWORD=<the account's password>
-NOTIFY_SMTP_FROM=notifications@example.com
-```
+**1. Add the mail account.** On [the admin page](#open-the-admin-page), open the
+customer, press *Add an account* and choose *Mail server*. Enter the server, the
+port (587, 465 or 2525), the user, the password and the address emails come
+from. Save it, then press *Send me a test*: it sends an email to the address in
+your own login. Then choose the account for *Email* in the app, as for pushes
+above.
 
 The connection is always encrypted: from the start on port 465, and with
-STARTTLS on any other. Run `quarantine start` and commit the file through a
-pull request. The page's *Overview* says whether email works, and the
-worker's log line from above then has `Email: on (variables)`.
+STARTTLS on the others. notify keeps the password encrypted and never shows it
+again. To change the server, port or user, enter the password again.
 
 **2. Let the app ask for it.** The app registers its name, address and the
 email's words with its types, sets `channels.email` to `digest` on the types
@@ -275,7 +262,7 @@ People change the same choice in the app with `GET` and `PUT` on
 
 ## Change the key
 
-The password and the token saved on the admin page are encrypted with a key
+The passwords and tokens saved on the admin page are encrypted with one key
 that `quarantine start` made, `apps.notify.settings_key` in
 `secrets.sops.yaml`. Change it when someone may have seen it. For a short
 while notify needs both keys: the old one to open what is saved, the new one
@@ -320,8 +307,9 @@ that `quarantine start` makes a new one.
 )
 ```
 
-**2. Start with both keys, and check.** The worker and the page get both. The
-worker then starts once more, in case someone saved something in between.
+**2. Start with both keys, and check.** The worker and the page get both. When
+the worker starts, it encrypts every saved secret again with the new key. It then
+starts once more, in case someone saved something in between.
 
 <!-- notify-key-2 -->
 ```bash title="dev server"
@@ -340,14 +328,16 @@ worker then starts once more, in case someone saved something in between.
       [ "$NOTIFY_SETTINGS_KEY_PREVIOUS" != "$key" ]' ||
       { echo "notify-$name does not have both keys"; exit 1; }
   done
-  since="$(date +%s)"
   docker restart quarantine-notify-worker
+  # Only what it logs from this start on.
+  since="$(docker inspect -f '{{.State.StartedAt}}' quarantine-notify-worker)"
   sleep 15
-  log="$(docker logs --since "$since" quarantine-notify-worker 2>&1 | grep -E 'Email: |could not be' || true)"
+  log="$(docker logs --since "$since" quarantine-notify-worker 2>&1 |
+    grep -E 'Listening on|Encrypted|can not be read|could not be' || true)"
   echo "$log"
   case "$log" in
-    *unreadable* | *"could not be"*) echo "Keep the old key" ;;
-    *"Email: "*) echo "It is safe to remove the old key" ;;
+    *"can not be read"* | *"could not be"*) echo "Keep the old key" ;;
+    *"Listening on"*) echo "It is safe to remove the old key" ;;
     *) echo "No answer from the worker yet. See: docker logs quarantine-notify-worker" ;;
   esac
 )
@@ -356,6 +346,22 @@ worker then starts once more, in case someone saved something in between.
 **Go on only when the last line is `It is safe to remove the old key`.** With
 anything else, keep both keys, solve what it says and run this step again. If
 it says that a container does not have both keys, run step 1 again first.
+
+What the worker's lines mean:
+
+| Line | Meaning |
+|---|---|
+| `Listening on :3000 as worker` | It is up, and has looked at every account. With no other line, every secret has the new key |
+| `Encrypted 2 secret(s) of accounts again, with the current key` | It just did that, for two accounts. Mostly the first of the two starts does it, and then this line isn't shown here |
+| `Account <id> can not be read, so its secret keeps its old key. ...` | Neither key opens this account. On the admin page it is *Unreadable* |
+| `... could not be encrypted with the new key: ...` | Something else went wrong, for example with the database. The line ends with the reason |
+
+For an account that is *Unreadable*, open it on the admin page, enter the
+password or token again and save. Then run this step again.
+
+The old key may go only when the worker's last start logged neither of the last
+two lines, and no account is *Unreadable*. The page alone doesn't tell: an account
+that wasn't encrypted again still works, as long as the old key is there.
 
 **3. Remove the old key:**
 
@@ -368,8 +374,8 @@ quarantine start
 
 Then [commit `secrets.sops.yaml`](../secrets.md#committing-generated-secrets).
 
-If the old key went too early, the page says that the saved secret can't be
-opened, and that channel stops. Enter the password or token again on the page.
+If the old key went too early, the page shows the account as *Unreadable*, and
+nothing is sent with it. Enter its password or token again on the page.
 
 ## End all sessions
 
@@ -390,6 +396,95 @@ quarantine start
 `quarantine start` makes a new secret and starts the login proxy again. Commit
 `secrets.sops.yaml` as above.
 
+## Move from 0.5.0
+
+Only for a server that already ran notify 0.5.0. Do it once.
+
+**notify starts empty, and everything it had is lost.** The new version can't
+take the old database over: it wouldn't know which customer an app belongs to.
+Gone for good are:
+
+- every notification so far, also what was waiting to be sent: people's bells
+  are empty;
+- what people chose in notify, such as "no emails". They get emails again until
+  they choose it again;
+- the mail account and the Expo token. Have both at hand, you enter them again;
+- the numbers per day and the history on the admin page;
+- the registered phones and people's email addresses. These come back by
+  themselves when people open the app.
+
+The apps' own databases are not touched, and the apps keep running. Only the bell
+doesn't load while you work on it. Events that an app sends with
+`@quarantineal/notify-client` wait in the app and go out afterwards. An app that
+calls notify directly must send them again itself.
+
+Don't do this while the nightly backup runs.
+
+**1. Prepare the pull request** that takes the new platform release, and don't
+merge it yet. In the same pull request:
+
+- if `manifest.yaml` sets a `version` for `notify`, change it to `0.6.0`;
+- remove `NOTIFY_PUBLISHERS` from `environments/<env>/settings.env`;
+- delete `environments/<env>/apps/notify.sops.env`. Nothing reads it any more.
+  Keep `notify-previous-key.sops.env` if it is there: then a
+  [change of the key](#change-the-key) isn't finished.
+
+**2. Stop notify and empty its database**, right before you merge. This deletes
+the database called `notify` and no other, with everything in it (the schemas
+`public`, `pgboss` and `drizzle`). It can't be undone:
+
+<!-- notify-empty -->
+```bash title="dev server"
+(
+  set -e
+  docker stop quarantine-notify-api quarantine-notify-worker quarantine-notify-admin
+  docker exec quarantine-postgres psql -U postgres -v ON_ERROR_STOP=1 \
+    -c 'DROP DATABASE IF EXISTS notify WITH (FORCE)'
+)
+```
+
+It ends with `DROP DATABASE`. `FORCE` closes connections that are still open,
+such as the one that measures the database. Before 0.5.0 there was no
+`quarantine-notify-admin`: if you come from there, leave that name out.
+
+**3. Merge and deploy.** `quarantine start`, which every deploy runs, makes the
+database again. It belongs to notify's own user, as before, and notify makes its
+tables in it. Check that all three are up:
+
+```bash title="dev server"
+for name in api worker admin; do
+  docker logs "quarantine-notify-$name" 2>&1 | grep 'Listening on' | tail -1
+done
+```
+
+**4. Add the customer and the app** on the page: [add the customer](#add-a-customer),
+then [add the app](#let-an-app-publish) with the same name and machine user as
+before.
+
+**5. Restart the app's backend:**
+
+```bash title="dev server"
+docker restart quarantine-shop-backend
+```
+
+It registers its types and keys, and *Not connected yet* goes away on the page.
+The events that waited go out by themselves.
+
+**6. Add the accounts** for [push](#send-pushes-to-phones) and
+[email](#send-a-daily-email), test them, and choose them for the app.
+
+notify's README tells the same from its side:
+[Coming from 0.5.0](https://github.com/QuarantineAl/notify#coming-from-050).
+
+**If the new version was deployed first,** nothing is broken: it refuses the old
+database, leaves it as it was, and its containers restart over and over. Do step
+2, run `quarantine start`, and go on with the check in step 3.
+
+**If 0.5.0 started again after step 2,** for example because the deploy failed, do
+step 2 again at once. On an empty database 0.5.0 refuses events for good. Going
+back to 0.5.0 to stay also needs an empty database, the variables you removed, and
+a restart of the app's backend.
+
 ## PR previews
 
 A [PR preview](../pr-sandboxes.md) never reaches notify as the app. Its
@@ -408,8 +503,14 @@ curl -s -o /dev/null -w '%{http_code}\n' https://shop.dev.example/api/notify/v1/
 ```
 
 Signed in (in the browser's developer tools), the same request answers
-`{"unread": 0}`. The notify containers' logs name a machine user that has
-`notify:publish` but is missing from `NOTIFY_PUBLISHERS`.
+`{"unread": 0}`.
+
+If an app's events don't arrive, look for a machine user that notify doesn't
+know. The line has the id to enter on the admin page:
+
+```bash title="dev server"
+docker logs quarantine-notify-api 2>&1 | grep 'no app here is its' | tail -1
+```
 
 ## What was checked
 
@@ -425,5 +526,6 @@ front of a stand-in app and a stand-in notify, on 2026-12-27:
 | A stream of one event a second | each event within 60 ms |
 
 `tests/test_notify.sh` checks the labels above as Compose renders them, for
-an app and for its preview, and who gets which key and route in notify's own
-compose file.
+an app and for its preview, who gets which key and route in notify's own compose
+file, and runs the commands of "Change the key" and step 2 of "Move from 0.5.0"
+with stand-ins.
