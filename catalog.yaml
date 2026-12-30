@@ -75,6 +75,9 @@
 #                 unless they hold one of its roles (`quarantine user grant`).
 #                 Anyone can register on the login page, so only an app
 #                 that allows open sign-up sets this to false.
+#   access_note   optional: one sentence the web panel shows next to this app's
+#                 roles, when a role alone is not enough ("Also needs a place
+#                 on the staff list: quarantine staff add").
 #   zitadel_roles roles `quarantine start` creates on the app's project.
 #                 Keys keep the app prefix ("myapp:admin") because apps
 #                 match on the key. Most apps have <app>:access and

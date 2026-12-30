@@ -9,8 +9,9 @@ The panel is one web page for a whole organization. It draws each server as
 a map: what runs on it, what needs attention, and what is off. It follows
 the servers by itself, within about 15 seconds.
 
-It only looks. Changes are still made with the commands on this site, and
-the page shows which one to use for each component.
+It also shows the people who can sign in, and their roles. A server can
+allow the panel to change those. Everything else is still done with the
+commands on this site, and the page shows which one to use.
 
 There are two apps:
 
@@ -84,11 +85,38 @@ Each server decides that itself, as root, never the panel:
 quarantine panel access
 ```
 
-It prints `view` (the default): the panel sees the state. `manage` will let
-it make changes; no panel can do that yet, so leave it on `view`.
+It prints `view` (the default): the panel sees the server's state and its
+people, and changes nothing. To manage people from the page:
+
+```bash title="On the server, as root"
+quarantine panel access people
+```
+
+Then the page can add, invite and remove people, change their roles, and
+switch [public sign-up](users/self-sign-up.md). Think before you allow it on
+prod: whoever breaks into the panel could then give an account almost any
+role on that server, such as the VPN's. `quarantine panel access view` takes
+it back at once.
+
+The server refuses these whatever the panel asks. Use the command line or the
+Zitadel Console:
+
+- giving or taking `panel:admin`, and removing someone who has it;
+- removing a Zitadel admin, or inviting one again;
+- removing someone who signed up through an app with its own Zitadel
+  organization. The app holds their data, so it has to do that.
+
+Each change is on the page under **History** for 12 months, and in the
+server's own log, which the panel can't change:
+
+```bash title="On the server, as root"
+journalctl -t quarantine-panel --since today | grep 'panel change'
+```
 
 The agent sends names, states, versions, addresses and the use of memory
-and disk. It never sends secrets or logs.
+and disk. When someone opens **People**, it also sends the names, emails and
+roles of the people on that page; the panel doesn't store them. It never sends
+secrets, invite codes or logs.
 
 ## When something is wrong
 
@@ -97,6 +125,10 @@ and disk. It never sends secrets or logs.
 | `dev is not reachable` | Its agent has not reported for 30 seconds. The apps may be fine. On that server, look at `docker logs quarantine-panel-agent` |
 | `Waiting for dev` | It joined, but nothing came yet. Is `panel-agent` in its manifest and deployed? |
 | `dev's status can't be read` | Run `quarantine status --json` on that server: it prints the reason. If it works, the platform there and the panel are too far apart: update the older one |
+| `needs a newer platform` | That server's platform can't show people yet. [Update it](organizations/upgrade.md) |
+| `The server didn't answer` | Its agent is older than 0.3.0 and never asks for work, or it stopped. On the server, look at `docker logs quarantine-panel-agent` |
+| `can't tell whether this worked` | The server or its agent stopped in the middle. The page shows the person as they are now; do it again if it is missing |
+| `no email went out` | The server has no mail server set up, or it refused. The account exists. Run the command the page shows |
 | `You don't have access` | Grant the role (step 3), then sign in again |
 
 To stop showing a server, run `quarantine panel leave <address>` on it, and

@@ -2,8 +2,9 @@
 #
 # The panel (github.com/QuarantineAl/panel): one web page that shows
 # everything on an organization's servers. It runs on one of them. Each
-# server's panel-agent posts its status here. It only looks: nothing can be
-# changed from the page. How to set it up: docs/site/guides/panel.md.
+# server's panel-agent posts its status here and fetches the changes people
+# ask for. What the page may change is decided on each server
+# (`quarantine panel access`). How to set it up: docs/site/guides/panel.md.
 #
 # Who reaches what on panel.${DOMAIN}:
 #   - /agent/ goes straight to the panel. It takes a one-time join code or a
@@ -18,7 +19,7 @@
 
 services:
   panel:
-    image: ghcr.io/quarantineal/panel:${PANEL_VERSION:-0.1.0}
+    image: ghcr.io/quarantineal/panel:${PANEL_VERSION:-0.3.0}
     # `quarantine panel join` and the agent on this server find it by name.
     container_name: quarantine-panel
     restart: unless-stopped
@@ -92,7 +93,7 @@ services:
       # project, and the panel asks for panel:admin.
       OAUTH2_PROXY_EMAIL_DOMAINS: "*"
       # Zitadel only checks at login, so this is how long someone whose role
-      # was taken away can go on. The default is 168h.
+      # was taken away can go on looking. The default is 168h.
       OAUTH2_PROXY_COOKIE_EXPIRE: 12h
       OAUTH2_PROXY_REVERSE_PROXY: "true"
       OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
@@ -101,6 +102,9 @@ services:
       # Sends the ID token to the panel as Authorization: Bearer, in place of
       # any such header the browser sent.
       OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER: "true"
+      # And the access token, as X-Forwarded-Access-Token: with it the panel
+      # asks Zitadel, before each change, whether the role is still there.
+      OAUTH2_PROXY_PASS_ACCESS_TOKEN: "true"
       OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
       # The last one asks for the person's roles, which the panel reads from
       # the ID token.
