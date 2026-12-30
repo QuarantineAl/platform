@@ -100,9 +100,11 @@ customer's people see the same page, only about their own organization.
 
 **Activity** is for single cases. It lists the events that failed for good, so
 their people are missing that news. *Retry* sends one again, and *Discard*
-deletes it, which can't be undone. An event older than an hour comes to the
-bell without making phones ring, and one that was only a push can then only be
-discarded. *Find a
+deletes it, which can't be undone. A retried event that is more than an hour old
+still comes to the bell and, if its type goes in the daily email and it stays
+unread, to that email. Only phones stay quiet. One that was only a push can then
+only be discarded. *Retry all* and *Discard all* work in steps: if you close or
+reload the browser tab meanwhile, they stop after the step under way. *Find a
 person* shows what notify did for one person of an app: choose the app, then
 enter their id or email address. It covers 30 days and never shows the text of
 a message. The history records that someone was looked up, but not who it was.
@@ -461,7 +463,7 @@ If the line has no time, leave out `--since` and its value.
 |---|---|---|
 | `No worker is there` | notify-worker hasn't been heard of for 5 minutes, or never. Nothing is sent | Read the worker's log, then `docker restart quarantine-notify-worker`. If there is no such container, run `quarantine start` |
 | `Events are not put in the bell` | An event has waited more than 10 minutes. A large backlog can cause this too | Read the worker's log before you restart anything. If lines like `Event <id>: 3 recipients` keep coming, it is working through them: wait. If not, and there is no reason in it, restart the worker |
-| `Events failed for good` | An event could not be put in the bell after all tries | Read the worker's log, repair the cause, then press *Retry* or *Discard* in *Activity*. Left alone, it is deleted after 7 days, or 14 if it failed under 0.7.0 |
+| `Events failed for good` | An event could not be put in the bell after all tries | Read the worker's log, repair the cause, then press *Retry* or *Discard* in *Activity* (for one that failed under 0.7.0, [read this first](#update-from-070)). Left alone, it is deleted after 7 days, or 14 if it failed under 0.7.0 |
 | `Pushes are not sent` | A push is more than 30 minutes late, and the customer's Expo account hasn't worked or failed once in 30 minutes | Read the worker's log. If there is no reason in it, restart the worker |
 | `Daily emails are not sent` | The same for a daily email and the mail account | The same |
 | `Pushes were given up` | notify dropped a push, and not because of the customer's account | Read the worker's log. It can't be sent again. Green one hour after the last one |
@@ -626,16 +628,20 @@ quarantine start
 
 ## Update from 0.7.0
 
-Take the platform release and deploy. There is nothing to do by hand. If
+Take the platform release and deploy. The update itself needs nothing by hand. If
 `manifest.yaml` sets a `version` for `notify`, remove that line or set it to
 `0.8.0`.
 
 - The database gets three new, empty columns at start. 0.7.0 still runs on it,
   so you can go back. Pause the check in Uptime Kuma first, since 0.7.0 doesn't
-  have its address.
+  have its address. While 0.7.0 runs again, a deleted account or withdrawn news
+  doesn't reach events that have failed. So after returning to 0.8.0, press
+  *Discard* on those that were already there, not *Retry*.
 - Events that had already failed under 0.7.0 are kept for 14 days, as before.
   Newer ones are kept for 7. The old ones are in *Activity* too, and the check is
-  red while one is left: press *Retry* or *Discard*.
+  red while one is left. Press *Discard* on them: under 0.7.0, an account that
+  was deleted or news that an app withdrew didn't reach them, and *Retry* sends
+  them as they are. Use *Retry* only if you know that neither happened.
 - Until the first count, at 7 minutes past the hour, the dashboard may say that
   nothing was counted yet.
 
