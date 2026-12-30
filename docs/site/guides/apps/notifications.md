@@ -468,13 +468,14 @@ docker restart quarantine-shop-backend
 ```
 
 It registers its types and keys, and *Not connected yet* goes away on the page.
-The events that waited go out by themselves.
+The events that waited go out by themselves, within about ten minutes.
 
 **6. Add the accounts** for [push](#send-pushes-to-phones) and
 [email](#send-a-daily-email), test them, and choose them for the app.
 
-notify's README tells the same from its side:
-[Coming from 0.5.0](https://github.com/QuarantineAl/notify#coming-from-050).
+notify's README has more about it:
+[Coming from 0.5.0](https://github.com/QuarantineAl/notify#coming-from-050). It
+empties the database in another way. Here, use step 2.
 
 **If the new version was deployed first,** nothing is broken: it refuses the old
 database, leaves it as it was, and its containers restart over and over. Do step
