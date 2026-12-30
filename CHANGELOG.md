@@ -5,6 +5,35 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.28.0
+
+### Added
+
+- The people of a customer can look after their own part of notify's admin
+  page. They see only their own organization. The new role `notify:member`
+  lets them past the login, and you add them to the customer on the page.
+  See [Notifications](docs/site/guides/apps/notifications.md) (#114).
+- A customer can be removed from notify's page, with everything it has
+  there (#114).
+
+### Changed
+
+- notify is pinned at 0.7.0 (from 0.6.0). It keeps its data: customers,
+  apps, accounts and what people chose stay as they are (#114).
+
+### Fixed
+
+- `quarantine user` commands that take an email address stop when two people
+  have it, and show the user id and organization of each. Before,
+  `quarantine user grant` took the first one, so the wrong person could get
+  access (#114).
+
+### Do this by hand
+
+Nothing, unless your `manifest.yaml` sets a `version` for `notify`: then
+change it to `0.7.0` or remove that line. If you still run notify 0.5.0, do
+the steps of 1.26.0 first.
+
 ## 1.27.0
 
 ### Added
