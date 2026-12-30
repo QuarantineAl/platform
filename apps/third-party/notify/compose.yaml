@@ -53,7 +53,10 @@
 # PIN CHECKPOINT: ghcr.io/quarantineal/notify:0.7.0.
 # Set NOTIFY_VERSION in manifest.yaml to take another, but none before 0.6.0:
 # those take the apps and accounts from variables that are not set here. 0.6.0
-# runs, but its page refuses a customer's own people.
+# runs, also on a database that 0.7.0 has used: it sends, and the owner's page
+# saves. But its page refuses a customer's own people, and it doesn't know about
+# removals (a customer that is being removed would send again), the names of
+# removed apps, or the check that a customer's mail server is public.
 
 services:
   notify-api:
