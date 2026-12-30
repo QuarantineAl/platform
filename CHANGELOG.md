@@ -5,6 +5,48 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.26.0
+
+### Added
+
+- One notify can serve several customers. A customer is an organization with
+  its own apps, its own mail server and its own Expo account. They are added
+  on notify's admin page. See
+  [Notifications](docs/site/guides/apps/notifications.md) (#112).
+
+### Changed
+
+- notify is pinned at 0.6.0 (from 0.5.0). It can't take over the database of
+  an older version and refuses to start on it (#112).
+- Changing the key of notify's page stops the page and the worker first, so
+  that no push is lost (#112).
+
+### Removed
+
+- The variables `NOTIFY_PUBLISHERS`, `NOTIFY_EXPO_ACCESS_TOKEN` and
+  `NOTIFY_SMTP_*`, and the file `notify.sops.env`. Apps, mail accounts and
+  Expo tokens are entered on the admin page only (#112).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Only if you run notify:
+
+- Before each server's deploy, empty notify's database, and set notify up
+  again afterwards. **Everything notify had is lost**, such as the bell's
+  entries and what people chose. Follow
+  [Move from 0.5.0](docs/site/guides/apps/notifications.md#move-from-050)
+  step by step, and have the mail password and the Expo token at hand.
+- Don't take this release while the nightly backup runs (02:30 to 02:45, or
+  later while it still runs).
+- In the same pull request as this upgrade: remove `NOTIFY_PUBLISHERS` from
+  `environments/<env>/settings.env`, delete
+  `environments/<env>/apps/notify.sops.env`, and if your `manifest.yaml` sets
+  a `version` for `notify`, change it to `0.6.0`.
+
 ## 1.25.0
 
 ### Added
