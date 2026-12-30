@@ -169,6 +169,12 @@ test_panel_changes_replies() {
   begin people
   assert_eq '{"ok":true,"result":{"open":true,"switchable":true}}' "$(api "$(change signup.set '{"open":false}')")" "sign-up"
   assert_contains "$(cat "$ASKED")" "signup-set off" "sign-up: off"
+  # Asked again while the first is still at work: nobody knows yet.
+  begin people
+  mkdir "$QUARANTINE_PANEL_DIR/ops"; echo '{"hash":"x","reply":null}' > "$QUARANTINE_PANEL_DIR/ops/$ID.json"
+  printf '#!/usr/bin/env bash\necho "$*" > "%s"\nexit 1\n' "$d/flock" > "$fakes/flock"
+  assert_eq unconfirmed "$(code "$(api "$(change person.remove "{$PERSON}")")")" "still running"
+  assert_eq "-w 60 8" "$(cat "$d/flock")" "it waited for the first"
   # No room for a second change at the same time.
   printf '#!/usr/bin/env bash\nexit 1\n' > "$fakes/flock"
   begin people

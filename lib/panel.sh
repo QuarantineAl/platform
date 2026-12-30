@@ -302,7 +302,7 @@ _panel_signup_set() {
 # before it starts and its reply when it ends, so the same request sent again
 # gets the first reply, or "unconfirmed" when the first run never ended.
 _panel_change() {
-  local op="$1" req="$2" id expires hash dir="${PANEL_DIR}/ops" file reply level
+  local op="$1" req="$2" id expires hash dir="${PANEL_DIR}/ops" file reply level wait=5
   if ! yq -p json -e '(.id | (type == "!!str" and test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))) and (.expires_at | type == "!!int")
       and (.actor | (type == "!!str" and length <= 200))' <<<"$req" >/dev/null 2>&1; then
     _panel_api_error bad_request "a change needs id, expires_at and actor"
@@ -311,14 +311,20 @@ _panel_change() {
   id="$(yq -p json '.id' <<<"$req")" expires="$(yq -p json '.expires_at' <<<"$req")"
   [[ -d "$PANEL_DIR" ]] || { _panel_api_error not_allowed "the panel is not set up on this server"; return; }
   exec 8>"${PANEL_DIR}/.changes.lock" || { _panel_api_error internal "could not take the lock"; return; }
-  flock -w 5 8 || { _panel_api_error busy "another change is running"; return; }
+  # Asked again while it still runs (the agent restarted): wait for its end.
+  # "busy" would say that nothing happened.
+  file="${dir}/${id}.json"
+  [[ ! -e "$file" ]] || wait=60
+  if ! flock -w "$wait" 8; then
+    if [[ -e "$file" ]]; then _panel_api_error unconfirmed "it is still running"; else _panel_api_error busy "another change is running"; fi
+    return
+  fi
   level="$(panel_level)" || level=view
   [[ "$level" == people || "$level" == manage ]] \
     || { _panel_api_error not_allowed "this server lets panels only look"; return; }
 
   ( umask 077; mkdir -p "$dir" ) || { _panel_api_error internal "could not write to ${dir}"; return; }
   find "$dir" -type f -mmin +1440 -delete
-  file="${dir}/${id}.json"
   hash="$(yq -p json -o json -I0 '{"op": .op, "args": .args} | sort_keys(..)' <<<"$req" | sha256sum | cut -d' ' -f1)"
   if [[ -e "$file" ]]; then
     if [[ "$(yq -p json '.hash' "$file" 2>/dev/null)" != "$hash" ]]; then
