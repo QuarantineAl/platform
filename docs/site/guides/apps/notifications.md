@@ -107,7 +107,9 @@ The list shows the machine user's `userId`. You need it in the next step.
 
 - *App*: the app's name, here `shop`. The app itself must use the same name.
   Check it well: **an app can't be renamed or removed later**.
-- *Machine user*: the `userId` from the list. This one can be changed later.
+- *Machine user*: the `userId` from the list. This one can be changed later. If
+  you entered another app's, correct it and restart the backends of both apps:
+  what one of them registered under the wrong name stays there until then.
 
 Do this before the app starts with notify for the first time. Until then notify
 answers its machine user with `401`. The client below takes that as "try again
@@ -226,6 +228,10 @@ choose the account for *Push*. It counts from the next push on, without a
 restart. *Off* means that the app sends no pushes. notify never uses another
 customer's account instead.
 
+If the app was running before you added it, events may have waited in it. They go
+out within about ten minutes after its backend started. If phones shouldn't ring
+for old news, choose the account only after that.
+
 The page says whether the account works, and if not, why.
 
 The app then registers each phone with
@@ -307,9 +313,12 @@ that `quarantine start` makes a new one.
 )
 ```
 
-**2. Start with both keys, and check.** The worker and the page get both. When
-the worker starts, it encrypts every saved secret again with the new key. It then
-starts once more, in case someone saved something in between.
+**2. Start with both keys, and check.** Do this right after step 1, and let
+nothing deploy to this server in between. The commands first stop the worker and
+the page: one that still runs with only the old key couldn't read what the other
+encrypts with the new one, and pushes would be lost without a word. Then both start
+with both keys. When the worker starts, it encrypts every saved secret again with
+the new key. It then starts once more, in case someone saved something in between.
 
 <!-- notify-key-2 -->
 ```bash title="dev server"
@@ -317,6 +326,11 @@ starts once more, in case someone saved something in between.
   set -e
   cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo
   export SOPS_AGE_KEY_FILE=/opt/quarantine/keys/age-dev.txt
+  docker stop quarantine-notify-admin quarantine-notify-worker
+  for name in admin worker; do
+    [ "$(docker inspect -f '{{.State.Running}}' "quarantine-notify-$name")" = false ] ||
+      { echo "notify-$name still runs. Stop it, then run this step again"; exit 1; }
+  done
   quarantine start
   key="$(sops -d --extract '["apps"]["notify"]["settings_key"]' environments/dev/secrets.sops.yaml)"
   for name in worker admin; do
@@ -345,7 +359,8 @@ starts once more, in case someone saved something in between.
 
 **Go on only when the last line is `It is safe to remove the old key`.** With
 anything else, keep both keys, solve what it says and run this step again. If
-it says that a container does not have both keys, run step 1 again first.
+it says that a container does not have both keys, run step 1 again first. Until
+the step gets past `quarantine start`, no push or email goes out.
 
 What the worker's lines mean:
 
@@ -398,7 +413,8 @@ quarantine start
 
 ## Move from 0.5.0
 
-Only for a server that already ran notify 0.5.0. Do it once.
+Only for a server that already ran notify 0.5.0. Do it once on each such server,
+right before that server's own deploy.
 
 **notify starts empty, and everything it had is lost.** The new version can't
 take the old database over: it wouldn't know which customer an app belongs to.
@@ -418,7 +434,7 @@ doesn't load while you work on it. Events that an app sends with
 `@quarantineal/notify-client` wait in the app and go out afterwards. An app that
 calls notify directly must send them again itself.
 
-Don't do this while the nightly backup runs.
+Don't do this while the nightly backup runs. It starts between 02:30 and 02:45.
 
 **1. Prepare the pull request** that takes the new platform release, and don't
 merge it yet. In the same pull request:
@@ -429,9 +445,19 @@ merge it yet. In the same pull request:
   Keep `notify-previous-key.sops.env` if it is there: then a
   [change of the key](#change-the-key) isn't finished.
 
-**2. Stop notify and empty its database**, right before you merge. This deletes
-the database called `notify` and no other, with everything in it (the schemas
-`public`, `pgboss` and `drizzle`). It can't be undone:
+**2. Stop notify and empty its database, right before this server's deploy:**
+
+- if a merge deploys this server, as it usually does for dev: right before you
+  merge;
+- if you start its deploy by hand, as for prod: right before you start it. The
+  merge is long done then, and that is fine.
+
+From here until that deploy is done, let nothing else deploy to this server, and
+don't run `quarantine start`. Both would start 0.5.0 again, on an empty database.
+It refuses every event then, and what an app sends to it is lost.
+
+This deletes the database called `notify` and no other, with everything in it
+(the schemas `public`, `pgboss` and `drizzle`). It can't be undone:
 
 <!-- notify-empty -->
 ```bash title="dev server"
@@ -447,8 +473,8 @@ It ends with `DROP DATABASE`. `FORCE` closes connections that are still open,
 such as the one that measures the database. Before 0.5.0 there was no
 `quarantine-notify-admin`: if you come from there, leave that name out.
 
-**3. Merge and deploy.** `quarantine start`, which every deploy runs, makes the
-database again. It belongs to notify's own user, as before, and notify makes its
+**3. Deploy this server**, by merging or by hand. The deploy makes the database
+again. It belongs to notify's own user, as before, and notify makes its
 tables in it. Check that all three are up:
 
 ```bash title="dev server"
@@ -471,20 +497,29 @@ It registers its types and keys, and *Not connected yet* goes away on the page.
 The events that waited go out by themselves, within about ten minutes.
 
 **6. Add the accounts** for [push](#send-pushes-to-phones) and
-[email](#send-a-daily-email), test them, and choose them for the app.
+[email](#send-a-daily-email), test them, and choose them for the app. If phones
+shouldn't ring for old news, choose the push account about ten minutes after step
+5: the events that waited are through by then.
 
 notify's README has more about it:
 [Coming from 0.5.0](https://github.com/QuarantineAl/notify#coming-from-050). It
 empties the database in another way. Here, use step 2.
 
-**If the new version was deployed first,** nothing is broken: it refuses the old
-database, leaves it as it was, and its containers restart over and over. Do step
-2, run `quarantine start`, and go on with the check in step 3.
+**If the new version was deployed first,** nothing is lost yet: it doesn't start
+on a database that 0.5.0 has used, and leaves it as it was. The containers' logs
+say why. Do step 2, run `quarantine start`, and go on with the check in step 3.
 
-**If 0.5.0 started again after step 2,** for example because the deploy failed, do
-step 2 again at once. On an empty database 0.5.0 refuses events for good. Going
-back to 0.5.0 to stay also needs an empty database, the variables you removed, and
-a restart of the app's backend.
+**If the deploy failed after step 2,** look at what runs:
+
+- *notify is still stopped.* The deploy ended before it started anything. Solve
+  what it says and deploy again. Don't run `quarantine start` instead: it would
+  start 0.5.0.
+- *0.5.0 runs again*, because the failed deploy went back to it. Do step 2 again at
+  once, solve what the deploy says, and deploy again. What an app sent to 0.5.0 in
+  between is lost.
+
+Going back to 0.5.0 to stay also needs an empty database, the variables you
+removed, and a restart of the app's backend.
 
 ## PR previews
 

@@ -174,20 +174,19 @@ assert_eq "https://notify.\${DOMAIN} https://notify.\${DOMAIN}" \
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   org="$HARNESS_TMP/org"
   mkdir -p "$org/environments/dev/apps"
-  # variable_of <service> <name>: what the container gets, or "none".
-  variable_of() {
+  # rendered: notify's compose file as Compose reads it.
+  rendered() {
     env -i PATH="$PATH" HOME="$HOME" QUARANTINE_REPO="$org" QUARANTINE_ENV=dev \
       NOTIFY_PUBLISHERS=shop=1 NOTIFY_SMTP_SECURITY=starttls \
-      docker compose --env-file "$root/tests/fixtures/ci.env" --profile notify -f "$compose" config --format json 2>/dev/null \
-      | yq -p json ".services[\"$1\"].environment | select(has(\"$2\")) | .$2" | grep . || echo none
+      docker compose --env-file "$root/tests/fixtures/ci.env" --profile notify -f "$compose" config --format json 2>/dev/null
   }
-  services="notify-api notify-worker notify-admin oauth2-proxy-notify"
-  # have <name>: the services that get the variable.
+  # variable_of <service> <name>: what the container gets, or "none".
+  variable_of() {
+    rendered | yq -p json ".services[\"$1\"].environment | select(has(\"$2\")) | .$2" | grep . || echo none
+  }
+  # have <name>: the services that get the variable, also when it is empty.
   have() {
-    local svc
-    for svc in $services; do
-      [[ "$(variable_of "$svc" "$1")" == none ]] || printf '%s ' "$svc"
-    done | xargs
+    rendered | KEY="$1" yq -p json '.services | to_entries | .[] | select(.value.environment | has(strenv(KEY))) | .key' | xargs
   }
   # An organization that ran 0.5.0 may still have these in settings.env and
   # notify.sops.env. Nothing reads them any more.
@@ -205,12 +204,12 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   done
 
   # The key that encrypts what is saved on the page.
-  assert_eq "notify-worker notify-admin" "$(have NOTIFY_SETTINGS_KEY)" "only the worker and the page get the key"
+  assert_eq "notify-admin notify-worker" "$(have NOTIFY_SETTINGS_KEY)" "only the worker and the page get the key"
   assert_eq "$(variable_of notify-worker NOTIFY_SETTINGS_KEY)" "$(variable_of notify-admin NOTIFY_SETTINGS_KEY)" "the same key"
   # The old key: absent, not empty, unless the key is being changed.
   assert_eq "" "$(have NOTIFY_SETTINGS_KEY_PREVIOUS)" "no old key without a file for it"
   printf 'NOTIFY_SETTINGS_KEY_PREVIOUS=dummy-old-key\n' > "$org/environments/dev/apps/notify-previous-key.env"
-  assert_eq "notify-worker notify-admin" "$(have NOTIFY_SETTINGS_KEY_PREVIOUS)" "both get the old key while it is changed"
+  assert_eq "notify-admin notify-worker" "$(have NOTIFY_SETTINGS_KEY_PREVIOUS)" "both get the old key while it is changed"
   assert_eq "dummy-old-key" "$(variable_of notify-admin NOTIFY_SETTINGS_KEY_PREVIOUS)" "the old key itself"
 fi
 
@@ -265,8 +264,14 @@ old=""
 if [[ -e "$PREVIOUS" ]]; then
   old="$("$REAL_SOPS" -d --input-type dotenv --output-type dotenv "$PREVIOUS")" || exit 1
 fi
+# One that still runs with another key can't read what the first to start
+# encrypts anew, and loses pushes.
+for c in worker admin; do
+  [[ ! -e "$K/$c.running" ]] || grep -qx "NOTIFY_SETTINGS_KEY=$key" "$K/$c.env" || echo "$c" >> "$K/mixed"
+done
 for c in worker admin; do
   [[ "${STOP_AT:-}" != "$c" ]] || exit 1
+  : > "$K/$c.running"
   printf 'NOTIFY_SETTINGS_KEY=%s\n%s\n' "$key" "$old" > "$K/$c.env"
   [[ "$c" != worker ]] || docker restart quarantine-notify-worker
 done
@@ -296,7 +301,16 @@ case "$1" in
       echo 'Account 7d1f can not be read, so its secret keeps its old key. Enter it again on the page'
     fi > "$K/log"
     echo "$up" >> "$K/log" ;;
-  inspect) echo "started-now" ;;
+  stop) # $DOCKER_STOP: "fails", or "ignored" (it says yes, but one still runs).
+    [[ "${DOCKER_STOP:-}" != fails ]] || exit 1
+    for c in "${@:2}"; do
+      [[ "${DOCKER_STOP:-}" == ignored && "$c" == *worker ]] || rm -f "$K/${c#quarantine-notify-}.running"
+    done ;;
+  inspect) # -f <what> <container>
+    case "$3" in
+      *Running*) [[ -e "$K/${4#quarantine-notify-}.running" ]] && echo true || echo false ;;
+      *StartedAt*) echo "started-now" ;;
+    esac ;;
   logs) # --since <when> <container>: only what this start logged counts.
     [[ "$2 $3" == "--since started-now" ]] || { echo "logs of earlier starts"; exit 0; }
     cat "$K/log" ;;
@@ -317,6 +331,8 @@ STUB
     printf 'apps:\n  notify:\n    settings_key: %s\n' "$first" > "$secrets"
     (cd "$k/org" && SOPS_AGE_KEY_FILE="$key_file" "$real_sops" --config .sops.yaml -e -i "$secrets")
     printf '%s' "$first" > "$k/sealed"
+    rm -f "$k/mixed"
+    touch "$k/worker.running" "$k/admin.running"
     printf 'NOTIFY_SETTINGS_KEY=%s\n' "$first" | tee "$k/worker.env" > "$k/admin.env"
   }
 
@@ -344,6 +360,15 @@ STUB
     [[ "$(current_key)" != "$first" ]] || fail "stop at $stop: the key was not changed"
     assert_eq "$(current_key)" "$(cat "$k/sealed")" "stop at $stop: the saved secret opens with the new key alone"
     assert_eq "Listening on :3000 as worker" "$(cat "$k/log")" "stop at $stop: the worker has nothing to complain about"
+    [[ ! -e "$k/mixed" ]] || fail "stop at $stop: $(xargs < "$k/mixed") still ran with another key"
+  done
+
+  # One of the two can't be stopped: nothing starts with the new key.
+  for how in fails ignored; do
+    fresh
+    block 1 >/dev/null
+    assert_eq "0" "$(DOCKER_STOP=$how block 2 | grep -c "$safe" || true)" "stopping $how: not called safe"
+    assert_eq "NOTIFY_SETTINGS_KEY=$first" "$(cat "$k/worker.env")" "stopping $how: the worker keeps running as it was"
   done
 
   # Everything starts, but the worker says that the old key must stay.

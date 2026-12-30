@@ -160,8 +160,8 @@ services:
       - path: ${QUARANTINE_REPO:-}/environments/${QUARANTINE_ENV:-}/apps/notify-previous-key.env
         required: false
     networks:
-      # edge: the way out to Expo and the mail servers. The worker has no Traefik labels, so
-      # nothing is routed to it.
+      # edge: the way out to Expo and the mail servers. The worker has no
+      # Traefik labels, so nothing is routed to it.
       - edge
       - db
     healthcheck:
