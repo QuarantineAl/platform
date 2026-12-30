@@ -2276,14 +2276,26 @@ cmd_deploy() {
   # Ctrl-C, SIGTERM or a dropped SSH session (HUP) from here until the
   # switch also puts the org back (the EXIT hooks, like the lock's, still
   # run after these exits).
-  _DEPLOY_ORG="$org" _DEPLOY_OLD_HEAD="$old_head"
+  _DEPLOY_ORG="$org" _DEPLOY_OLD_HEAD="$old_head" _DEPLOY_SECRETS="environments/${env}/secrets.sops.yaml"
   trap '_deploy_interrupted 130' INT
   trap '_deploy_interrupted 143' TERM
   trap '_deploy_interrupted 129' HUP
   log "updating ${org} to ${ref}"
   git -C "$org" fetch --quiet origin || die "git fetch failed in ${org}"
-  git -C "$org" merge --quiet --ff-only "$ref" \
-    || die "cannot fast-forward ${org} to ${ref}; nothing was changed"
+  _deploy_may_start "$ref"
+  # A deploy that waited while a newer one ran has nothing left to do. By
+  # hand it is an error: that person wanted to go back.
+  if [[ -n "$want" && "$want" != "$old_head" && "${GITHUB_ACTIONS:-}" == true ]] \
+    && git -C "$org" merge-base --is-ancestor "$want" "$old_head" 2>/dev/null; then
+    trap - INT TERM HUP
+    log "${want} is already deployed, as part of ${old_head}; nothing to do"
+    return 0
+  fi
+  _deploy_settle_secrets "$ref"
+  if ! git -C "$org" merge --quiet --ff-only "$ref"; then
+    _deploy_put_secrets_back
+    die "cannot fast-forward ${org} to ${ref}; nothing was changed"
+  fi
   head="$(git -C "$org" rev-parse HEAD)"
   if [[ -n "$want" && "$head" != "$want" ]]; then
     _deploy_fail "${org} is at ${head} after merging --ref ${want} (is --ref older than what is deployed?)"
@@ -2364,11 +2376,60 @@ cmd_deploy() {
 _DEPLOY_ORG=""
 _DEPLOY_OLD_HEAD=""
 _DEPLOY_RESTORE_ERR=""
+_DEPLOY_SECRETS=""      # the secrets file, inside the org
+_DEPLOY_SECRETS_COPY="" # a copy of it, while git moves the org
+
+# An app on GitHub (like the panel's), and not a person, started this run:
+# then this server must allow it, and only what is on main may come. Whoever
+# starts an old run again counts, not who started it first.
+_deploy_may_start() {
+  [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_TRIGGERING_ACTOR:-}" == *"[bot]" && -d "$PANEL_DIR" ]] || return 0
+  [[ "$(panel_level)" == manage ]] \
+    || die "${GITHUB_TRIGGERING_ACTOR} may not deploy this server; nothing was changed. To allow it, on the server: quarantine panel access manage"
+  git -C "$_DEPLOY_ORG" merge-base --is-ancestor "$1" origin/main \
+    || die "${1} is not on main, and ${GITHUB_TRIGGERING_ACTOR} may deploy only what is merged; nothing was changed"
+}
+
+# _deploy_settle_secrets <ref> — `start` generates secrets into the org, so
+# the file is ahead of its commit until someone commits it. When the commits
+# that come now have exactly this file, git may replace it. When they have
+# another one, a person must look: stop.
+_deploy_settle_secrets() {
+  local file="${_DEPLOY_ORG}/${_DEPLOY_SECRETS}" mine commit commits
+  [[ -f "$file" ]] && ! git -C "$_DEPLOY_ORG" diff --quiet HEAD -- "$_DEPLOY_SECRETS" || return 0
+  commits="$(git -C "$_DEPLOY_ORG" rev-list "HEAD..$1" -- "$_DEPLOY_SECRETS")" || die "could not read the commits of ${_DEPLOY_ORG}; nothing was changed"
+  [[ -n "$commits" ]] || return 0
+  mine="$(git -C "$_DEPLOY_ORG" hash-object -- "$file")"
+  for commit in $commits; do
+    [[ "$(git -C "$_DEPLOY_ORG" rev-parse --quiet --verify "${commit}:${_DEPLOY_SECRETS}")" == "$mine" ]] || continue
+    _deploy_take_secrets
+    return 0
+  done
+  die "${_DEPLOY_SECRETS} has secrets that this server generated, and git has a different version of it; nothing was changed. Copy the server's file off, bring both together through a pull request, then put the server's copy back"
+}
+_deploy_take_secrets() {
+  _DEPLOY_SECRETS_COPY="$(cat "${_DEPLOY_ORG}/${_DEPLOY_SECRETS}")" \
+    && git -C "$_DEPLOY_ORG" checkout --quiet HEAD -- "$_DEPLOY_SECRETS" \
+    || die "could not set ${_DEPLOY_SECRETS} aside"
+}
+_deploy_put_secrets_back() {
+  [[ -n "$_DEPLOY_SECRETS_COPY" ]] || return 0
+  printf '%s\n' "$_DEPLOY_SECRETS_COPY" > "${_DEPLOY_ORG}/${_DEPLOY_SECRETS}" \
+    || warn "could not write ${_DEPLOY_SECRETS}; git's main branch has these secrets"
+}
+
 _deploy_restore_org() {
   [[ -n "$_DEPLOY_ORG" && -n "$_DEPLOY_OLD_HEAD" ]] || return 0
   local err cur
   log "putting ${_DEPLOY_ORG} back at ${_DEPLOY_OLD_HEAD}"
-  if ! err="$(git -C "$_DEPLOY_ORG" reset --quiet --keep "$_DEPLOY_OLD_HEAD" 2>&1)"; then
+  # What this start generated is in use already, so it stays too.
+  if [[ -f "${_DEPLOY_ORG}/${_DEPLOY_SECRETS}" ]] && ! git -C "$_DEPLOY_ORG" diff --quiet HEAD -- "$_DEPLOY_SECRETS"; then
+    _deploy_take_secrets
+  fi
+  local failed=false
+  err="$(git -C "$_DEPLOY_ORG" reset --quiet --keep "$_DEPLOY_OLD_HEAD" 2>&1)" || failed=true
+  _deploy_put_secrets_back
+  if [[ "$failed" == true ]]; then
     cur="$(git -C "$_DEPLOY_ORG" rev-parse HEAD 2>/dev/null || echo unknown)"
     _DEPLOY_RESTORE_ERR="could not put ${_DEPLOY_ORG} back at ${_DEPLOY_OLD_HEAD}: it is at ${cur} (git said: ${err})"
     return 1
