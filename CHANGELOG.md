@@ -5,6 +5,33 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.29.0
+
+### Added
+
+- The panel can show people and their roles, and manage them where the
+  server allows it: add, invite, remove, change roles, switch sign-up. Allow
+  it with `quarantine panel access people`; every server starts at `view`.
+  See [The panel](docs/site/guides/panel.md#what-the-panel-may-do-on-a-server).
+- `access_note` in a catalog entry: a sentence the panel shows next to an
+  app's roles, when a role alone is not enough.
+
+### Changed
+
+- The `panel` and `panel-agent` apps run 0.3.0 unless your manifest names
+  another version. Older ones keep working, without people.
+
+### Fixed
+
+- `quarantine user invite` can email someone again after an invite code was
+  shown on the screen, and someone who never got an invite. Before, Zitadel
+  refused both.
+
+### Do this by hand
+
+Only on servers that have the panel's agent: run `quarantine panel install`
+again, as root. It updates two systemd files. Your joined panels stay.
+
 ## 1.28.0
 
 ### Added
