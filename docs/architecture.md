@@ -272,6 +272,15 @@ killed before persisting its credentials, the next run finds it by name
 and calls `GenerateClientSecret` to mint fresh, usable credentials for the
 *existing* application rather than creating a duplicate.
 
+`infra/identity/zitadel/compose.yaml` also adds one manager role to
+Zitadel's own: `ORG_USER_DELETER`, which can only delete people. The
+variable for it, `ZITADEL_INTERNALAUTHZ_ROLEPERMISSIONMAPPINGS`, replaces
+Zitadel's whole list, so the file holds a copy of that list. When a new
+Zitadel version changes the list, `tests/test_zitadel_roles.sh` fails and
+prints the lines to add or remove. Make those changes in the same pull
+request as the new version. The test downloads Zitadel's list; without
+internet it is skipped, except in CI.
+
 ## Status
 
 Built and in use: everything in the layout above. `init` → `start` →

@@ -129,6 +129,7 @@ jobs:
             tests/test_two_roots.sh
             tests/test_watchdog.sh
             tests/test_zitadel_refresh_grant.sh
+            tests/test_zitadel_roles.sh
             tests/test_vpn_api.sh
             tests/test_vpn_check.sh
             tests/test_vpn_cli.sh
