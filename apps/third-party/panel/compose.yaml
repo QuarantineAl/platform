@@ -1,0 +1,125 @@
+# apps/third-party/panel/compose.yaml — panel.${DOMAIN} (catalog.yaml: panel)
+#
+# The panel (github.com/QuarantineAl/panel): one web page that shows
+# everything on an organization's servers. It runs on one of them. Each
+# server's panel-agent posts its status here. It only looks: nothing can be
+# changed from the page. How to set it up: docs/site/guides/panel.md.
+#
+# Who reaches what on panel.${DOMAIN}:
+#   - /agent/ goes straight to the panel. It takes a one-time join code or a
+#     server's own token, nothing else;
+#   - everything else needs a login (oauth2-proxy-panel). The panel then
+#     checks the login token itself, on every request, and asks for the role
+#     panel:admin.
+#
+# PIN CHECKPOINT: ghcr.io/quarantineal/panel:0.1.0, the same as in
+# ../panel-agent/compose.yaml. Set PANEL_VERSION in manifest.yaml to take
+# another.
+
+services:
+  panel:
+    image: ghcr.io/quarantineal/panel:${PANEL_VERSION:-0.1.0}
+    # `quarantine panel join` and the agent on this server find it by name.
+    container_name: quarantine-panel
+    restart: unless-stopped
+    profiles: [panel]
+    mem_limit: 256m
+    # Writes nothing to disk; runs as the image's non-root user.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ROLE: panel
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      # Fixed: provisioners/postgres.sh names both after the catalog entry.
+      DATABASE_NAME: panel
+      DATABASE_USER: panel
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD_PANEL}
+      # To check every login itself: who made the token, for whom, which role.
+      OIDC_ISSUER: https://auth.${DOMAIN}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID_PANEL}
+      OIDC_PROJECT_ID: ${ZITADEL_PROJECT_ID_PANEL}
+      # Shown in the join command, and as the name when no title is set.
+      PANEL_URL: https://panel.${DOMAIN}
+      PANEL_ORG_TITLE: ${PANEL_ORG_TITLE:-}
+      PANEL_ORG_LOGO_URL: ${PANEL_ORG_LOGO_URL:-}
+    networks:
+      # edge: Traefik, the login proxy, this server's agent, and Zitadel's
+      # public keys. Other containers here can call the page without the
+      # proxy; the panel checks the login token itself, so they get nothing.
+      - edge
+      - db
+    healthcheck:
+      # 127.0.0.1, not localhost, so it never resolves to ::1.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # The first start also makes the tables.
+      start_period: 30s
+    labels:
+      - traefik.enable=true
+      - traefik.http.services.panel.loadbalancer.server.port=8080
+      # Agents have a token, not a login.
+      - traefik.http.routers.panel-agents.rule=Host(`panel.${DOMAIN}`) && PathPrefix(`/agent/`)
+      - traefik.http.routers.panel-agents.entrypoints=websecure
+      - traefik.http.routers.panel-agents.tls=true
+      # Above the login proxy's router (10), which takes the rest of the host.
+      - traefik.http.routers.panel-agents.priority=50
+      - traefik.http.routers.panel-agents.service=panel
+
+  oauth2-proxy-panel:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+    container_name: quarantine-oauth2-proxy-panel
+    restart: unless-stopped
+    profiles: [panel]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_OIDC_ISSUER_URL: https://auth.${DOMAIN}
+      OAUTH2_PROXY_CLIENT_ID: ${OIDC_CLIENT_ID_PANEL}
+      OAUTH2_PROXY_CLIENT_SECRET: ${OIDC_CLIENT_SECRET_PANEL}
+      # Its own secret: changing it ends every session on this page only.
+      OAUTH2_PROXY_COOKIE_SECRET: ${PANEL_COOKIE_SECRET}
+      # "*" is safe: Zitadel refuses anyone without a role in the panel's
+      # project, and the panel asks for panel:admin.
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      # Zitadel only checks at login, so this is how long someone whose role
+      # was taken away can go on. The default is 168h.
+      OAUTH2_PROXY_COOKIE_EXPIRE: 12h
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_UPSTREAMS: http://panel:8080
+      OAUTH2_PROXY_REDIRECT_URL: https://panel.${DOMAIN}/oauth2/callback
+      # Sends the ID token to the panel as Authorization: Bearer, in place of
+      # any such header the browser sent.
+      OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER: "true"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      # The last one asks for the person's roles, which the panel reads from
+      # the ID token.
+      OAUTH2_PROXY_SCOPE: "openid email profile urn:zitadel:iam:org:projects:roles"
+    networks:
+      - edge
+    # No healthcheck: the image has no shell or curl.
+    labels:
+      - traefik.enable=true
+      - traefik.http.services.oauth2-proxy-panel.loadbalancer.server.port=4180
+      - traefik.http.routers.oauth2-proxy-panel.rule=Host(`panel.${DOMAIN}`)
+      - traefik.http.routers.oauth2-proxy-panel.entrypoints=websecure
+      - traefik.http.routers.oauth2-proxy-panel.tls=true
+      - traefik.http.routers.oauth2-proxy-panel.priority=10
+      - traefik.http.routers.oauth2-proxy-panel.service=oauth2-proxy-panel
+
+networks:
+  edge:
+    external: true
+  db:
+    name: quarantine-db
+    internal: true

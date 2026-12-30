@@ -88,6 +88,8 @@ jobs:
             lib/orgfile.sh
             lib/coreinstall.sh
             lib/vpn.sh
+            lib/status.sh
+            lib/panel.sh
             infra/ci/github-runner/watchdog.sh
             tests/run.sh
             tests/helpers.sh
@@ -130,6 +132,12 @@ jobs:
             tests/test_watchdog.sh
             tests/test_zitadel_refresh_grant.sh
             tests/test_zitadel_user_email.sh
+            tests/panel_fakes.sh
+            tests/test_panel_api.sh
+            tests/test_panel_compose.sh
+            tests/test_panel_install.sh
+            tests/test_panel_join.sh
+            tests/test_status_json.sh
             tests/test_vpn_api.sh
             tests/test_vpn_check.sh
             tests/test_vpn_cli.sh

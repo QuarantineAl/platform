@@ -146,11 +146,17 @@ volumes:
   ${app_name}-data:
 EOF
 
+# "client-portal" -> "Client portal", for the web panel.
+app_title="${app_name//-/ }"
+app_title="${app_title^}"
+
 [[ -f "$target_catalog" ]] || printf 'apps: []\n' > "$target_catalog"
 yq eval -i "
   .apps += [{
     \"name\": \"${app_name}\",
     \"kind\": \"app\",
+    \"title\": \"${app_title}\",
+    \"summary\": \"\",
     \"compose_path\": \"apps/${kind}/${app_name}/compose.yaml\",
     \"subdomain\": \"${subdomain}\",
     \"needs_db\": false,

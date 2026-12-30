@@ -28,6 +28,9 @@ Both files use the same fields.
 |---|---|
 | `name` | Matches the compose `profile` name and the `manifest.yaml` entry. Also the basis for the exported `<APP>_VERSION` var and the injected `OIDC_CLIENT_ID_<APP>` / `S3_BUCKET_<APP>` / etc. vars (name upper-cased, hyphens → underscores). No database URL is injected; see 3.3. |
 | `kind` | `"core"` (always-on infra, not user-removable) or `"app"` (third-party/first-party, catalog-managed via `quarantine app add`/`remove`). **Not** the same axis as the `apps/<kind>/` directory split below — see the note at the end of this section. |
+| `title` | Optional. The app's name for people, shown by the web panel. Default: `name` with spaces and a capital first letter. |
+| `summary` | Optional. One plain sentence for the web panel, at most 90 characters. |
+| `category` | Optional. Where the web panel shows the app: `apps`, `tools` or `shared`. Default: `apps` in `catalog.org.yaml`, `tools` in `catalog.yaml`. |
 | `compose_path` | Path to the compose fragment, relative to repo root. |
 | `subdomain` | The Traefik `Host()` label prefix; full host is `<subdomain>.${DOMAIN}`. |
 | `needs_db` | If `true`, `provisioners/postgres.sh` creates a database + role named after `name` (hyphens → underscores) before the app starts. |
@@ -43,6 +46,9 @@ example to copy from for a single-origin `needs_oidc: true` app (see
 ```yaml
   - name: uptime-kuma
     kind: app
+    title: Uptime Kuma
+    summary: Checks that your sites are up and warns you when they are not.
+    category: tools
     compose_path: apps/third-party/uptime-kuma/compose.yaml
     subdomain: status
     needs_db: false

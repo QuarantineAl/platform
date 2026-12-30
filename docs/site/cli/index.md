@@ -140,6 +140,7 @@ commit it. See [Secrets](../guides/secrets.md).
 | Self sign-up | `signup status`, `signup on`, `signup off` | [signup](signup.md) |
 | Backups | `backup init`, `backup run`, `backup list`, `backup status`, `backup restore`, `backup restore-volume` | [backup](backup.md) |
 | VPN | `vpn install`, `vpn add`, `vpn remove`, `vpn list`, `vpn up`, `vpn down`, `vpn api` | [vpn](vpn.md) |
+| Panel | `panel install`, `panel join`, `panel leave`, `panel list`, `panel access`, `panel api` | [panel](panel.md) |
 | Disk cleanup | `host setup`, `host prune` | [host](host.md) |
 | GitHub runners | `runner configure` | below |
 | Platform releases (on a laptop) | `core update` | [core update](core.md) |

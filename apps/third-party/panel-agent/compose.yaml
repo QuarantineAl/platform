@@ -1,0 +1,45 @@
+# apps/third-party/panel-agent/compose.yaml (catalog.yaml: panel-agent)
+#
+# Tells the panels this server has joined how the server is doing, every 10
+# seconds. It asks the host over the socket of `quarantine panel api` and
+# posts the answer. It has no port, no route, no Docker access and no
+# secrets of the platform: its tokens for the panels are in
+# /opt/quarantine/panel/panels.json, written by `quarantine panel join`.
+#
+# Set the server up first, once, as root: quarantine panel install. See
+# docs/site/guides/panel.md.
+#
+# PIN CHECKPOINT: ghcr.io/quarantineal/panel:0.1.0, the same image as the
+# panel's, with another ROLE. Set PANEL_AGENT_VERSION in manifest.yaml to
+# take another.
+
+services:
+  panel-agent:
+    image: ghcr.io/quarantineal/panel:${PANEL_AGENT_VERSION:-0.1.0}
+    container_name: quarantine-panel-agent
+    restart: unless-stopped
+    profiles: [panel-agent]
+    mem_limit: 96m
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # The host's group quarantine-panel, by number: it may use the socket and
+    # read panels.json.
+    group_add: ["64710"]
+    environment:
+      ROLE: agent
+    volumes:
+      # The folders, not the files in them: both files get replaced, and a
+      # mounted file would stay the old one.
+      - /run/quarantine-panel:/run/quarantine-panel:ro
+      - /opt/quarantine/panel:/config:ro
+    networks:
+      # The way to the panel: on this server by container name, on another
+      # one over the internet.
+      - edge
+
+networks:
+  edge:
+    external: true
