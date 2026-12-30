@@ -469,7 +469,7 @@ If the line has no time, leave out `--since` and its value.
 | `Pushes were given up` | notify dropped a push, and not because of the customer's account | Read the worker's log. It can't be sent again. Green one hour after the last one |
 | `Daily emails were given up` | The same for a daily email | The same |
 | `The secret of an account can not be opened` | A saved password or token that an app uses can't be read | Open the account that is *Unreadable* and enter it again. If all of them are, the worker has the wrong key: see [Change the key](#change-the-key) |
-| `The numbers of the dashboard are not counted` | The last count is more than 3 hours old | Look for `Counting the days` in the worker's log. Right after the worker was away, wait: it counts at 7 minutes past the hour |
+| `The numbers of the dashboard are not counted` | The last count is more than 3 hours old | Look for `Counting the days` in the worker's log. A worker that was away counts at once when it starts, so after a restart this clears by itself |
 | `The database does not answer` | Postgres is down, too slow (more than 5 seconds) or refuses the connection | `docker logs quarantine-postgres` and `quarantine status`. The line ends with the reason |
 | `The check could not be made` | The check itself failed | The line ends with the reason. It can follow an update that went wrong: see the log of notify-admin around it |
 
