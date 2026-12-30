@@ -528,9 +528,12 @@ apps:
     # onboard <app>-notify --grant notify notify:publish --deliver-to <app>`.
     # notify:admin is for people, and gives them the whole page: `quarantine
     # user grant <email> notify notify:admin`.
+    # notify:member is for a customer's people. It only lets them sign in:
+    # what they see is decided by the list of people on the admin page.
     zitadel_roles:
       - "notify:publish"
       - "notify:admin"
+      - "notify:member"
     # The admin page's login proxy (oauth2-proxy-notify).
     oidc_redirect_uris:
       - "https://notify.${DOMAIN}/oauth2/callback"
@@ -563,7 +566,8 @@ apps:
       people with notify:admin (`quarantine user grant <email> notify
       notify:admin`): there they add each customer (an organization whose
       apps send with notify), its apps, and the mail server and Expo account
-      it sends with. An app
+      it sends with. A customer's own people get notify:member and see only
+      their organization. An app
       publishes with its own machine user (`quarantine machine onboard
       <app>-notify --grant notify notify:publish --deliver-to <app>`), whose
       id goes on that page when the app is added. Its people read through the

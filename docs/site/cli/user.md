@@ -13,6 +13,14 @@ Every subcommand takes an **email** and resolves it to a Zitadel user id
 itself (exact match on the email address). None of them takes the environment
 lock or writes anything to the repository.
 
+Two users can have the same address, for example in two Zitadel
+organizations. A command that gets an email then changes and shows nothing:
+it stops with `more than one Zitadel user has the email '...'` and lists each
+user's id and organization id. Open `https://auth.<domain>/ui/console`, look
+both up by their user id, and make your change there, or delete the account
+that shouldn't exist (or change its email) and run the command again.
+(`user list` takes no email and still shows everyone.)
+
 | Command | Mutates |
 |---|---|
 | `user add <email> [--given-name G] [--family-name F] [--invite] [--password-stdin]` | creates a user |

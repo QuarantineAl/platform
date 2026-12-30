@@ -109,11 +109,11 @@ assert_eq "edge db" "$(yq '.services["notify-worker"].networks[]' "$compose" | x
 assert_eq "api worker admin" "$(yq '.services[].environment.ROLE | select(. != null)' "$compose" | xargs)" "one image, three roles"
 assert_eq "1" "$(yq '[.services[] | select(.environment.ROLE != null) | .image] | unique | length' "$compose")" \
   "the three run the same version"
-# Apps and accounts are entered on the page since 0.6.0. An older one would
-# start without them and send nothing.
-assert_eq "ghcr.io/quarantineal/notify:\${NOTIFY_VERSION:-0.6.0}" \
+# A customer's own people can use the page since 0.7.0. An older one would
+# refuse them, and one before 0.6.0 would send nothing.
+assert_eq "ghcr.io/quarantineal/notify:\${NOTIFY_VERSION:-0.7.0}" \
   "$(yq '[.services[] | select(.environment.ROLE != null) | .image] | unique | .[]' "$compose")" "the pinned version"
-assert_eq "NOTIFY_VERSION=0.6.0" "$(grep '^NOTIFY_VERSION=' "$root/tests/fixtures/ci.env")" "CI renders the same version"
+assert_eq "NOTIFY_VERSION=0.7.0" "$(grep '^NOTIFY_VERSION=' "$root/tests/fixtures/ci.env")" "CI renders the same version"
 
 # The admin page: only the login proxy leads to it from outside.
 assert_eq "" "$(yq '.services["notify-admin"].labels // [] | .[]' "$compose")" "the page has no Traefik labels"
@@ -151,7 +151,7 @@ assert_eq "[]" "$(yq -o json -I 0 '.services["oauth2-proxy-notify"].environment 
 
 # catalog.yaml: what the page needs.
 notify_entry() { yq ".apps[] | select(.name == \"notify\") | $1" "$root/catalog.yaml"; }
-assert_eq "notify:publish notify:admin" "$(notify_entry '.zitadel_roles[]' | xargs)" "the roles"
+assert_eq "notify:publish notify:admin notify:member" "$(notify_entry '.zitadel_roles[]' | xargs)" "the roles"
 assert_eq "$(proxy_env OAUTH2_PROXY_REDIRECT_URL)" "$(notify_entry '.oidc_redirect_uris[]')" "Zitadel knows the proxy's callback"
 assert_eq "hex32" "$(notify_entry '.generated_secrets[] | select(.key == "settings_key" and .env == "NOTIFY_SETTINGS_KEY") | .generator')" \
   "start makes the key for saved secrets"
@@ -159,6 +159,15 @@ assert_eq "hex32" "$(notify_entry '.generated_secrets[] | select(.key == "settin
 assert_eq "alnum32" "$(notify_entry '.generated_secrets[] | select(.key == "cookie_secret" and .env == "NOTIFY_COOKIE_SECRET") | .generator')" \
   "start makes the proxy's cookie secret"
 assert_eq "38" "$(notify_entry '.db_connection_limit')" "room for the page's connections"
+
+# The guide's commands for a customer's person: the role given and taken away,
+# and the id to enter on the page.
+for want in \
+  'quarantine user grant eva@example.com notify notify:member' \
+  "quarantine user show eva@example.com --json | yq -p json '.user.userId'" \
+  'quarantine user revoke eva@example.com notify notify:member'; do
+  assert_eq "1" "$(grep -c -x -F -- "$want" "$guide")" "the guide says: $want"
+done
 
 # The worker signs the unsubscribe links in its emails, notify-api checks them.
 assert_eq "\${NOTIFY_UNSUBSCRIBE_SECRET} \${NOTIFY_UNSUBSCRIBE_SECRET}" \

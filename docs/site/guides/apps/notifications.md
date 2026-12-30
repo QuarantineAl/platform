@@ -20,8 +20,8 @@ the dev server.
 One notify can serve several **customers**. A customer is an organization whose
 apps send with notify; your own organization is one too. Each has its own apps,
 and its own mail server and Expo account to send with. This page is about notify
-0.6.0 and newer. If you run 0.5.0, read [Move from 0.5.0](#move-from-050)
-before you upgrade.
+0.6.0 and newer. A customer's own people can use the admin page from 0.7.0. If
+you run 0.5.0, read [Move from 0.5.0](#move-from-050) before you upgrade.
 
 ## Turn it on
 
@@ -30,10 +30,11 @@ quarantine app add notify
 quarantine start
 ```
 
-This creates the `notify` database, an OIDC client for notify and two roles:
-`notify:publish` for the machine users of your apps, and `notify:admin` for
-the people who may use the admin page. Commit `manifest.yaml` and
-`secrets.sops.yaml` as usual.
+This creates the `notify` database, an OIDC client for notify and three roles:
+`notify:publish` for the machine users of your apps, `notify:admin` for the
+people who run notify, and `notify:member` for
+[a customer's people](#give-a-customers-people-access). Commit `manifest.yaml`
+and `secrets.sops.yaml` as usual.
 Nothing reaches anyone yet: notify knows no app, and no host routes people to
 it. The next sections do both. In short: open the admin page, add a customer,
 add its app with the app's machine user, and add the accounts it sends with.
@@ -46,12 +47,13 @@ Who reaches what:
 | Your app's people | `https://<app's host>/api/notify/v1/me/...` | the app's own host; the app says who is asking (below) |
 | Anyone | `https://notify.<domain>/v1/unsubscribe` | the unsubscribe links in emails |
 | People with `notify:admin` | `https://notify.<domain>` | the admin page, after signing in |
+| A customer's people, with `notify:member` | `https://notify.<domain>` | the same page, only their own organization |
 
 ## Open the admin page
 
 The page at `https://notify.<domain>` lists the customers. There you add their
 apps and accounts, test them, and see who changed what. What is broken is on
-top of the list. To give someone the page:
+top of the list. To give someone the whole page:
 
 **1. Verify their email address.** The login fails with an address that isn't
 [verified](../users/verify-email.md).
@@ -69,8 +71,7 @@ everything on the page, so give it to few people:
 quarantine user grant ana@example.com notify notify:admin
 ```
 
-Give people only `notify:admin`, never `notify:publish`: that one is for
-machine users. Someone with only `notify:publish` could sign in, but the page
+Never give a person `notify:publish`: that one is for machine users. Someone with only `notify:publish` could sign in, but the page
 would refuse them.
 
 **4. Take the role away** when someone no longer needs it:
@@ -86,6 +87,99 @@ once, also [end all sessions](#end-all-sessions).
 
 On the admin page, press *Add a customer* and enter the organization's name. You
 can rename a customer later, and *Pause sending* stops its pushes and emails.
+
+## Give a customer's people access
+
+A customer can look after its own part of the page. Its people see only their
+own organization. This needs notify 0.7.0.
+
+On the page, each person either *Can change settings* or *Can only look*. Who
+can change settings adds, tests and changes the accounts, chooses which account
+each app sends with, and can change or remove the organization's people. Only
+you can add people.
+
+**If your server already ran notify**, take the platform release and deploy.
+The deploy runs `quarantine start`, which creates the role `notify:member`, so
+you don't need `quarantine app add-role`. If `manifest.yaml` sets a `version`
+for `notify`, change it to `0.7.0` or remove that line. To check the role:
+
+```bash title="dev server"
+quarantine app list-roles notify
+```
+
+**1. Create the person**, unless they can already sign in here:
+
+```bash title="dev server"
+quarantine user add eva@example.com --given-name Eva --family-name Example --invite
+```
+
+If a user with that address exists, this changes nothing. The person may belong
+to another Zitadel organization: they need nothing extra (tried on Zitadel
+v4.23.2).
+
+**2. Verify their email address and ask for a second factor**, as in steps 1
+and 2 of [Open the admin page](#open-the-admin-page). Someone who redeems the
+invite has verified their address.
+
+**3. Give the role:**
+
+```bash title="dev server"
+quarantine user grant eva@example.com notify notify:member
+```
+
+The role alone shows nothing. It only lets them sign in.
+
+**4. Look up their Zitadel user id:**
+
+```bash title="dev server"
+quarantine user show eva@example.com --json | yq -p json '.user.userId'
+```
+
+If the command says that more than one user has the address, see
+[quarantine user](../../cli/user.md).
+
+**5. Add them on the page.** Open the customer and press *Add* next to
+*People*. Enter the id as *Their Zitadel user id*, choose *Can change settings*
+or *Can only look*, and press *Add*.
+
+### Take access away
+
+First remove the person from the customer on the page: under *People*, press
+*Edit* next to them, then *Remove*. That works at their next click. Then take the role away, unless they are also on another customer's list:
+
+```bash title="dev server"
+quarantine user revoke eva@example.com notify notify:member
+```
+
+## Remove a customer
+
+Removing a customer deletes its apps, accounts, people and data. **This can't be
+undone.** Its list of people goes too, so note who they are first.
+
+**1. Note its people.** On the admin page, open the customer and write down the
+email address of each of its people under *People*. Someone who never visited
+shows *Not signed in yet* and an id, which is their Zitadel user id. `quarantine user list --json` shows the address
+that belongs to it.
+
+**2. Remove the customer** on that page: press *Remove this customer*, enter its
+name and press *Remove for good*. The removal runs in the background: its apps are refused from the start,
+and the list of customers says *Being removed* until it is done.
+
+**3. Take the role away** from each of its people who isn't on another
+customer's list:
+
+```bash title="dev server"
+quarantine user revoke <email> notify notify:member
+```
+
+A role left behind still lets that person sign in, but the page shows them
+nothing except their own id.
+
+What stays afterwards:
+
+- one line in the history;
+- the names of its apps. No new app can ever use one;
+- [backups](../backups.md) made before, until they expire.
 
 ## Let an app publish
 
@@ -440,7 +534,8 @@ Don't do this while the nightly backup runs. It starts between 02:30 and 02:45.
 **1. Prepare the pull request** that takes the new platform release, and don't
 merge it yet. In the same pull request:
 
-- if `manifest.yaml` sets a `version` for `notify`, change it to `0.6.0`;
+- if `manifest.yaml` sets a `version` for `notify`, remove that line, so that
+  you get the release's version;
 - remove `NOTIFY_PUBLISHERS` from `environments/<env>/settings.env`;
 - delete `environments/<env>/apps/notify.sops.env`. Nothing reads it any more.
   Keep `notify-previous-key.sops.env` if it is there: then a

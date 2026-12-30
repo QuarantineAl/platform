@@ -799,20 +799,40 @@ search_users() {
   printf '%s' "$response"
 }
 
+# refuse_shared_email <email> <search_users response> — dies when more than
+# one person has the address. The search covers all organizations, so taking
+# the first one could change the wrong account without a word. Ids only: the
+# names belong to people the operator may not have meant.
+refuse_shared_email() {
+  local addr="$1" response="$2" matches returned total
+  returned="$(printf '%s' "$response" | yq -p json '(.result // []) | length')"
+  # Zitadel can count more matches than it returns.
+  total="$(printf '%s' "$response" | yq -p json '.details.totalResult // "0"')"
+  [[ "$returned" -gt 1 || "$total" -gt 1 ]] || return 0
+  matches="$(printf '%s' "$response" | yq -p json \
+    '.result[] | "  user " + .userId + " in organization " + .details.resourceOwner')"
+  die "more than one Zitadel user has the email '${addr}', so nothing was done:
+${matches}
+The command finds a person by email only and can't tell which one you mean. Open https://auth.${DOMAIN}/ui/console and look up both by their user id. Then make your change there, or delete the account that shouldn't exist (or change its email) and run the command again."
+}
+
 # resolve_user_id <email> — userId for a human user with exactly this email,
-# or empty. Email is the join key between Zitadel and a tenant's allowlist,
-# so this is what keeps every mode's <email> argument from ever needing to
-# become a pasted id.
+# or empty. Dies when two people have it. Email is the join key between
+# Zitadel and a tenant's allowlist, so this is what keeps every mode's <email>
+# argument from ever needing to become a pasted id.
+# Called in $(...), where set -e is off: each failure has to be passed on.
 resolve_user_id() {
-  local addr="$1"
-  search_users "$(printf '{"emailQuery":{"emailAddress":"%s","method":"TEXT_QUERY_METHOD_EQUALS"}}' "$addr")" \
-    | yq -p json '(.result // [])[0].userId // ""'
+  local addr="$1" response
+  response="$(search_users "$(printf '{"emailQuery":{"emailAddress":"%s","method":"TEXT_QUERY_METHOD_EQUALS"}}' "$addr")")" \
+    || return 1
+  refuse_shared_email "$addr" "$response"
+  printf '%s' "$response" | yq -p json '(.result // [])[0].userId // ""'
 }
 
 # require_user_id <email> — resolve or die with an actionable message.
 require_user_id() {
   local addr="$1" uid
-  uid="$(resolve_user_id "$addr")"
+  uid="$(resolve_user_id "$addr")" || exit 1
   [[ -n "$uid" ]] || die "no Zitadel user with email '${addr}' — create one first: quarantine user add ${addr} --invite"
   printf '%s' "$uid"
 }
@@ -1022,6 +1042,7 @@ if [[ "$MODE" == "user-show" ]]; then
   users_response="$(search_users "$(printf '{"emailQuery":{"emailAddress":"%s","method":"TEXT_QUERY_METHOD_EQUALS"}}' "$email")")"
   found="$(printf '%s' "$users_response" | yq -p json '(.result // []) | length')"
   [[ "$found" != "0" ]] || die "no Zitadel user with email '${email}'"
+  refuse_shared_email "$email" "$users_response"
 
   if [[ "$want_json" == true ]]; then
     printf '%s' "$users_response" | yq -p json -o json "{\"user\": ((.result // [])[0] | ${USER_PROJECTION})}"

@@ -25,7 +25,9 @@
 #     entered for on the admin page, and gets 401 until then;
 #   - oauth2-proxy-notify signs people in to the admin page with it. Zitadel
 #     lets in anyone with any role in the project; notify-admin then asks for
-#     notify:admin itself. notify:publish is for machine users, not people.
+#     notify:admin (the owner) or notify:member (a customer's people, who see
+#     only their own organization). notify:publish is for machine users, not
+#     people.
 #
 # Who reaches what:
 #   - apps call notify-api on the internal network,
@@ -48,13 +50,17 @@
 #                              the old key, for notify-worker and notify-admin
 # notify has no PR previews: it is a catalog app, deployed only from here.
 #
-# PIN CHECKPOINT: ghcr.io/quarantineal/notify:0.6.0.
+# PIN CHECKPOINT: ghcr.io/quarantineal/notify:0.7.0.
 # Set NOTIFY_VERSION in manifest.yaml to take another, but none before 0.6.0:
-# those take the apps and accounts from variables that are not set here.
+# those take the apps and accounts from variables that are not set here. 0.6.0
+# runs, also on a database that 0.7.0 has used: it sends, and the owner's page
+# saves. But its page refuses a customer's own people, and it doesn't know about
+# removals (a customer that is being removed would send again), the names of
+# removed apps, or the check that a customer's mail server is public.
 
 services:
   notify-api:
-    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.6.0}
+    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.7.0}
     container_name: quarantine-notify-api
     restart: unless-stopped
     profiles: [notify]
@@ -122,7 +128,7 @@ services:
       - traefik.http.routers.notify-unsubscribe.service=notify-api
 
   notify-worker:
-    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.6.0}
+    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.7.0}
     container_name: quarantine-notify-worker
     restart: unless-stopped
     profiles: [notify]
@@ -177,7 +183,7 @@ services:
       start_period: 30s
 
   notify-admin:
-    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.6.0}
+    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.7.0}
     container_name: quarantine-notify-admin
     restart: unless-stopped
     profiles: [notify]
