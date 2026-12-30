@@ -412,7 +412,7 @@ It needs no login, and says only `ok` or `failing`.
 | Retries | `2`, so it takes three tries in a row to turn red |
 
 **3.** Under *Notifications*, switch on the Telegram notification that your
-other checks use. If there is none yet, press *Setup Notification* and choose
+other checks use. If there is none yet, press *Set Up Notification* and choose
 Telegram.
 
 **4.** Press *Save*. After a minute it is green.
@@ -426,8 +426,8 @@ password or a mail server that refuses: one of those would keep the check red
 and hide the next real fault. It also stays green when Expo is down for
 everybody, so Telegram doesn't tell you about that. Both are on the
 [dashboard](#the-dashboard-and-activity), which shows the failing accounts to
-you and to the customer. Much to send at once doesn't turn it red either. Of a
-paused customer only its events count, and a customer that is being removed
+you and to the customer. Many pushes or emails at once don't turn it red either.
+Of a paused customer only its events count, and a customer that is being removed
 doesn't count.
 
 ### When it turns red
@@ -440,22 +440,28 @@ check looks at, so then read the check's log:
 docker logs quarantine-notify-admin 2>&1 | grep ChannelsHealth | tail -20
 ```
 
-A line is written when a problem starts, with the time in UTC, and one that
-starts with `Over:` when it ends. A problem without an `Over:` line after it is
-still there. The lines are written when the check is asked, and a new container,
-for example after a deploy, starts an empty log.
+A line is written when a problem starts, with the time in UTC, and one that says
+`Over:` when it ends. Since the container last started, a problem without an
+`Over:` line after it is still there. What was written before that start doesn't
+tell: a problem that ended during a restart never gets its line. The lines are
+written when the check is asked, and a new container, for example after a deploy,
+starts an empty log.
 
-For most of them you need the worker's log too:
+For most of them you need the worker's log too. Read it from the time that stands
+after `since` in the check's line, or a little earlier. For
+`Pushes are not sent, since 2026-12-30T14:05:00.000Z`:
 
 ```bash title="dev server"
-docker logs --since 1h quarantine-notify-worker
+docker logs --since 2026-12-30T14:00:00Z quarantine-notify-worker
 ```
+
+If the line has no time, leave out `--since` and its value.
 
 | What the log says | What it means | What to do |
 |---|---|---|
 | `No worker is there` | notify-worker hasn't been heard of for 5 minutes, or never. Nothing is sent | Read the worker's log, then `docker restart quarantine-notify-worker`. If there is no such container, run `quarantine start` |
-| `Events are not put in the bell` | An event has waited more than 10 minutes | Read the worker's log for the reason. If there is none, restart the worker |
-| `Events failed for good` | An event could not be put in the bell after all tries | Read the worker's log, repair the cause, then press *Retry* or *Discard* in *Activity*. Left alone, it is deleted after 7 days |
+| `Events are not put in the bell` | An event has waited more than 10 minutes. A large backlog can cause this too | Read the worker's log before you restart anything. If lines like `Event <id>: 3 recipients` keep coming, it is working through them: wait. If not, and there is no reason in it, restart the worker |
+| `Events failed for good` | An event could not be put in the bell after all tries | Read the worker's log, repair the cause, then press *Retry* or *Discard* in *Activity*. Left alone, it is deleted after 7 days, or 14 if it failed under 0.7.0 |
 | `Pushes are not sent` | A push is more than 30 minutes late, and the customer's Expo account hasn't worked or failed once in 30 minutes | Read the worker's log. If there is no reason in it, restart the worker |
 | `Daily emails are not sent` | The same for a daily email and the mail account | The same |
 | `Pushes were given up` | notify dropped a push, and not because of the customer's account | Read the worker's log. It can't be sent again. Green one hour after the last one |
