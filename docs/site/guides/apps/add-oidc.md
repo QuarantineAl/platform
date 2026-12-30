@@ -142,9 +142,10 @@ app). Grant access with
 [Add a user](../users/add-a-user.md).
 
 Zitadel makes this check, before oauth2-proxy ever sees the person. That is
-why a sidecar can set `OAUTH2_PROXY_EMAIL_DOMAINS` to `"*"`. All sidecars
-share one cookie secret (`core.oauth2_proxy.cookie_secret`); it only signs
-each sidecar's own session cookie.
+why a sidecar can set `OAUTH2_PROXY_EMAIL_DOMAINS` to `"*"`. The
+sidecars share one cookie secret (`core.oauth2_proxy.cookie_secret`), which
+only signs each sidecar's own session cookie. notify's has a secret of its
+own, so its sessions can be ended without signing people out elsewhere.
 
 One case needs more. If several instances of one app share a single Zitadel
 application (for example a shared instance plus one instance per customer),

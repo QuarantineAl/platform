@@ -427,25 +427,30 @@ apps:
   - name: notify
     kind: app
     compose_path: apps/third-party/notify/compose.yaml
-    # Only /v1/unsubscribe is public on this host (links in emails). People
-    # reach the rest through their own app's host (/api/notify, a
+    # Only /v1/unsubscribe is public on this host (links in emails); the rest
+    # of it is the admin page, behind a login. People reach their
+    # notifications through their own app's host (/api/notify, a
     # ForwardAuth label snippet in the app's compose file), and apps call
     # notify-api on the internal network.
     subdomain: notify
     needs_db: true
     # notify-api: its pool (DATABASE_POOL_MAX, 10), pg-boss (3) and its own
     # LISTEN connection = 14. notify-worker: its pool (10), pg-boss (5) and
-    # pg-boss's LISTEN connection = 16. Migrations run before the pools
-    # open. 30 together, plus 2 to spare; raise it with a second copy.
-    db_connection_limit: 32
+    # pg-boss's LISTEN connection = 16. notify-admin: its pool (3) and
+    # pg-boss (3) = 6. Migrations run before the pools open. 36 together,
+    # plus 2 to spare; raise it with a second copy.
+    db_connection_limit: 38
     needs_oidc: true
-    # notify signs no one in. Its OIDC client is what it checks publishers'
-    # tokens with (Zitadel's token introspection), and this role is what a
-    # publisher's machine user needs: `quarantine machine onboard <app>-notify
-    # --grant notify notify:publish --deliver-to <app>`.
+    # One OIDC client for two things: checking publishers' tokens (Zitadel's
+    # token introspection) and signing people in to the admin page.
+    # notify:publish is for a publisher's machine user: `quarantine machine
+    # onboard <app>-notify --grant notify notify:publish --deliver-to <app>`.
+    # notify:admin is for people, and gives them the whole page: `quarantine
+    # user grant <email> notify notify:admin`.
     zitadel_roles:
       - "notify:publish"
-    # Required for every OIDC client; nothing is ever redirected here.
+      - "notify:admin"
+    # The admin page's login proxy (oauth2-proxy-notify).
     oidc_redirect_uris:
       - "https://notify.${DOMAIN}/oauth2/callback"
     generated_secrets:
@@ -458,10 +463,25 @@ apps:
       - key: unsubscribe_secret
         env: NOTIFY_UNSUBSCRIBE_SECRET
         generator: hex32
+      # Encrypts the mail password and the Expo token saved on the admin
+      # page. Changing it takes a few steps, or they can't be opened:
+      # docs/site/guides/apps/notifications.md, "Change the key".
+      - key: settings_key
+        env: NOTIFY_SETTINGS_KEY
+        generator: hex32
+      # Encrypts the admin page's sessions. Changing it signs everyone out of
+      # that page. oauth2-proxy takes 16, 24 or 32 bytes, so not hex32 (64).
+      - key: cookie_secret
+        env: NOTIFY_COOKIE_SECRET
+        generator: alnum32
     notes: >-
       Notifications for your own apps: an inbox per person with a live
-      unread count (SSE), from events the apps publish. Two containers from
-      one image, notify-api and notify-worker, on the shared Postgres. An app
+      unread count (SSE), from events the apps publish. Three containers from
+      one image, notify-api, notify-worker and notify-admin, on the shared
+      Postgres. notify-admin is the owner's page at notify.<domain>, for
+      people with notify:admin (`quarantine user grant <email> notify
+      notify:admin`): it shows whether everything works and takes the mail
+      account and the Expo token. An app
       publishes with its own machine user (`quarantine machine onboard
       <app>-notify --grant notify notify:publish --deliver-to <app>`), and
       notify must be told which app that machine user is: NOTIFY_PUBLISHERS

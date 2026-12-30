@@ -2,24 +2,30 @@
 #
 # notify (github.com/QuarantineAl/notify): notifications for the
 # organization's own apps. An app publishes events; notify turns them into
-# an inbox per person, with a live unread count over SSE. One image, two
+# an inbox per person, with a live unread count over SSE. One image, three
 # containers: notify-api (ROLE=api) answers HTTP, notify-worker
 # (ROLE=worker) fans events out to their recipients, sends pushes to phones
 # through Expo, emails people what they have not read (once a day at most),
-# and prunes old rows.
+# and prunes old rows, and notify-admin (ROLE=admin) serves the owner's page:
+# whether everything works, the mail account and the Expo token. A fourth
+# container, oauth2-proxy-notify, signs people in before they reach the page.
 #
 # needs_db: true. Database and role "notify" on the shared Postgres, password
-# from generated_secrets (DATABASE_PASSWORD_NOTIFY). Both containers run the
+# from generated_secrets (DATABASE_PASSWORD_NOTIFY). All three run the
 # migrations at start, one at a time (a Postgres advisory lock). notify-api
 # holds one LISTEN connection; it goes straight to Postgres, never through a
 # pooler (LISTEN does not survive one).
 #
-# needs_oidc: true, but nobody signs in to notify. notify-api checks a
-# publisher's token with Zitadel's token introspection, which needs a
-# client of notify's own project (OIDC_CLIENT_ID_NOTIFY and
-# OIDC_CLIENT_SECRET_NOTIFY) and that project's id (ZITADEL_PROJECT_ID_NOTIFY:
-# a token counts only when its audience names notify). A machine user
-# with notify:publish publishes as the one app NOTIFY_PUBLISHERS maps it to.
+# needs_oidc: true. notify has one client in Zitadel (OIDC_CLIENT_ID_NOTIFY
+# and OIDC_CLIENT_SECRET_NOTIFY), in a project of its own
+# (ZITADEL_PROJECT_ID_NOTIFY), for two things:
+#   - notify-api checks a publisher's token with it (Zitadel's token
+#     introspection). A token counts only when its audience names notify. A
+#     machine user with notify:publish publishes as the one app
+#     NOTIFY_PUBLISHERS maps it to;
+#   - oauth2-proxy-notify signs people in to the admin page with it. Zitadel
+#     lets in anyone with any role in the project; notify-admin then asks for
+#     notify:admin itself. notify:publish is for machine users, not people.
 #
 # Who reaches what:
 #   - apps call notify-api on the internal network,
@@ -30,27 +36,34 @@
 #     docs/site/guides/apps/notifications.md: the app says who is asking
 #     (ForwardAuth), and Traefik removes the cookie and the bearer token;
 #   - the only public route on notify.${DOMAIN} is /v1/unsubscribe, for the
-#     links in emails.
+#     links in emails. Everything else there is the admin page, and needs the
+#     login.
 #
 # Set by hand, in environments/<env>/settings.env (not secret: app names
 # and Zitadel user ids):
 #   NOTIFY_PUBLISHERS          <app>=<machine user id>, comma-separated;
 #                              `quarantine machine list --json` shows the id
 # Secrets, for notify-worker only, in environments/<env>/apps/notify.sops.env
-# (`quarantine start` decrypts it to notify.env):
+# (`quarantine start` decrypts it to notify.env). None is needed when they are
+# entered on the admin page, and what is saved there wins:
 #   NOTIFY_EXPO_ACCESS_TOKEN   sends pushes to phones; without it notify
 #                              sends none
 #   NOTIFY_SMTP_HOST, _PORT, _USER, _PASSWORD, _FROM
 #                              the mail account emails go out through;
 #                              without a host notify sends none
+# Only while the key that encrypts what is saved on the page is being changed
+# (the steps are in docs/site/guides/apps/notifications.md), in
+# environments/<env>/apps/notify-previous-key.sops.env:
+#   NOTIFY_SETTINGS_KEY_PREVIOUS
+#                              the old key, for notify-worker and notify-admin
 # notify has no PR previews: it is a catalog app, deployed only from here.
 #
-# PIN CHECKPOINT: ghcr.io/quarantineal/notify:0.4.0 (public, 2026-12-29).
+# PIN CHECKPOINT: ghcr.io/quarantineal/notify:0.5.0.
 # Set NOTIFY_VERSION in manifest.yaml to take another.
 
 services:
   notify-api:
-    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.4.0}
+    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.5.0}
     container_name: quarantine-notify-api
     restart: unless-stopped
     profiles: [notify]
@@ -108,16 +121,18 @@ services:
       # The service apps' label snippets route to (notify-api@docker).
       - traefik.http.services.notify-api.loadbalancer.server.port=3000
 
-      # notify's own host serves unsubscribe links only. No compress
+      # The one path on notify's own host that needs no login. No compress
       # middleware on anything that reaches notify-api: it would hold back
       # SSE writes.
       - traefik.http.routers.notify-unsubscribe.rule=Host(`notify.${DOMAIN}`) && PathPrefix(`/v1/unsubscribe`)
       - traefik.http.routers.notify-unsubscribe.entrypoints=websecure
       - traefik.http.routers.notify-unsubscribe.tls=true
+      # Above the login proxy's router (10), which takes the rest of the host.
+      - traefik.http.routers.notify-unsubscribe.priority=50
       - traefik.http.routers.notify-unsubscribe.service=notify-api
 
   notify-worker:
-    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.4.0}
+    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.5.0}
     container_name: quarantine-notify-worker
     restart: unless-stopped
     profiles: [notify]
@@ -144,10 +159,16 @@ services:
       # the secret it checks them with. Unused without a mail account.
       NOTIFY_PUBLIC_URL: https://notify.${DOMAIN}
       NOTIFY_UNSUBSCRIBE_SECRET: ${NOTIFY_UNSUBSCRIBE_SECRET}
+      # Opens the mail password and the Expo token saved on the admin page.
+      NOTIFY_SETTINGS_KEY: ${NOTIFY_SETTINGS_KEY}
     env_file:
       # A full path: this file may sit in the core's folder, away from the
       # organization's environments/. The CLI exports QUARANTINE_REPO.
       - path: ${QUARANTINE_REPO:-}/environments/${QUARANTINE_ENV:-}/apps/notify.env
+        required: false
+      # The old key, only while it is being changed (see the top). Without the
+      # file the variable is not set at all.
+      - path: ${QUARANTINE_REPO:-}/environments/${QUARANTINE_ENV:-}/apps/notify-previous-key.env
         required: false
     networks:
       # edge: the way out to Expo and the mail server. The worker has no Traefik labels, so
@@ -165,6 +186,111 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+
+  notify-admin:
+    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.5.0}
+    container_name: quarantine-notify-admin
+    restart: unless-stopped
+    profiles: [notify]
+    mem_limit: 256m
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ROLE: admin
+      PORT: 3000
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_NAME: notify
+      DATABASE_USER: notify
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD_NOTIFY}
+      # Few people use the page at once.
+      DATABASE_POOL_MAX: 3
+      # To check every login itself: who made the token, for whom, which role.
+      OIDC_ISSUER: https://auth.${DOMAIN}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID_NOTIFY}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET_NOTIFY}
+      OIDC_PROJECT_ID: ${ZITADEL_PROJECT_ID_NOTIFY}
+      # The page's own address: changes are only taken from there.
+      NOTIFY_PUBLIC_URL: https://notify.${DOMAIN}
+      # Encrypts the mail password and the Expo token saved on the page.
+      NOTIFY_SETTINGS_KEY: ${NOTIFY_SETTINGS_KEY}
+    env_file:
+      # The old key, as for the worker. Not notify.env: the page has no use
+      # for the secrets in it.
+      - path: ${QUARANTINE_REPO:-}/environments/${QUARANTINE_ENV:-}/apps/notify-previous-key.env
+        required: false
+    networks:
+      # edge: the login proxy, and Zitadel's public keys. Other containers on
+      # these networks can call the page without the proxy. That is fine here,
+      # unlike for vpn-ui: notify-admin believes no header that names a person,
+      # and checks the login token itself on every request.
+      - edge
+      - db
+    healthcheck:
+      # The same check as notify-api's.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/v1/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    # No Traefik labels: from outside, only the login proxy leads here.
+
+  oauth2-proxy-notify:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+    container_name: quarantine-oauth2-proxy-notify
+    restart: unless-stopped
+    # The process can never gain more rights than it started with.
+    security_opt:
+      - no-new-privileges:true
+    profiles: [notify]
+    environment:
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_OIDC_ISSUER_URL: https://auth.${DOMAIN}
+      OAUTH2_PROXY_CLIENT_ID: ${OIDC_CLIENT_ID_NOTIFY}
+      OAUTH2_PROXY_CLIENT_SECRET: ${OIDC_CLIENT_SECRET_NOTIFY}
+      # Its own secret, not the one the other login proxies share: changing it
+      # ends every session on this page and nowhere else.
+      OAUTH2_PROXY_COOKIE_SECRET: ${NOTIFY_COOKIE_SECRET}
+      # "*" is safe: Zitadel already refused anyone without a role in notify's
+      # project, and notify-admin asks for notify:admin.
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      # Zitadel only checks at login, so this is how long someone whose role
+      # was taken away can go on. The default is 168h.
+      OAUTH2_PROXY_COOKIE_EXPIRE: 12h
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      # Every request that passes the login goes on to the page.
+      OAUTH2_PROXY_UPSTREAMS: http://notify-admin:3000
+      OAUTH2_PROXY_REDIRECT_URL: https://notify.${DOMAIN}/oauth2/callback
+      # Sends the ID token to the page as Authorization: Bearer, in place of
+      # any such header the browser sent.
+      OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER: "true"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      # The last one asks for the person's roles, which notify-admin reads from
+      # the ID token. No offline_access: the session is never renewed.
+      OAUTH2_PROXY_SCOPE: "openid email profile urn:zitadel:iam:org:projects:roles"
+    networks:
+      - edge
+    # No healthcheck: the image has no shell or curl.
+    labels:
+      - traefik.enable=true
+      - traefik.http.services.oauth2-proxy-notify.loadbalancer.server.port=4180
+      # The whole host, except /v1/unsubscribe: that router's priority is 50.
+      - traefik.http.routers.oauth2-proxy-notify.rule=Host(`notify.${DOMAIN}`)
+      - traefik.http.routers.oauth2-proxy-notify.entrypoints=websecure
+      - traefik.http.routers.oauth2-proxy-notify.tls=true
+      - traefik.http.routers.oauth2-proxy-notify.priority=10
+      - traefik.http.routers.oauth2-proxy-notify.service=oauth2-proxy-notify
 
 networks:
   edge:
