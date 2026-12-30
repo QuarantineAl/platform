@@ -300,7 +300,7 @@ without a reload.
 - the panel, its agent and database use under 400 MB on the panel's server
   (Postgres is already there).
 
-## Stage 2: people
+## Stage 2: people (built 2026-12-30)
 
 Its own design: [people](2026-12-30-panel-stage-2-people-design.md), approved on
 2026-12-30. Where the two differ, that one is newer.
