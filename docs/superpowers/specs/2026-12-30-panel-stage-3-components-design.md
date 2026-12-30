@@ -1,9 +1,10 @@
 # Panel stage 3: components
 
-Date: 2026-12-30. Status: waiting for the owner's approval. Nothing is built.
+Date: 2026-12-30. Status: being built, on the owner's word.
 Part of [the panel's design](2026-12-30-panel-design.md); its rules apply here
-too. It changes that design in one place: [how the change gets into
-git](#how-the-change-gets-into-git).
+too. It changes that design in [how a change gets into
+git](#how-the-change-gets-into-git): the panel never writes there, and
+generated secrets are saved by a workflow instead of the panel.
 
 ## Why
 
@@ -14,7 +15,8 @@ deploy refuses to run. Our own repository has about 30 such "commit the
 generated secrets" changes since October 2026.
 
 After this stage it is one button, and the secrets save themselves. They do
-so for every deploy, also one started from a laptop.
+so for every deploy that runs on GitHub, also one nobody started from the
+page.
 
 ## What you can do
 
@@ -54,8 +56,8 @@ Choose who may open it", which leads to People.
   command. The page says when one is available.
 - Adding an app that is not in the catalog.
 - Deleting an app's data. Turning off keeps it, and the page says so.
-- The version of your own apps. Their entry says `dev` or `prod`, and their
-  own deploys move it. The page shows it and does not change it.
+- Your own apps. Each app's own deploy adds it and sets its version, so one
+  turned off here would come back by itself. The page shows them and says so.
 
 ## How the change gets into git
 
@@ -69,31 +71,33 @@ So the panel gets no right to write, only to start workflows:
 
 ```text
  page ─ panel ── "turn on uptime-kuma on dev" ──► GitHub: change.yml
-                                                    │
-   1  on dev's runner      does this server allow it? is it possible?
-   2  on the panel's own   change one entry in the manifest, check it,
-      server's runner      commit it to main
-   3  on dev's runner      quarantine deploy, as today
-   4  on the panel's own   commit the secrets the deploy generated
-      server's runner
-   5  on dev's runner      take that commit, so the server is in step
+
+   1  on dev               does this server allow it? is it possible?
+   2  on GitHub's machine  change one entry in the manifest, check it,
+                           commit it to main
+   3  on dev               quarantine deploy, as today
+   4  on GitHub's machine  commit the secrets the deploy generated, if any
 ```
 
 | Way | For | Against |
 |---|---|---|
 | The panel writes to git itself (first design) | a pull request for each change | its key could change anything on every server |
-| The server writes to git | no GitHub connection needed | dev would hold a key that changes prod's files too |
-| **A workflow writes, the panel only starts it** (chosen) | the panel can ask only for what the workflow offers; secrets are saved for every deploy | no pull request; one more workflow file in each organization's repository |
+| A server writes to git | needs no GitHub machine | see below: dev could get at prod |
+| **A workflow writes, the panel only starts it** (chosen) | the panel can ask only for what the workflow offers; secrets are saved for every deploy | no pull request; uses a few of GitHub's minutes |
+
+**Why GitHub's own machines for steps 2 and 4.** They hold a token that can
+write to the repository. Every server has a key that lets it register
+runners, under any name. A broken-into dev could call itself prod, receive
+the job, and with it the token. GitHub's machines can't be impersonated.
+A change uses one or two of the 2,000 free minutes a month. When they run
+out, changes from the page wait for the next month or for a paid plan;
+the CLI keeps working.
 
 **No pull request.** The workflow runs `quarantine check` on the change
 before it commits, and changes only that one entry. A person would have
 nothing to review: they just pressed the button. The commit names the change,
-such as `Turn on uptime-kuma on dev (panel change 7f3a)`. It names no person,
-because git keeps that forever; the panel's history has it for 12 months.
-
-**The write token** exists only during steps 2 and 4, and only on the server
-the panel runs on, which is prod where there is a prod. Dev never gets it,
-so dev still can't change prod.
+such as `Turn on uptime-kuma on dev`. It names no person, because git keeps
+that forever; the panel's history has it for 12 months.
 
 ## Rules
 
@@ -101,30 +105,35 @@ Checked on the server, in step 1. The panel checks them too, to explain them.
 
 1. The server's level is `manage`. It is set only there, with
    `quarantine panel access manage`. Every server starts at `view`.
-2. The app is in the catalog, and the version is a plain tag whose image
-   exists.
+2. The app is in the platform's catalog, and the version is a plain tag whose
+   image exists.
 3. These can't be turned off here: Traefik, Postgres, Zitadel, the runner
-   (deploys go through it), Garage while an app needs a bucket, and the panel
-   and its agents.
+   (deploys go through it), Garage while an app needs a bucket, the panel and
+   its agents, and your own apps.
 4. A request older than 15 minutes is dropped. Otherwise a runner that was
    off for a day would come back and carry out yesterday's click.
 5. One change at a time per server.
 
-And in the workflows:
+And after that:
 
 6. Step 2 writes only `environments/<env>/manifest.yaml`. Step 4 writes only
-   that environment's secrets files and `.sops.yaml`, and only when they are
-   encrypted. What comes from the server is read as data, never run.
+   `environments/<env>/secrets.sops.yaml`, and only when every value is
+   encrypted, the keys it is encrypted for are the same, and nothing that git
+   has is missing or different. What comes from the server is read as data,
+   never run.
 7. Prod needs `prod` typed. The page first lists everything merged since
    prod's last deploy, because a deploy brings all of it. If main moved after
    the list was shown, the change stops and the list is shown again.
-8. The normal deploy workflow also asks for `manage` when an app such as the
-   panel started it and not a person. Otherwise the panel could deploy a
-   server that is at `view`.
+8. `quarantine deploy` itself refuses a deploy that an app started on GitHub,
+   and not a person, unless the server is at `manage` and the commit is on
+   main. Otherwise the panel's key could deploy a server that is at `view`, or
+   an unmerged branch. It looks at who started this run, also when an old run
+   is repeated.
 
 What a stolen panel key could still do: turn apps on and off on servers at
-`manage`, deploy what is already merged there, and stop or repeat workflow
-runs. It could not change files or read secrets.
+`manage`, deploy what is already merged there, stop, repeat or delete workflow
+runs, and read their logs. The typed `prod` is the page's, so it would not
+stop a thief. It could not change files or read secrets.
 
 ## Turning on and off
 
@@ -134,7 +143,8 @@ runs. It could not change files or read secrets.
   field, `start_note`, says that before you press the button.
 - **Turning off** lists what depends on the app, and needs its name typed
   when others use it or on prod. People can't open it any more; data, login
-  setup and secrets stay. Turning it on again brings it back as it was.
+  setup and secrets stay. Turning it on again finds them, and starts with the
+  platform's default version.
 - **A new version** can change the app's data for good. The page warns that
   going back to an older one may not work, and that a backup comes first.
 - **Turning on is not tested by us.** "Running" means its containers are
@@ -157,20 +167,28 @@ Undo is another change, with the same steps.
 
 ## Secrets after every deploy
 
-Steps 4 and 5 become part of the platform's deploy workflow, so they run after
-each deploy, also after a failed one: the server may have generated secrets
-before it failed. When nothing was generated, they do nothing.
+The deploy workflow hands over the server's secrets file when it differs from
+git, also after a failed deploy: the server may have generated secrets before
+it failed. A second workflow, `save-secrets.yml`, commits it. When nothing
+was generated, it does not run.
 
-Step 5 replaces the server's copy only when it is identical to what is now in
-git. If it differs, it stops and says so, as today. A push made by a workflow
-starts no other workflow, so this can't go round in circles.
+The server is not touched for that. Its copy stays as it is, and the next
+deploy sees that git has the same content and moves on. So the server's
+commit always means "this is deployed". When git has something different, the
+deploy stops and says so, as today.
+
+A failed deploy puts the server back to the commit before. The secrets file is
+kept through that: an app that already runs must never get new passwords.
+
+A push made by a workflow starts no other workflow, so this can't go round in
+circles.
 
 ## Connecting GitHub
 
 Once per organization, by an owner of its GitHub organization:
 
-1. **On a laptop:** add the new `change.yml` to your platform repository and
-   let `deploy.yml` save secrets. The guide has both files to copy.
+1. **On a laptop:** add the new `change.yml` to your platform repository, and
+   a job to `deploy.yml` that saves secrets. The guide has both to copy.
 2. **In the panel:** press "Connect GitHub". GitHub shows what will be
    created: an app that belongs to you, with **Actions: write** and nothing
    else that can write. Install it on the platform repository only.
@@ -188,17 +206,13 @@ to it. The page says so when a push is refused.
 
 | Where | What |
 |---|---|
-| core | `change.yml` as a reusable workflow; saving secrets in `deploy-platform.yml`; the server's check (step 1) and "take the saved secrets" (step 5) as CLI commands; what a deploy would bring, for the page; default versions and locks in the status; `start_note`; docs |
+| core | two reusable workflows, `change-component.yml` and `save-secrets.yml`; `quarantine change`, the commands they run; the new rules in `quarantine deploy`; what a deploy would bring, for the page; default versions and locks in the status; `start_note`; docs |
 | panel | the GitHub connection, the buttons and steps on a component, the prod list, history of components |
 | agent | nothing new: it already carries operations |
 
 Order: first saving secrets after every deploy, which helps without the panel
 too and can be released alone. Then the workflow and the server's check, then
 the page. Dev first; prod with the owner's OK.
-
-**For our own repository:** our panel is on prod, so steps 2 and 4 would run
-on prod's runner from the start, also while we try this on dev. They only
-use git there and touch nothing that runs. That needs the owner's OK too.
 
 ## Done when
 
@@ -217,12 +231,10 @@ use git there and touch nothing that runs. That needs the owner's OK too.
 
 ## To find out while planning
 
-- An app deployed at an older build (`quarantine app deploy --ref`) moves to
-  its newest build at the next deploy of the server. Turning on something else
-  on prod would do that too. Can the prod list show it?
-- GitHub keeps one waiting run per server and cancels older waiting ones. It
-  offers a longer queue; does that fit, or does the panel wait itself?
-- Whether `quarantine check` notices an app that needs a setting nobody made.
+- Whether a failed deploy still hands its result to the job that saves secrets.
+  Otherwise "Try again" does it.
+- Whether GitHub's machines run for our repository: they were blocked on
+  27 December.
 
 ## Calls made while writing (the owner can overrule any)
 
@@ -232,5 +244,6 @@ use git there and touch nothing that runs. That needs the owner's OK too.
 - The panel can't turn off itself or its agents.
 - The admin role `panel:admin` covers this too; there is no second role.
 - A failed change is not undone by itself. Someone decides.
-- Your own apps can be turned on and off, but keep the version their deploys
-  give them.
+- Your own apps are left out.
+- A second waiting deploy replaces the first, as today. The newer one brings
+  both.
