@@ -66,6 +66,17 @@ out="$(deploy)" && fail "a failed start must fail the deploy"
 assert_eq "$old" "$(org_head)" "a failed start puts the org back"
 assert_eq $'a\nb\nlocal' "$(on_server | head -n 3)" "with every secret made so far"
 
+# secrets_survive_a_full_disk: the copy that is set aside stays in one piece,
+# and the next deploy finds it.
+server_with_secrets
+commit_secrets $'a\nb'
+org="$QUARANTINE_ROOT/org"
+mv "$org/$secrets" "$org/.git/quarantine-secrets"; g -C "$org" checkout -- "$secrets" # killed in between
+commit_other more
+out="$(deploy)" || fail "a deploy after a killed one: $out"
+assert_eq $'a\nb' "$(on_server)" "has the secrets that were set aside"
+[[ ! -e "$org/.git/quarantine-secrets" ]] || fail "and leaves no copy"
+
 # --- who may start a deploy on GitHub ----------------------------------------
 # as <actor> <deploy options...>
 as() { local who="$1"; shift; GITHUB_ACTIONS=true GITHUB_TRIGGERING_ACTOR="$who" "$cli" deploy "$@" 2>&1; }
@@ -73,7 +84,12 @@ export QUARANTINE_PANEL_DIR=/nonexistent
 new_server
 deploy >/dev/null || fail "first deploy fails"
 commit_other one
-out="$(as 'x[bot]')" || fail "without a panel, an app may deploy: $out"
+out="$(as 'x[bot]')" && fail "without a panel, an app must not deploy either"
+assert_contains "$out" "quarantine panel access manage" "it says how to allow it"
+# A bot that merges a pull request pushes to main: that is a merge like any.
+out="$(GITHUB_EVENT_NAME=push GITHUB_RUN_ATTEMPT=1 as 'x[bot]')" || fail "a merge by a bot deploys: $out"
+commit_other again
+out="$(GITHUB_EVENT_NAME=push GITHUB_RUN_ATTEMPT=2 as 'x[bot]')" && fail "an app that repeats an old run is not a merge"
 export QUARANTINE_PANEL_DIR="$QUARANTINE_ROOT/panel"
 mkdir "$QUARANTINE_PANEL_DIR"
 for level in "" view people; do

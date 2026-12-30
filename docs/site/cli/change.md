@@ -37,5 +37,6 @@ An empty version is the platform's default.
 
 The file comes from a server, so it is checked first. Every value must be
 encrypted, for the same keys as the file in git, and nothing that git has may
-be missing. A value that a person changed in git and the server changed too
-stops it: bring them together by hand.
+be missing. A server only adds secrets: when a value that git has is another
+one on the server, `save` stops. If someone changed it there on purpose,
+commit it through a pull request.

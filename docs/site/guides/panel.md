@@ -213,7 +213,7 @@ secrets, invite codes or logs.
 | `no email went out` | The server has no mail server set up, or it refused. The account exists. Run the command the page shows |
 | `connect GitHub` | See [Change components](#change-components) |
 | `Waiting for dev's runner` | The server's CI runner is busy or off. After 15 minutes the change is dropped |
-| `The deploy failed` | The server runs what it ran before, but git has the change. Press **Undo**, or fix the reason and press **Try again** |
+| `The deploy failed` | The server runs what it ran before, but git has the change. Press **Undo**. If the reason was on the server, such as a full disk, fix it and press **Try again**. If you fixed it with a merge, deploy again instead: **Try again** repeats the old commit |
 | `could not write to the repository` | `main` is protected: let GitHub Actions push to it |
 | `You don't have access` | Grant the role (step 3), then sign in again |
 

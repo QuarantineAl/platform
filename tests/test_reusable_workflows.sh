@@ -106,6 +106,7 @@ for f in "$wf"/change-component.yml "$wf"/save-secrets.yml "$wf"/deploy-platform
   [[ "$(yq '.permissions // {} | .contents' "$f")" =~ ^(read|null)$ ]] || fail "$name: may write by default"
 done
 change="$wf/change-component.yml"
+assert_contains "$(yq '.jobs.allow.steps[0].run' "$change")" "scripts/install-deps.sh" "a new runner container has no tools yet"
 assert_eq "ubuntu-latest" "$(yq '.jobs.write.runs-on' "$change")" "the manifest is changed on GitHub's machine"
 assert_eq "ubuntu-latest" "$(yq '.jobs.save.runs-on' "$wf/save-secrets.yml")" "secrets are saved on GitHub's machine"
 assert_eq "allow" "$(yq '.jobs.write.needs' "$change")" "nothing is written before the server allows it"

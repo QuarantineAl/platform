@@ -2265,6 +2265,7 @@ cmd_deploy() {
     [[ "$a" == -h || "$a" == --help ]] && { deploy_usage; return 0; }
   done
   [[ -f "$QUARANTINE_CONFIG_FILE" ]] || die "no config at ${QUARANTINE_CONFIG_FILE} — run 'quarantine init' first"
+  _deploy_may_start
   if [[ "$(config_layout)" == fork ]]; then
     [[ $# -eq 0 ]] \
       || die "deploy takes no options with repo: in the server config (fork layout); --ref is only supported in the pinned layout (org:)"
@@ -2315,7 +2316,11 @@ cmd_deploy() {
   trap '_deploy_interrupted 129' HUP
   log "updating ${org} to ${ref}"
   git -C "$org" fetch --quiet origin || die "git fetch failed in ${org}"
-  _deploy_may_start "$ref"
+  if _deploy_by_an_app; then
+    git -C "$org" merge-base --is-ancestor "$ref" origin/main \
+      || die "${ref} is not on main, and ${GITHUB_TRIGGERING_ACTOR} may deploy only what is merged; nothing was changed"
+  fi
+  _deploy_find_secrets
   # A deploy that waited while a newer one ran has nothing left to do. By
   # hand it is an error: that person wanted to go back.
   if [[ -n "$want" && "$want" != "$old_head" && "${GITHUB_ACTIONS:-}" == true ]] \
@@ -2396,6 +2401,7 @@ cmd_deploy() {
   #    one for a rollback). A failed cleanup does not fail the deploy.
   core_switch "$version" || die "could not point core/current at ${version}"
   trap - INT TERM HUP
+  [[ -z "$_DEPLOY_SECRETS_COPY" ]] || rm -f "$_DEPLOY_SECRETS_COPY"
   log "core/current -> ${version}"
   core_prune 2 ${prev:+"$prev"} || warn "could not remove every old core release; the deploy itself worked"
 }
@@ -2410,17 +2416,49 @@ _DEPLOY_ORG=""
 _DEPLOY_OLD_HEAD=""
 _DEPLOY_RESTORE_ERR=""
 _DEPLOY_SECRETS=""      # the secrets file, inside the org
-_DEPLOY_SECRETS_COPY="" # a copy of it, while git moves the org
+_DEPLOY_SECRETS_COPY="" # where a copy of it is, while git moves the org
 
-# An app on GitHub (like the panel's), and not a person, started this run:
-# then this server must allow it, and only what is on main may come. Whoever
-# starts an old run again counts, not who started it first.
+# An app on GitHub (like the panel's), and not a person, started this run.
+# Whoever starts an old run again counts, not who started it first. An app
+# that merges a pull request is different: that is a merge like any other.
+_deploy_by_an_app() {
+  [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_TRIGGERING_ACTOR:-}" == *"[bot]" ]] || return 1
+  [[ "${GITHUB_EVENT_NAME:-}" != push || "${GITHUB_RUN_ATTEMPT:-}" != 1 ]]
+}
+# Then this server must allow it, also when it never joined a panel.
 _deploy_may_start() {
-  [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_TRIGGERING_ACTOR:-}" == *"[bot]" && -d "$PANEL_DIR" ]] || return 0
-  [[ "$(panel_level)" == manage ]] \
+  ! _deploy_by_an_app || [[ "$(panel_level)" == manage ]] \
     || die "${GITHUB_TRIGGERING_ACTOR} may not deploy this server; nothing was changed. To allow it, on the server: quarantine panel access manage"
-  git -C "$_DEPLOY_ORG" merge-base --is-ancestor "$1" origin/main \
-    || die "${1} is not on main, and ${GITHUB_TRIGGERING_ACTOR} may deploy only what is merged; nothing was changed"
+}
+
+# _deploy_git_has <file> <commits> — do any of these commits have exactly
+# this file as the secrets?
+_deploy_git_has() {
+  local blob commit commits
+  blob="$(git -C "$_DEPLOY_ORG" hash-object -- "$1")" \
+    && commits="$(git -C "$_DEPLOY_ORG" rev-list "$2" -- "$_DEPLOY_SECRETS")" || die "could not read the commits of ${_DEPLOY_ORG}; nothing was changed"
+  for commit in $commits; do
+    [[ "$(git -C "$_DEPLOY_ORG" rev-parse --quiet --verify "${commit}:${_DEPLOY_SECRETS}")" != "$blob" ]] || return 0
+  done
+  return 1
+}
+_deploy_secrets_changed() {
+  [[ -f "${_DEPLOY_ORG}/${_DEPLOY_SECRETS}" ]] && ! git -C "$_DEPLOY_ORG" diff --quiet HEAD -- "$_DEPLOY_SECRETS"
+}
+
+# _deploy_find_secrets — a deploy that was killed may have left the copy that
+# it set aside. Put it back, unless git or the org has it already.
+_deploy_find_secrets() {
+  local file="${_DEPLOY_ORG}/${_DEPLOY_SECRETS}" copy="${_DEPLOY_ORG}/.git/quarantine-secrets"
+  [[ -f "$copy" ]] || return 0
+  if cmp -s "$copy" "$file" || _deploy_git_has "$copy" HEAD; then
+    rm -f "$copy"
+  elif _deploy_secrets_changed; then
+    die "an earlier deploy was stopped and left secrets in ${copy}, and ${file} has others; nothing was changed. Bring them together by hand, then delete ${copy}"
+  else
+    warn "putting back the secrets that an earlier deploy had set aside"
+    mv "$copy" "$file" || die "could not put ${copy} back"
+  fi
 }
 
 # _deploy_settle_secrets <ref> — `start` generates secrets into the org, so
@@ -2428,27 +2466,24 @@ _deploy_may_start() {
 # that come now have exactly this file, git may replace it. When they have
 # another one, a person must look: stop.
 _deploy_settle_secrets() {
-  local file="${_DEPLOY_ORG}/${_DEPLOY_SECRETS}" mine commit commits
-  [[ -f "$file" ]] && ! git -C "$_DEPLOY_ORG" diff --quiet HEAD -- "$_DEPLOY_SECRETS" || return 0
-  commits="$(git -C "$_DEPLOY_ORG" rev-list "HEAD..$1" -- "$_DEPLOY_SECRETS")" || die "could not read the commits of ${_DEPLOY_ORG}; nothing was changed"
-  [[ -n "$commits" ]] || return 0
-  mine="$(git -C "$_DEPLOY_ORG" hash-object -- "$file")"
-  for commit in $commits; do
-    [[ "$(git -C "$_DEPLOY_ORG" rev-parse --quiet --verify "${commit}:${_DEPLOY_SECRETS}")" == "$mine" ]] || continue
-    _deploy_take_secrets
-    return 0
-  done
-  die "${_DEPLOY_SECRETS} has secrets that this server generated, and git has a different version of it; nothing was changed. Copy the server's file off, bring both together through a pull request, then put the server's copy back"
+  _deploy_secrets_changed || return 0
+  [[ -n "$(git -C "$_DEPLOY_ORG" rev-list -1 "HEAD..$1" -- "$_DEPLOY_SECRETS")" ]] || return 0
+  _deploy_git_has "${_DEPLOY_ORG}/${_DEPLOY_SECRETS}" "HEAD..$1" \
+    || die "${_DEPLOY_SECRETS} has secrets that this server generated, and git has a different version of it; nothing was changed. Copy the server's file off, bring both together through a pull request, then put the server's copy back"
+  _deploy_take_secrets || die "could not set ${_DEPLOY_SECRETS} aside; nothing was changed"
 }
+# The copy is a file, not a variable: a full disk or a kill in between must
+# not lose the only copy.
 _deploy_take_secrets() {
-  _DEPLOY_SECRETS_COPY="$(cat "${_DEPLOY_ORG}/${_DEPLOY_SECRETS}")" \
-    && git -C "$_DEPLOY_ORG" checkout --quiet HEAD -- "$_DEPLOY_SECRETS" \
-    || die "could not set ${_DEPLOY_SECRETS} aside"
+  local copy="${_DEPLOY_ORG}/.git/quarantine-secrets"
+  cp -p "${_DEPLOY_ORG}/${_DEPLOY_SECRETS}" "${copy}.new" && mv "${copy}.new" "$copy" || return 1
+  _DEPLOY_SECRETS_COPY="$copy"
+  git -C "$_DEPLOY_ORG" checkout --quiet HEAD -- "$_DEPLOY_SECRETS"
 }
 _deploy_put_secrets_back() {
   [[ -n "$_DEPLOY_SECRETS_COPY" ]] || return 0
-  printf '%s\n' "$_DEPLOY_SECRETS_COPY" > "${_DEPLOY_ORG}/${_DEPLOY_SECRETS}" \
-    || warn "could not write ${_DEPLOY_SECRETS}; git's main branch has these secrets"
+  if mv "$_DEPLOY_SECRETS_COPY" "${_DEPLOY_ORG}/${_DEPLOY_SECRETS}"; then _DEPLOY_SECRETS_COPY=""
+  else warn "could not put ${_DEPLOY_SECRETS} back; this server's secrets are in ${_DEPLOY_SECRETS_COPY}"; fi
 }
 
 _deploy_restore_org() {
@@ -2456,8 +2491,9 @@ _deploy_restore_org() {
   local err cur
   log "putting ${_DEPLOY_ORG} back at ${_DEPLOY_OLD_HEAD}"
   # What this start generated is in use already, so it stays too.
-  if [[ -f "${_DEPLOY_ORG}/${_DEPLOY_SECRETS}" ]] && ! git -C "$_DEPLOY_ORG" diff --quiet HEAD -- "$_DEPLOY_SECRETS"; then
-    _deploy_take_secrets
+  if _deploy_secrets_changed && ! _deploy_take_secrets; then
+    _DEPLOY_RESTORE_ERR="could not set ${_DEPLOY_SECRETS} aside, so ${_DEPLOY_ORG} stays at $(git -C "$_DEPLOY_ORG" rev-parse HEAD)"
+    return 1
   fi
   local failed=false
   err="$(git -C "$_DEPLOY_ORG" reset --quiet --keep "$_DEPLOY_OLD_HEAD" 2>&1)" || failed=true

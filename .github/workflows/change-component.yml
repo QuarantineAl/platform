@@ -62,7 +62,10 @@ jobs:
       ASKED_AT: ${{ inputs.asked_at }}
     steps:
       - name: Ask the server
-        run: /opt/quarantine/core/current/bin/quarantine change allow --version "$VERSION" --asked-at "$ASKED_AT" "$ACTION" "$APP"
+        run: |
+          set -euo pipefail
+          bash /opt/quarantine/core/current/scripts/install-deps.sh # a new runner container has no tools yet
+          /opt/quarantine/core/current/bin/quarantine change allow --version "$VERSION" --asked-at "$ASKED_AT" "$ACTION" "$APP"
 
   write:
     name: write

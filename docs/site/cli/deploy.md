@@ -28,7 +28,8 @@ layout. In order:
    deploy fails at once with `another deploy is running`; it does not wait.
 2. Checks that `/opt/quarantine/org` is on branch `main`.
    When an app started the run, such as [the panel](../guides/panel.md), it
-   also asks for the level `manage` and for a commit that is on `main`.
+   also asks for the level `manage` and for a commit that is on `main`. An
+   app that merged a pull request counts like a person who did.
    Secrets that this server generated may be uncommitted: it keeps them, and
    stops only when git has a different version of that file.
 3. `git fetch origin`, then `git merge --ff-only` to `<sha>` (or

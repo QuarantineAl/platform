@@ -180,7 +180,7 @@ change_unsaved() {
     echo false
     return 0
   fi
-  mkdir -p "$1" && cp "${QUARANTINE_REPO}/${file}" "$1/new.yaml" && _change_git show "HEAD:${file}" > "$1/old.yaml" \
+  mkdir -p "$1" && cp "${QUARANTINE_REPO}/${file}" "$1/new.yaml" \
     || die "could not copy ${file}"
   echo true
 }
@@ -190,36 +190,43 @@ _change_values() {
   yq -r 'del(.sops) | .. | select(kind == "scalar") | (path | @json) + "	" + (. | tostring)' "$1" | LC_ALL=C sort
 }
 # _change_keys <file> — who can decrypt it, without what changes on each save.
-_change_keys() { yq -o json -I0 '.sops | del(.mac, .lastmodified, .version, .age[].enc) | sort_keys(..)' "$1"; }
+_change_keys() { yq -o json -I0 '.sops | del(.mac, .lastmodified, .version) | sort_keys(..)' "$1"; }
 
-# _change_secrets_ok <new> <old> <now> — may the server's file (new) replace
-# the one in git (now)? `old` is the one the server started from. The file
-# comes from a server, so nothing in it is trusted.
-_change_secrets_ok() {
-  local values path value old now
+# _change_secrets_new <new> <now> — may the server's file (new) replace the
+# one in git (now)? Dies if not; returns 1 if it has nothing that git lacks.
+# The file comes from a server, so nothing in it is trusted. A server only
+# adds secrets: one that was broken into could else replace another's.
+_change_secrets_new() {
+  local new now wrong
   (( $(wc -c < "$1") <= 1000000 )) || die "the secrets file is too big"
-  values="$(_change_values "$1")" && [[ -n "$values" ]] || die "the secrets file can't be read"
-  ! cut -f2- <<<"$values" | grep -qvE '^(ENC\[AES256_GCM,data:[^]]*\])?$' || die "the secrets file has a value that is not encrypted"
-  [[ "$(_change_keys "$1")" == "$(_change_keys "$3")" ]] || die "the secrets file is encrypted for someone else than the one in git"
-  while IFS=$'\t' read -r path value; do
-    now="$(awk -F'\t' -v p="$path" '$1 == p { print "=" $2 }' <<<"$values")"
-    [[ -n "$now" ]] || die "the server's secrets file lacks ${path}, which git has"
-    [[ "$now" == "=${value}" ]] && continue
-    # The server changed it, or a person did in git. Only the first is ours.
-    old="$(_change_values "$2" | awk -F'\t' -v p="$path" '$1 == p { print "=" $2 }')"
-    [[ "$old" == "=${value}" ]] || die "${path} was changed in git and on the server. Bring them together by hand"
-  done <<<"$(_change_values "$3")"
+  new="$(_change_values "$1")" && [[ -n "$new" ]] || die "the secrets file can't be read"
+  now="$(_change_values "$2")" || die "the secrets file in git can't be read"
+  wrong="$(cut -f2- <<<"$new" | grep -cvE '^(ENC\[AES256_GCM,data:[^]]*\])?$')" || true
+  [[ "$wrong" == 0 ]] || die "the secrets file has a value that is not encrypted"
+  [[ "$(_change_keys "$1")" == "$(_change_keys "$2")" ]] || die "the secrets file is encrypted for someone else than the one in git"
+  # One line for each secret that differs: what is wrong, and its path.
+  wrong="$(awk -F'\t' '
+    NR == FNR { now[$1] = $2; next }
+    { seen[$1] }
+    !($1 in now) || (now[$1] == "" && $2 != "") { print "new\t" $1; next }
+    now[$1] != $2 { print "other\t" $1 }
+    END { for (path in now) if (!(path in seen)) print "lacks\t" path }
+  ' <(printf '%s\n' "$now") <(printf '%s\n' "$new"))" || die "could not compare the secrets"
+  now="$(awk -F'\t' '$1 == "other" { print $2; exit }' <<<"$wrong")"
+  [[ -z "$now" ]] || die "${now} on the server is not the one in git. If someone changed it there on purpose, commit it through a pull request"
+  grep -c '^new' <<<"$wrong" >/dev/null || return 1
+  now="$(awk -F'\t' '$1 == "lacks" { print $2; exit }' <<<"$wrong")"
+  [[ -z "$now" ]] || die "the server's secrets file lacks ${now}, which git has. Bring them together through a pull request"
 }
 
 change_save() {
   local env="$1" from="$2" file="environments/$1/${_CHANGE_SECRETS}" try
-  [[ -f "$from/new.yaml" && -f "$from/old.yaml" ]] || die "no secrets file in ${from}"
+  [[ -f "$from/new.yaml" ]] || die "no secrets file in ${from}"
   for ((try = 1; try <= CHANGE_TRIES; try++)); do
     _change_newest
     [[ -f "${QUARANTINE_REPO}/${file}" ]] || die "there is no ${file}"
-    _change_secrets_ok "$from/new.yaml" "$from/old.yaml" "${QUARANTINE_REPO}/${file}"
+    _change_secrets_new "$from/new.yaml" "${QUARANTINE_REPO}/${file}" || { log "git already has these secrets"; return 0; }
     cat "$from/new.yaml" > "${QUARANTINE_REPO}/${file}"
-    if _change_git diff --quiet -- "$file"; then log "git already has these secrets"; return 0; fi
     if _change_push "Save the secrets that ${env} generated" "$file"; then log "saved the secrets of ${env}"; return 0; fi
     warn "could not push (try ${try}); looking at what is there now"
   done

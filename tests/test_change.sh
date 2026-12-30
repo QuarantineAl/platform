@@ -47,7 +47,7 @@ secrets() {
   local one
   echo "apps:"
   for one in "$@"; do printf '    %s: ENC[AES256_GCM,data:%s,iv:x,tag:y,type:str]\n' "${one%%=*}" "${one#*=}"; done
-  printf 'empty: ""\nsops:\n    age:\n        - recipient: %s\n          enc: |\n            %s\n    lastmodified: "%s"\n    mac: ENC[%s]\n    unencrypted_suffix: _unencrypted\n    version: 3.13.3\n' "${KEY:-age1dev}" "$RANDOM" "$RANDOM" "$RANDOM"
+  printf 'empty: ""\nsops:\n    age:\n        - recipient: %s\n          enc: |\n            %s\n    lastmodified: "%s"\n    mac: ENC[%s]\n    unencrypted_suffix: _unencrypted\n    version: 3.13.3\n' "${KEY:-age1dev}" "${ENC:-datakey}" "$RANDOM" "$RANDOM"
 }
 change() { "$root/bin/quarantine" change "$@" 2>&1; }
 allow() { change allow "$@" --asked-at "${AT:-$(date +%s)}"; }
@@ -160,6 +160,12 @@ test_change_secrets() {
   assert_eq "Save the secrets that dev generated" "$(subject)" "the commit"
   before="$(tip)"; save >/dev/null || fail "a repeat"
   assert_eq "$before" "$(tip)" "a repeat commits nothing"
+  # Someone adds one in git; the next deploy fails, and the server still has
+  # its older file: git misses nothing.
+  push eval 'secrets a=1 b=2 c=3 d=4 > "$w/laptop/$S"'; before="$(tip)"
+  unsaved >/dev/null
+  save >/dev/null || fail "nothing to save is not a failure"
+  assert_eq "$before" "$(tip)" "and commits nothing"
 }
 
 test_change_secrets_refused() {
@@ -180,15 +186,32 @@ test_change_secrets_refused() {
   head -c 1100000 /dev/zero | tr '\0' a > "$w/org/$S"; try "too big" "too big"
   secrets a=1 b=2 c=3 > "$w/org/$S"
   push eval 'secrets a=9 b=2 > "$w/laptop/$S"'; before="$(tip)"
-  try "changed in git too" "changed in git"
+  try "changed in git too" "is not the one in git"
 }
 
-test_change_secrets_both() {
-  fresh
-  secrets a=5 b=2 c=3 > "$w/org/$S" # the server made a new a
+# A server only adds. One that was broken into could else replace the
+# secrets of another server.
+test_change_secrets_only_new() {
+  local before out
+  fresh; before="$(tip)"
+  secrets a=5 b=2 c=3 > "$w/org/$S"
   unsaved >/dev/null
-  save >/dev/null || fail "the server may change its own"
-  assert_contains "$(main $S)" "data:5" "its new value"
+  out="$(save)" && fail "a changed secret must be refused"
+  assert_contains "$out" "is not the one in git" "says which"
+  ENC=stolen secrets a=1 b=2 c=3 > "$w/org/$S"
+  unsaved >/dev/null
+  out="$(save)" && fail "another data key must be refused"
+  assert_contains "$out" "encrypted for someone else" "says why"
+  assert_eq "$before" "$(tip)" "nothing committed"
+}
+
+test_change_secrets_big_and_plain() {
+  local out
+  fresh
+  { echo 'aaa: PLAINTEXT'; secrets a=1 b=2 $(seq -f 'k%g=1' 6000); } > "$w/org/$S"
+  unsaved >/dev/null
+  out="$(save)" && fail "a plain value in a big file must be refused"
+  assert_contains "$out" "not encrypted" "says why"
 }
 
 test_change_only_in_actions() {

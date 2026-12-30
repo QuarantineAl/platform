@@ -88,7 +88,9 @@ So the panel gets no right to write, only to start workflows:
 **Why GitHub's own machines for steps 2 and 4.** They hold a token that can
 write to the repository. Every server has a key that lets it register
 runners, under any name. A broken-into dev could call itself prod, receive
-the job, and with it the token. GitHub's machines can't be impersonated.
+the job, and with it the token. A job for `ubuntu-latest` goes to GitHub's
+own machines. People report that this holds since 2025 even when a server
+takes that name, but GitHub does not document it.
 A change uses one or two of the 2,000 free minutes a month. When they run
 out, changes from the page wait for the next month or for a paid plan;
 the CLI keeps working.
@@ -119,7 +121,8 @@ And after that:
 6. Step 2 writes only `environments/<env>/manifest.yaml`. Step 4 writes only
    `environments/<env>/secrets.sops.yaml`, and only when every value is
    encrypted, the keys it is encrypted for are the same, nothing that git
-   has is missing, and nothing a person changed in git is lost. What comes from the server is read as data,
+   has is missing, and no value that git has changes: a server only adds.
+   What comes from the server is read as data,
    never run.
 7. Prod needs `prod` typed. The page first lists everything merged since
    prod's last deploy, because a deploy brings all of it. If main moved after
@@ -128,7 +131,7 @@ And after that:
    and not a person, unless the server is at `manage` and the commit is on
    main. Otherwise the panel's key could deploy a server that is at `view`, or
    an unmerged branch. It looks at who started this run, also when an old run
-   is repeated.
+   is repeated. An app that merges a pull request deploys like anyone who does.
 
 What a stolen panel key could still do: turn apps on and off on servers at
 `manage`, deploy what is already merged there, stop, repeat or delete workflow
@@ -232,9 +235,9 @@ the page. Dev first; prod with the owner's OK.
 ## To find out while planning
 
 - Whether a failed deploy still hands its result to the job that saves secrets.
-  Otherwise "Try again" does it.
-- Whether GitHub's machines run for our repository: they were blocked on
-  27 December.
+  Yes, tried on 30 December.
+- Whether GitHub's machines run for our repository. No, on 30 December they
+  were still blocked by a payment or a spending limit. The owner clears that.
 
 ## Calls made while writing (the owner can overrule any)
 
