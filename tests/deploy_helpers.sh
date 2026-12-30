@@ -12,6 +12,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cli="$root/bin/quarantine"
 base="$(cd -P "$HARNESS_TMP" && pwd)"
 
+# These tests may run on GitHub, but a deploy by hand must not notice.
+unset GITHUB_ACTIONS GITHUB_TRIGGERING_ACTOR GITHUB_EVENT_NAME GITHUB_RUN_ATTEMPT
+
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.test
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.test
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
