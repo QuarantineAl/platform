@@ -29,6 +29,17 @@ on:
         required: false
         default: ""
         type: string
+      saves-secrets:
+        description: >-
+          True when the caller runs save-secrets.yml afterwards. Then secrets
+          the server generated and git does not have yet don't stop a deploy.
+        required: false
+        default: false
+        type: boolean
+    outputs:
+      unsaved:
+        description: "'true' when the server has secrets that git does not have"
+        value: ${{ jobs.deploy.outputs.unsaved }}
 
 # One deploy per server at a time: `quarantine deploy` takes a lock and
 # fails rather than waits, so a second run would just fail.
@@ -38,7 +49,10 @@ concurrency:
 
 jobs:
   deploy:
+    name: deploy
     timeout-minutes: 30
+    outputs:
+      unsaved: ${{ steps.unsaved.outputs.unsaved }}
     runs-on: [self-hosted, "quarantine-${{ inputs.environment }}"]
     env:
       QUARANTINE_CONFIG_FILE: /opt/quarantine/quarantine.yaml
@@ -62,10 +76,17 @@ jobs:
       # often generated secrets that exist nowhere else. Stop and say so,
       # rather than deploy around them. Only reads git.
       - name: Refuse to deploy onto uncommitted changes
+        env:
+          SAVES_SECRETS: ${{ inputs.saves-secrets }}
         run: |
           set -euo pipefail
           org="$(yq '.org // .repo' "$QUARANTINE_CONFIG_FILE")"
           dirty="$(git -C "$org" status --porcelain -- environments/ || true)"
+          # Generated secrets are saved after the deploy, and `deploy` itself
+          # stops when git has different ones. An older release can't do that.
+          if [[ "$SAVES_SECRETS" == true && -f "${Q%/bin/quarantine}/lib/change.sh" ]]; then
+            dirty="$(grep -vE '^ M environments/[^/]+/secrets\.sops\.yaml$' <<<"$dirty" || true)"
+          fi
           if [[ -n "$dirty" ]]; then
             echo "::error::${org} has uncommitted changes under environments/; refusing to deploy."
             echo "$dirty"
@@ -88,6 +109,26 @@ jobs:
 
       # QUARANTINE_SKIP_RUNNER means a change to the runner's own compose
       # file was not applied. Say so, so it does not look deployed.
+      # Encrypted, as they would be in git. Not $Q: the release that just
+      # started may be the first that can do this.
+      - name: Hand over new secrets
+        id: unsaved
+        if: ${{ always() && inputs.saves-secrets }}
+        run: |
+          set -euo pipefail
+          rm -rf unsaved-secrets
+          core=/opt/quarantine/core/current
+          [[ -f "$core/lib/change.sh" ]] || exit 0
+          unsaved="$("$core/bin/quarantine" change unsaved "$PWD/unsaved-secrets")"
+          echo "unsaved=$unsaved" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() && steps.unsaved.outputs.unsaved == 'true' }}
+        with:
+          name: unsaved-secrets-${{ inputs.environment }}
+          path: unsaved-secrets
+          retention-days: 1
+          overwrite: true
+
       - name: Warn if the runner changed
         if: always()
         run: |

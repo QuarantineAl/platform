@@ -1,0 +1,121 @@
+name: Change a component (reusable)
+
+# Turns an app of the platform's catalog on or off, or changes its version,
+# on one server. The web panel starts it through your own change.yml; see
+# docs/site/guides/panel.md.
+#
+#   allow   on the server: does it let a panel do this?
+#   write   on GitHub's machine: change the manifest on main
+#   deploy  on the server: like after any merge
+#   save    on GitHub's machine: commit the secrets the deploy generated
+#
+# Only the jobs on GitHub's machines can write to the repository. Never move
+# them to a server: each server can register runners under any name, so one
+# that was broken into could take such a job, and with it every server.
+#
+# The panel shows these jobs as steps, by their names.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Which server (its runner label is quarantine-<environment>)
+        required: true
+        type: string
+      action:
+        description: on, off or version
+        required: true
+        type: string
+      app:
+        description: The app's name in the platform's catalog
+        required: true
+        type: string
+      version:
+        description: The version to run. Empty means the platform's default.
+        required: false
+        default: ""
+        type: string
+      asked_at:
+        description: When it was asked for, in seconds since 1970. It counts for 15 minutes.
+        required: true
+        type: string
+      expect:
+        description: The commit main must be at, for someone who looked at what a deploy brings. Empty means any.
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  allow:
+    name: allow
+    timeout-minutes: 5
+    runs-on: [self-hosted, "quarantine-${{ inputs.environment }}"]
+    permissions: {}
+    env:
+      QUARANTINE_CONFIG_FILE: /opt/quarantine/quarantine.yaml
+      ACTION: ${{ inputs.action }}
+      APP: ${{ inputs.app }}
+      VERSION: ${{ inputs.version }}
+      ASKED_AT: ${{ inputs.asked_at }}
+    steps:
+      - name: Ask the server
+        run: /opt/quarantine/core/current/bin/quarantine change allow --version "$VERSION" --asked-at "$ASKED_AT" "$ACTION" "$APP"
+
+  write:
+    name: write
+    needs: allow
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.write.outputs.commit }}
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      ACTION: ${{ inputs.action }}
+      APP: ${{ inputs.app }}
+      VERSION: ${{ inputs.version }}
+      EXPECT: ${{ inputs.expect }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          path: org
+      - name: Get the platform release that quarantine.yaml pins
+        run: |
+          set -euo pipefail
+          pin() { yq -e ".core.$1" org/quarantine.yaml; }
+          git clone --quiet --depth 1 --branch "v$(pin version)" "$(pin source)" core
+          [[ "$(git -C core rev-parse HEAD)" == "$(pin commit)" ]] || { echo "::error::the release is not the commit that quarantine.yaml pins"; exit 1; }
+          bash core/scripts/install-deps.sh
+      - name: Change the manifest
+        id: write
+        run: |
+          set -euo pipefail
+          commit="$(core/bin/quarantine change write --org org --env "$ENVIRONMENT" --version "$VERSION" --expect "$EXPECT" "$ACTION" "$APP")"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: deploy
+    needs: write
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy-platform.yml
+    with:
+      environment: ${{ inputs.environment }}
+      ref: ${{ needs.write.outputs.commit }}
+      saves-secrets: true
+
+  save:
+    name: save
+    needs: deploy
+    # Also after a failed deploy: it may have generated secrets before.
+    if: ${{ !cancelled() && needs.deploy.outputs.unsaved == 'true' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/save-secrets.yml
+    with:
+      environment: ${{ inputs.environment }}

@@ -7,7 +7,7 @@ source "$(dirname "$0")/helpers.sh"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 wf="$root/.github/workflows"
 
-for name in deploy-platform deploy-app pr-sandbox-up pr-sandbox-down; do
+for name in deploy-platform deploy-app pr-sandbox-up pr-sandbox-down change-component save-secrets; do
   [[ -f "$wf/$name.yml" ]] || fail "the core ships .github/workflows/$name.yml"
 done
 
@@ -32,9 +32,9 @@ for f in "$wf"/*.yml "$wf"/*.yaml; do
     fail "$name calls docker compose directly; use the quarantine CLI"
   fi
 done
-# The four the core ships are reusable. An org may add its own; the loop
+# The ones the core ships are reusable. An org may add its own; the loop
 # above checks those too, but they are not counted.
-for name in deploy-platform deploy-app pr-sandbox-up pr-sandbox-down; do
+for name in deploy-platform deploy-app pr-sandbox-up pr-sandbox-down change-component save-secrets; do
   [[ -f "$wf/$name.yml" ]] || continue
   assert_eq workflow_call "$(yq '.on | keys | join(" ")' "$wf/$name.yml" 2>/dev/null)" "$name.yml is reusable (on: workflow_call only)"
 done
@@ -95,3 +95,21 @@ for name in deploy-app pr-sandbox-up; do
     fail "$name puts the token in the bake file or the job's log"
   fi
 done
+
+# change-component and save-secrets hold a token that can write to the
+# repository. Only GitHub's own machines may get it: a server can register
+# runners under any name.
+for f in "$wf"/change-component.yml "$wf"/save-secrets.yml "$wf"/deploy-platform.yml; do
+  name="$(basename "$f")"
+  assert_eq "" "$(yq '.jobs[] | select(.runs-on != null and .runs-on != "ubuntu-latest" and .permissions.contents == "write") | key' "$f")" "$name: no server job may write to the repository"
+  assert_eq "" "$(yq '.jobs[].steps[].run // "" | select(test("\\$\\{\\{ *(inputs|github|needs)"))' "$f")" "$name: values reach a script through env, never pasted into it"
+  [[ "$(yq '.permissions // {} | .contents' "$f")" =~ ^(read|null)$ ]] || fail "$name: may write by default"
+done
+change="$wf/change-component.yml"
+assert_eq "ubuntu-latest" "$(yq '.jobs.write.runs-on' "$change")" "the manifest is changed on GitHub's machine"
+assert_eq "ubuntu-latest" "$(yq '.jobs.save.runs-on' "$wf/save-secrets.yml")" "secrets are saved on GitHub's machine"
+assert_eq "allow" "$(yq '.jobs.write.needs' "$change")" "nothing is written before the server allows it"
+assert_eq "write deploy" "$(yq '[.jobs.deploy.needs, .jobs.save.needs] | join(" ")' "$change")" "then deploy, then save"
+assert_eq '${{ needs.write.outputs.commit }}' "$(yq '.jobs.deploy.with.ref' "$change")" "deploys the commit it made"
+# The panel shows the jobs as steps by these names.
+assert_eq "allow write deploy save" "$(yq '[.jobs[].name] | join(" ")' "$change")" "the names of the steps"
