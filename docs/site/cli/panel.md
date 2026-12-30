@@ -15,7 +15,7 @@ these on the server, as root.
 | `panel join <url> [--code-stdin]` | the list of joined panels. Asks for a join code from the panel's **Servers** page |
 | `panel leave <url>` | the list of joined panels |
 | `panel list` | nothing |
-| `panel access [view\|manage]` | what panels may do here; without a value it prints it |
+| `panel access [view\|people\|manage]` | what panels may do here; without a value it prints it |
 | `panel api` | nothing; the agent's JSON API, run by systemd |
 
 ```bash title="On the server, as root"
@@ -23,6 +23,19 @@ quarantine panel install
 quarantine panel join https://panel.qualisoft.example
 quarantine panel list
 ```
+
+## panel access
+
+| Level | A panel may |
+|---|---|
+| `view` (default) | see the server's state, its people and their roles |
+| `people` | also add, invite and remove people, change their roles, and switch public sign-up |
+| `manage` | make every change it knows, also ones that later releases add |
+
+It counts for every panel this server has joined. Some things are refused at
+every level: see [What the panel may do](../guides/panel.md#what-the-panel-may-do-on-a-server).
+
+## Scripts
 
 `--code-stdin` reads the code from standard input, for scripts.
 

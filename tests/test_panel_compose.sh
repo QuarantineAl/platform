@@ -50,4 +50,11 @@ test_catalog_entries() {
   assert_eq "false null" "$(entry panel-agent '[.needs_db, .subdomain] | .[]' | xargs)" "the agent has no database or address"
 }
 
-for t in test_nothing_open test_agent test_routes test_names test_same_image test_catalog_entries; do "$t"; done
+test_login_tokens() {
+  local name
+  for name in OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER OAUTH2_PROXY_PASS_ACCESS_TOKEN; do
+    assert_eq "true" "$(yq ".services.oauth2-proxy-panel.environment.$name" "$panel")" "the panel gets who is asking: $name"
+  done
+}
+
+for t in test_nothing_open test_agent test_routes test_names test_same_image test_catalog_entries test_login_tokens; do "$t"; done

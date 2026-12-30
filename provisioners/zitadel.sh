@@ -105,9 +105,8 @@
 #           are served, but the REST shape is what Zitadel's own v2 docs
 #           describe for these, and search doubles as the email->userId
 #           resolver so the two styles don't actually mix within one mode.
-#         - The invite endpoints are UNDERSCORED: /v2/users/{id}/invite_code
-#           and /v2/users/{id}/invite_code/resend. The hyphenated spelling
-#           (invite-code/resend) 404s.
+#         - The invite endpoint is UNDERSCORED: /v2/users/{id}/invite_code.
+#           The hyphenated spelling 404s.
 #         - Email verification codes are re-sent with POST
 #           /v2/users/{id}/email/resend; with {"returnCode":{}} it returns the
 #           new code instead of emailing it. The spellings /email-code/resend
@@ -131,6 +130,9 @@
 #       stdin: argv is readable by any other local process, so there is no
 #       `--password VALUE` flag. --invite is strongly preferred either way — it keeps this
 #       platform out of the business of handling passwords at all.
+#
+#   provisioners/zitadel.sh people-*|person-* <org_root> <env> <secrets> ...
+#       What the web panel can read and change about people; see lib/people.sh.
 #
 #   provisioners/zitadel.sh machine-add    <org_root> <env> <secrets> <username> [--display-name D]
 #   provisioners/zitadel.sh machine-list   <org_root> <env> <secrets> [--query <substr>] [--json]
@@ -212,6 +214,8 @@ CORE_ROOT="$(cd -P "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 source "${CORE_ROOT}/lib/common.sh"
 # shellcheck source=../lib/catalog.sh
 source "${CORE_ROOT}/lib/catalog.sh"
+# shellcheck source=../lib/people.sh
+source "${CORE_ROOT}/lib/people.sh"
 
 require_bash4
 require_cmd docker sops yq flock
@@ -222,6 +226,7 @@ case "${1:-}" in
   add-redirect|remove-redirect|list-redirects|ensure-features|signup-status|signup-set| \
   user-add|user-list|user-show|user-remove|user-invite|user-grant|user-revoke| \
   app-add-role|app-list-roles| \
+  people-list|people-apps|people-signup|person-add|person-invite|person-grant|person-revoke|person-remove| \
   machine-add|machine-list|machine-show|machine-remove|machine-grant|machine-revoke)
     MODE="$1"; shift ;;
 esac
@@ -229,6 +234,7 @@ esac
 redirect_uri="" name="" email="" role="" role_display_name="" role_group=""
 given_name="" family_name="" list_query="" username="" machine_display_name=""
 signup_want=""
+people_args=()
 want_json=false want_invite=false want_password_stdin=false
 
 # Every mode except the two that predate this block takes the same three
@@ -312,6 +318,14 @@ case "$MODE" in
     _take_common "$@"; shift 3
     [[ $# -eq 3 ]] || die "usage: provisioners/zitadel.sh ${MODE} <org_root> <env> <plaintext_secrets_file> <email> <canonical_name> <role>"
     email="$1" name="$2" role="$3" ;;
+  people-list)
+    _take_common "$@"; shift 3
+    [[ $# -eq 3 && "$1" =~ ^(team|apps)$ && "$2" =~ ^[0-9]{1,7}$ && "$3" =~ ^[0-9]{1,3}$ ]] \
+      || die "usage: provisioners/zitadel.sh people-list <org_root> <env> <plaintext_secrets_file> <team|apps> <offset> <limit>, the search text on stdin"
+    people_args=("$@") ;;
+  people-apps|people-signup|person-*)
+    _take_common "$@"
+    [[ $# -eq 3 ]] || die "usage: provisioners/zitadel.sh ${MODE} <org_root> <env> <plaintext_secrets_file>, a change's arguments as JSON on stdin" ;;
   user-list)
     _take_common "$@"; shift 3
     while [[ $# -gt 0 ]]; do
@@ -600,6 +614,20 @@ ensure_app_org_id() {
 # own organization is carried over from it (see "move out of the legacy
 # project" below).
 own_org_id="$org_id"
+
+# The web panel's reads and changes (lib/people.sh). They find projects by the
+# ids in the secrets and never create one.
+case "$MODE" in
+  people-list) people_list "${people_args[@]}"; exit 0 ;;
+  people-apps) people_apps; exit 0 ;;
+  people-signup) people_signup; exit 0 ;;
+  person-add) person_add; exit 0 ;;
+  person-invite) person_invite; exit 0 ;;
+  person-grant) person_role add; exit 0 ;;
+  person-revoke) person_role take; exit 0 ;;
+  person-remove) person_remove; exit 0 ;;
+esac
+
 if [[ -n "$APP_ORG_NAME" ]]; then
   org_id="$(ensure_app_org_id "$APP_ORG_NAME")" || exit 1
   ZITADEL_ORG_HEADER="$org_id"
@@ -912,17 +940,17 @@ smtp_configured() {
   [[ "$count" =~ ^[0-9]+$ ]] && (( count > 0 ))
 }
 
-# issue_invite <user_id> <email> [resend]
+# issue_invite <user_id> <email>
 # Emails the invite when this instance can actually send mail, and otherwise
 # returns the code for the operator to relay — rather than claiming to have
 # sent something. Shared by user-add --invite and user-invite so the two can
 # never disagree about what happened.
 issue_invite() {
-  local uid="$1" addr="$2" resend="${3:-false}" path response code
+  local uid="$1" addr="$2" response code
   if smtp_configured; then
-    path="/v2/users/${uid}/invite_code"
-    [[ "$resend" == true ]] && path="${path}/resend"
-    if zitadel_call POST "$path" '{"sendCode":{}}' >/dev/null 2>&1; then
+    # Not .../invite_code/resend: that one refuses when there was no invite
+    # before, or when the last code was shown here instead of emailed.
+    if zitadel_call POST "/v2/users/${uid}/invite_code" '{"sendCode":{}}' >/dev/null 2>&1; then
       log "invite emailed to ${addr}"
       return 0
     fi
@@ -1110,14 +1138,14 @@ if [[ "$MODE" == "user-add" ]]; then
     # Never fails the onboarding: the user exists either way, and an
     # environment with no mail delivery is a reason to hand the code over
     # directly, not to unwind a successful creation.
-    issue_invite "$new_user_id" "$email" false || true
+    issue_invite "$new_user_id" "$email" || true
   fi
   exit 0
 fi
 
 if [[ "$MODE" == "user-invite" ]]; then
   user_id="$(require_user_id "$email")"
-  issue_invite "$user_id" "$email" true \
+  issue_invite "$user_id" "$email" \
     || die "failed to issue an invite for '${email}' (${user_id})"
   exit 0
 fi

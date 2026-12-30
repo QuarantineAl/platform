@@ -12,7 +12,9 @@ DirectoryMode=0750
 # systemd makes the folder root:root; the group needs to get in to reach the socket.
 ExecStartPost=/bin/chgrp quarantine-panel /run/quarantine-panel
 Accept=yes
-MaxConnections=8
+# A slow change must not take the place of the status, which is asked for
+# every 10 seconds.
+MaxConnections=16
 
 [Install]
 WantedBy=sockets.target
