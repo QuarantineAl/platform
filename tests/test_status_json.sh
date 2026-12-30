@@ -57,7 +57,8 @@ c() {
 }
 fresh() {
   : > "$FIXTURE"; : > "$CALLS"
-  rm -rf "$QUARANTINE_PANEL_DIR" "$repo/catalog.org.yaml" "$repo/quarantine.yaml" "$repo/environments/dev/settings.env" "$repo/environments/dev/overrides"
+  QUARANTINE_PANEL_DIR="$(mktemp -d "$d/panel.XXXXXX")"
+  : > "$repo/catalog.org.yaml"; : > "$repo/quarantine.yaml"; : > "$repo/environments/dev/settings.env"
   printf 'apps:\n  - name: uptime-kuma\n    version: 2.1.4\n  - name: garage\n' > "$manifest"
 }
 status() { "$q" status --json 2>/dev/null; }
@@ -196,7 +197,6 @@ YAML
 test_status_access() {
   fresh
   assert_eq '"view"' "$(get "$(status)" .access)" "default"
-  mkdir -p "$QUARANTINE_PANEL_DIR"
   echo manage > "$QUARANTINE_PANEL_DIR/access"
   assert_eq '"manage"' "$(get "$(status)" .access)" "manage"
   echo nonsense > "$QUARANTINE_PANEL_DIR/access"

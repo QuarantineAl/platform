@@ -1,0 +1,18 @@
+# The panel agent's door to `quarantine panel api`. Only root and the
+# quarantine-panel group (GID 64710, the panel-agent container) can connect.
+# Each connection starts one quarantine-panel-api@.service.
+[Unit]
+Description=Quarantine panel API socket
+
+[Socket]
+ListenStream=/run/quarantine-panel/api.sock
+SocketMode=0660
+SocketGroup=quarantine-panel
+DirectoryMode=0750
+# systemd makes the folder root:root; the group needs to get in to reach the socket.
+ExecStartPost=/bin/chgrp quarantine-panel /run/quarantine-panel
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

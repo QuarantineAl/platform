@@ -2,8 +2,8 @@
 # lib/status.sh — `quarantine status --json`: every component of this
 # server, what the manifest wants and what Docker has. The web panel reads
 # it every 10 seconds, so it makes few calls and never runs `docker compose`.
-# Needs lib/common.sh, lib/catalog.sh and lib/vpn.sh (VPN_IF), and
-# load_config first.
+# Needs lib/common.sh, lib/catalog.sh and lib/vpn.sh (VPN_IF) and
+# lib/panel.sh (panel_level), and load_config first.
 #
 #   status_json    prints the report as one line of JSON. Dies, with nothing
 #                  on stdout, when any part of it cannot be read.
@@ -111,7 +111,7 @@ _status_host() {
 status_json() {
   local manifest="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml"
   local settings="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/settings.env"
-  local components services containers host version commit title="" access=view interface=false report
+  local components services containers host version commit title="" interface=false report
   [[ -f "$manifest" ]] || die "no manifest.yaml for environment '${QUARANTINE_ENV}': ${manifest}"
 
   containers="$(_status_containers)" || exit 1
@@ -124,14 +124,13 @@ status_json() {
   if [[ -f "$settings" ]]; then
     title="$(awk '/^PANEL_ORG_TITLE=/ { v = substr($0, 17) } END { print v }' "$settings")"
   fi
-  if [[ -f "${PANEL_DIR}/access" && "$(cat "${PANEL_DIR}/access")" == manage ]]; then access=manage; fi
   if systemctl is-active --quiet "wg-quick@${VPN_IF}" 2>/dev/null; then interface=true; fi
 
   # The containers come in on stdin: there can be more than one environment
   # variable may hold.
   report="$(printf '[%s]' "$(paste -sd, - <<< "$containers")" \
     | COMPONENTS="$components" SERVICES="$services" HOST="$host" VERSION="${version%$'\r'}" COMMIT="$commit" \
-      TITLE="$title" ACCESS="$access" INTERFACE="$interface" yq -p json -o json -I0 '
+      TITLE="$title" ACCESS="$(panel_level)" INTERFACE="$interface" yq -p json -o json -I0 '
     (strenv(SERVICES) | @jsond) as $owner
     | [.[] | select(.oneoff != "True")] as $containers
     | {"schema": 1, "environment": strenv(QUARANTINE_ENV), "domain": strenv(DOMAIN),
