@@ -518,8 +518,9 @@ apps:
     # notify-api: its pool (DATABASE_POOL_MAX, 10), pg-boss (3) and its own
     # LISTEN connection = 14. notify-worker: its pool (10), pg-boss (5) and
     # pg-boss's LISTEN connection = 16. notify-admin: its pool (3) and
-    # pg-boss (3) = 6. Migrations run before the pools open. 36 together,
-    # plus 2 to spare; raise it with a second copy.
+    # pg-boss (3) = 6. Migrations run before the pools open. 36 together, and
+    # one for the check for Uptime Kuma (GET /health/channels, outside the
+    # pool, one at a time). 1 to spare; raise it with a second copy.
     db_connection_limit: 38
     needs_oidc: true
     # One OIDC client for two things: checking publishers' tokens (Zitadel's

@@ -9,6 +9,9 @@
 #     that page, so no container gets one from a variable or from notify.env;
 #     only the worker and the page get the key for saved secrets, and the old
 #     key during a change;
+#   - the check for Uptime Kuma: the address in the guide, that Kuma reaches it
+#     and nobody outside does without a login, and that it is no container's
+#     health check;
 #   - the steps of "Change the key" in the guide, stopped at every point;
 #   - the command that empties notify's database, in "Move from 0.5.0".
 # shellcheck source=tests/helpers.sh
@@ -109,11 +112,11 @@ assert_eq "edge db" "$(yq '.services["notify-worker"].networks[]' "$compose" | x
 assert_eq "api worker admin" "$(yq '.services[].environment.ROLE | select(. != null)' "$compose" | xargs)" "one image, three roles"
 assert_eq "1" "$(yq '[.services[] | select(.environment.ROLE != null) | .image] | unique | length' "$compose")" \
   "the three run the same version"
-# A customer's own people can use the page since 0.7.0. An older one would
-# refuse them, and one before 0.6.0 would send nothing.
-assert_eq "ghcr.io/quarantineal/notify:\${NOTIFY_VERSION:-0.7.0}" \
+# The check for Uptime Kuma is there since 0.8.0. 0.7.0 has no such address,
+# and one before 0.6.0 would send nothing.
+assert_eq "ghcr.io/quarantineal/notify:\${NOTIFY_VERSION:-0.8.0}" \
   "$(yq '[.services[] | select(.environment.ROLE != null) | .image] | unique | .[]' "$compose")" "the pinned version"
-assert_eq "NOTIFY_VERSION=0.7.0" "$(grep '^NOTIFY_VERSION=' "$root/tests/fixtures/ci.env")" "CI renders the same version"
+assert_eq "NOTIFY_VERSION=0.8.0" "$(grep '^NOTIFY_VERSION=' "$root/tests/fixtures/ci.env")" "CI renders the same version"
 
 # The admin page: only the login proxy leads to it from outside.
 assert_eq "" "$(yq '.services["notify-admin"].labels // [] | .[]' "$compose")" "the page has no Traefik labels"
@@ -159,6 +162,47 @@ assert_eq "hex32" "$(notify_entry '.generated_secrets[] | select(.key == "settin
 assert_eq "alnum32" "$(notify_entry '.generated_secrets[] | select(.key == "cookie_secret" and .env == "NOTIFY_COOKIE_SECRET") | .generator')" \
   "start makes the proxy's cookie secret"
 assert_eq "38" "$(notify_entry '.db_connection_limit')" "room for the page's connections"
+# What the three can hold at once: each pool, pg-boss (3 in the api and the
+# page, 5 in the worker), one LISTEN in the api and one in the worker, and one
+# for the check for Uptime Kuma.
+pools="$(yq '[.services[].environment.DATABASE_POOL_MAX | select(. != null)] | .[]' "$compose" | paste -sd+ -)"
+held=$((pools + 3 + 5 + 3 + 1 + 1 + 1))
+[[ "$held" -lt "$(notify_entry '.db_connection_limit')" ]] \
+  || fail "notify can hold $held connections, which leaves none to spare"
+
+# The check for Uptime Kuma, on the page's container. The guide gives its
+# address, and Kuma reaches it over a network they share. From outside only the
+# login proxy leads to that container, and nothing skips the login (above).
+page() { yq ".services[\"notify-admin\"].$1" "$compose"; }
+check_url="http://$(page container_name):$(page environment.PORT)/health/channels"
+assert_contains "$(cat "$guide")" "\`$check_url\`" "the guide gives the address of the check"
+kuma="$root/apps/third-party/uptime-kuma/compose.yaml"
+assert_contains " $(yq '.services["uptime-kuma"].networks[]' "$kuma" | xargs) " " edge " "Uptime Kuma is on edge"
+assert_contains " $(page 'networks[]' | xargs) " " edge " "so is the page"
+assert_eq "true true" "$(yq '.networks.edge.external' "$kuma" "$compose" | grep -v -- --- | xargs)" \
+  "and both mean the same network"
+# A stuck queue must not mark the page itself as broken.
+assert_eq "$(yq -o json '.services["notify-api"].healthcheck.test' "$compose")" \
+  "$(yq -o json '.services["notify-admin"].healthcheck.test' "$compose")" "the page's health check stays /v1/health"
+assert_eq "0" "$(yq '.services[].healthcheck.test[]' "$compose" | grep -c 'health/channels' || true)" \
+  "no container's health check is the check for Uptime Kuma"
+# Every line the check can log has its row in the guide.
+for said in \
+  'No worker is there' \
+  'Events are not put in the bell' \
+  'Events failed for good' \
+  'Pushes are not sent' \
+  'Daily emails are not sent' \
+  'Pushes were given up' \
+  'Daily emails were given up' \
+  'The secret of an account can not be opened' \
+  'The numbers of the dashboard are not counted' \
+  'The database does not answer' \
+  'The check could not be made'; do
+  assert_eq "1" "$(grep -c -F -- "| \`$said\` |" "$guide")" "the guide says what to do about: $said"
+done
+assert_eq "1" "$(grep -c -x -F -- 'docker logs quarantine-notify-admin 2>&1 | grep ChannelsHealth | tail -20' "$guide")" \
+  "the guide says how to read the check's log"
 
 # The guide's commands for a customer's person: the role given and taken away,
 # and the id to enter on the page.

@@ -20,7 +20,9 @@ the dev server.
 One notify can serve several **customers**. A customer is an organization whose
 apps send with notify; your own organization is one too. Each has its own apps,
 and its own mail server and Expo account to send with. This page is about notify
-0.6.0 and newer. A customer's own people can use the admin page from 0.7.0. If
+0.6.0 and newer. A customer's own people can use the admin page from 0.7.0. The
+[dashboard, Activity](#the-dashboard-and-activity) and the
+[check for Uptime Kuma](#get-told-when-notify-has-a-problem) need 0.8.0. If
 you run 0.5.0, read [Move from 0.5.0](#move-from-050) before you upgrade.
 
 ## Turn it on
@@ -48,12 +50,14 @@ Who reaches what:
 | Anyone | `https://notify.<domain>/v1/unsubscribe` | the unsubscribe links in emails |
 | People with `notify:admin` | `https://notify.<domain>` | the admin page, after signing in |
 | A customer's people, with `notify:member` | `https://notify.<domain>` | the same page, only their own organization |
+| Uptime Kuma | `http://quarantine-notify-admin:3000/health/channels` | the internal network, without a login; [answers only whether notify works](#get-told-when-notify-has-a-problem) |
 
 ## Open the admin page
 
-The page at `https://notify.<domain>` lists the customers. There you add their
-apps and accounts, test them, and see who changed what. What is broken is on
-top of the list. To give someone the whole page:
+The page at `https://notify.<domain>` opens on the
+[dashboard](#the-dashboard-and-activity), with what is broken on top. Under
+*Customers* you add customers, their apps and accounts, and test them.
+*History* says who changed what. To give someone the whole page:
 
 **1. Verify their email address.** The login fails with an address that isn't
 [verified](../users/verify-email.md).
@@ -83,6 +87,27 @@ quarantine user revoke ana@example.com notify notify:admin
 This counts at their next login, 12 hours later at most. To lock them out at
 once, also [end all sessions](#end-all-sessions).
 
+## The dashboard and Activity
+
+**Dashboard** is the first page. What is broken is on top, with the button that
+repairs it where there is one. Below, pick 7, 30 or 90 days, and narrow it down
+by customer, app, channel or type. You see how much was sent and failed, how
+much was read in the bell, what waits now, a chart for pushes and one for
+emails, and a table: click a row to see only that one. The filters are in the
+address, so you can bookmark a view. The numbers are counted every hour. A
+daily email holds several types, so it isn't counted when you pick a type. A
+customer's people see the same page, only about their own organization.
+
+**Activity** is for single cases. It lists the events that failed for good, so
+their people are missing that news. *Retry* sends one again, and *Discard*
+deletes it, which can't be undone. An event older than an hour comes to the
+bell without making phones ring, and one that was only a push can then only be
+discarded. *Find a
+person* shows what notify did for one person of an app: choose the app, then
+enter their id or email address. It covers 30 days and never shows the text of
+a message. The history records that someone was looked up, but not who it was.
+Someone who *Can only look* can't retry, discard or find a person.
+
 ## Add a customer
 
 On the admin page, press *Add a customer* and enter the organization's name. You
@@ -101,7 +126,8 @@ you can add people.
 **If your server already ran notify**, take the platform release and deploy.
 The deploy runs `quarantine start`, which creates the role `notify:member`, so
 you don't need `quarantine app add-role`. If `manifest.yaml` sets a `version`
-for `notify`, change it to `0.7.0` or remove that line. To check the role:
+for `notify`, remove that line, or set it to `0.7.0` or newer. To check the
+role:
 
 ```bash title="dev server"
 quarantine app list-roles notify
@@ -360,6 +386,92 @@ is emailed before their next visit.
 People change the same choice in the app with `GET` and `PUT` on
 `/api/notify/v1/me/preferences`.
 
+## Get told when notify has a problem
+
+notify can tell Uptime Kuma whether it does its work, and Uptime Kuma tells you.
+This needs notify 0.8.0.
+
+The address is `http://quarantine-notify-admin:3000/health/channels`. It works
+only on the server itself, so add the check in the Uptime Kuma of the same
+server as notify, once on each server. If that server has none, run
+`quarantine app add uptime-kuma` and `quarantine start`, then do the first
+steps at the top of its
+[compose file](https://github.com/QuarantineAl/platform/blob/main/apps/third-party/uptime-kuma/compose.yaml).
+It needs no login, and says only `ok` or `failing`.
+
+**1.** Open `https://status.<domain>` and press *Add New Monitor*.
+
+**2.** Fill in:
+
+| Field | Enter |
+|---|---|
+| Monitor Type | `HTTP(s)` |
+| Friendly Name | `notify` |
+| URL | `http://quarantine-notify-admin:3000/health/channels` |
+| Heartbeat Interval | `60` seconds |
+| Retries | `2`, so it takes three tries in a row to turn red |
+
+**3.** Under *Notifications*, switch on the Telegram notification that your
+other checks use. If there is none yet, press *Setup Notification* and choose
+Telegram.
+
+**4.** Press *Save*. After a minute it is green.
+
+**Green** means that notify does its work. **Red** means that something of
+notify itself needs you, or that the page's container doesn't answer at all.
+You get a message when it turns red, and another when it is green again.
+
+It stays green for what is only one customer's trouble, such as a wrong mail
+password or a mail server that refuses: one of those would keep the check red
+and hide the next real fault. It also stays green when Expo is down for
+everybody, so Telegram doesn't tell you about that. Both are on the
+[dashboard](#the-dashboard-and-activity), which shows the failing accounts to
+you and to the customer. Much to send at once doesn't turn it red either. Of a
+paused customer only its events count, and a customer that is being removed
+doesn't count.
+
+### When it turns red
+
+Open the [dashboard](#the-dashboard-and-activity) first: it shows what is broken
+in words, often with the button that repairs it. It doesn't show everything the
+check looks at, so then read the check's log:
+
+```bash title="dev server"
+docker logs quarantine-notify-admin 2>&1 | grep ChannelsHealth | tail -20
+```
+
+A line is written when a problem starts, with the time in UTC, and one that
+starts with `Over:` when it ends. A problem without an `Over:` line after it is
+still there. The lines are written when the check is asked, and a new container,
+for example after a deploy, starts an empty log.
+
+For most of them you need the worker's log too:
+
+```bash title="dev server"
+docker logs --since 1h quarantine-notify-worker
+```
+
+| What the log says | What it means | What to do |
+|---|---|---|
+| `No worker is there` | notify-worker hasn't been heard of for 5 minutes, or never. Nothing is sent | Read the worker's log, then `docker restart quarantine-notify-worker`. If there is no such container, run `quarantine start` |
+| `Events are not put in the bell` | An event has waited more than 10 minutes | Read the worker's log for the reason. If there is none, restart the worker |
+| `Events failed for good` | An event could not be put in the bell after all tries | Read the worker's log, repair the cause, then press *Retry* or *Discard* in *Activity*. Left alone, it is deleted after 7 days |
+| `Pushes are not sent` | A push is more than 30 minutes late, and the customer's Expo account hasn't worked or failed once in 30 minutes | Read the worker's log. If there is no reason in it, restart the worker |
+| `Daily emails are not sent` | The same for a daily email and the mail account | The same |
+| `Pushes were given up` | notify dropped a push, and not because of the customer's account | Read the worker's log. It can't be sent again. Green one hour after the last one |
+| `Daily emails were given up` | The same for a daily email | The same |
+| `The secret of an account can not be opened` | A saved password or token that an app uses can't be read | Open the account that is *Unreadable* and enter it again. If all of them are, the worker has the wrong key: see [Change the key](#change-the-key) |
+| `The numbers of the dashboard are not counted` | The last count is more than 3 hours old | Look for `Counting the days` in the worker's log. Right after the worker was away, wait: it counts at 7 minutes past the hour |
+| `The database does not answer` | Postgres is down, too slow (more than 5 seconds) or refuses the connection | `docker logs quarantine-postgres` and `quarantine status`. The line ends with the reason |
+| `The check could not be made` | The check itself failed | The line ends with the reason. It can follow an update that went wrong: see the log of notify-admin around it |
+
+If there is no such line and the check is red, the page's container may not run:
+`docker logs quarantine-notify-admin`.
+
+A push or email that notify lost track of counts as not sent. The nightly
+clean-up (03:17 UTC) ends those older than a day, and the check then stays red
+for one more hour.
+
 ## Change the key
 
 The passwords and tokens saved on the admin page are encrypted with one key
@@ -505,6 +617,23 @@ quarantine start
 
 `quarantine start` makes a new secret and starts the login proxy again. Commit
 `secrets.sops.yaml` as above.
+
+## Update from 0.7.0
+
+Take the platform release and deploy. There is nothing to do by hand. If
+`manifest.yaml` sets a `version` for `notify`, remove that line or set it to
+`0.8.0`.
+
+- The database gets three new, empty columns at start. 0.7.0 still runs on it,
+  so you can go back. Pause the check in Uptime Kuma first, since 0.7.0 doesn't
+  have its address.
+- Events that had already failed under 0.7.0 are kept for 14 days, as before.
+  Newer ones are kept for 7. The old ones are in *Activity* too, and the check is
+  red while one is left: press *Retry* or *Discard*.
+- Until the first count, at 7 minutes past the hour, the dashboard may say that
+  nothing was counted yet.
+
+Then [add the check in Uptime Kuma](#get-told-when-notify-has-a-problem).
 
 ## Move from 0.5.0
 
@@ -659,5 +788,5 @@ front of a stand-in app and a stand-in notify, on 2026-12-27:
 
 `tests/test_notify.sh` checks the labels above as Compose renders them, for
 an app and for its preview, who gets which key and route in notify's own compose
-file, and runs the commands of "Change the key" and step 2 of "Move from 0.5.0"
-with stand-ins.
+file, and that Uptime Kuma can reach the check. It runs the commands of "Change
+the key" and step 2 of "Move from 0.5.0" with stand-ins.
