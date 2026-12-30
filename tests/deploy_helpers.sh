@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2034
 # A server in the pinned layout with a stand-in core, for the tests of
 # `quarantine deploy` (tests/test_deploy*.sh). Not a test itself.
 #

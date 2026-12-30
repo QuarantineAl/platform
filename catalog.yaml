@@ -19,6 +19,9 @@
 #                 characters), category its place on the page: "apps",
 #                 "tools" or "shared". Default: the name, nothing, and
 #                 "apps" for catalog.org.yaml or "tools" for this file.
+#   start_note    optional, one or two plain sentences: what a person must do
+#                 right after turning it on, or have ready before. The web
+#                 panel shows it next to the button.
 #   compose_path  path to the compose fragment, relative to repo root.
 #   subdomain     the Traefik Host() label prefix; full host is
 #                 <subdomain>.${DOMAIN}.
@@ -136,6 +139,7 @@ apps:
     kind: app
     title: Uptime Kuma
     summary: Checks that your sites are up and warns you when they are not.
+    start_note: The first visit asks you to make its own admin account.
     category: tools
     compose_path: apps/third-party/uptime-kuma/compose.yaml
     subdomain: status
@@ -206,6 +210,7 @@ apps:
     kind: app
     title: n8n
     summary: Automations between your tools.
+    start_note: The first visit asks you to make its owner account.
     category: tools
     compose_path: apps/third-party/n8n/compose.yaml
     subdomain: n8n
@@ -290,6 +295,7 @@ apps:
     kind: app
     title: Portainer
     summary: A close look at every container.
+    start_note: Open it within five minutes and choose the admin password. Whoever opens it first is its admin.
     category: tools
     compose_path: apps/third-party/portainer/compose.yaml
     subdomain: portainer
@@ -345,6 +351,7 @@ apps:
     kind: app
     title: Garage UI
     summary: Browse the files your apps store.
+    start_note: It needs Garage, so turn that on first.
     category: tools
     compose_path: apps/third-party/garage-ui/compose.yaml
     subdomain: storage
@@ -367,6 +374,7 @@ apps:
     kind: app
     title: VPN page
     summary: Adds and removes the devices that may use the VPN.
+    start_note: It needs the VPN, so set that up first.
     category: tools
     compose_path: apps/third-party/vpn-ui/compose.yaml
     subdomain: vpn
@@ -465,6 +473,7 @@ apps:
     kind: app
     title: Listmonk
     summary: Newsletters and mailing lists.
+    start_note: It needs a one-time setup afterwards. apps/third-party/listmonk/SETUP.md in the platform's repository has the steps.
     category: tools
     compose_path: apps/third-party/listmonk/compose.yaml
     subdomain: campaigns

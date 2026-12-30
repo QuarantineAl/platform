@@ -35,9 +35,12 @@ _status_containers() {
 # _status_components <manifest> — the platform's own components, then the
 # catalog's apps, as one JSON list. `files` are its compose files (`on` is
 # false for one that `disable:` leaves out), `overrides` the names its
-# override files may have.
+# override files may have. `lock` is why a panel may not change it: always
+# (the platform needs it), platform (part of it), own (the organization's own
+# app; its own deploys add it), bucket (an app keeps files in it, so it can't
+# be turned off), or nothing.
 _status_components() {
-  local manifest="$1" org_apps='[]' disabled='[]' org_catalog settings catalog
+  local manifest="$1" org_apps='[]' disabled='[]' org_catalog settings catalog defaults
   org_catalog="$(catalog_org_path "$QUARANTINE_REPO")"
   settings="${QUARANTINE_REPO}/quarantine.yaml"
   catalog="$(catalog_file "$QUARANTINE_CORE" "$QUARANTINE_REPO")" || return 1
@@ -47,11 +50,18 @@ _status_components() {
   if [[ -f "$settings" ]]; then
     disabled="$(yq -o json -I0 '.disable // []' "$settings")" || return 1
   fi
-  MANIFEST="$manifest" CATALOG="$catalog" ORG_APPS="$org_apps" DISABLED="$disabled" \
+  # The version each app runs when the manifest names none: X in
+  # "image: name:${N8N_VERSION:-X}". As {"N8N_VERSION": "X"}.
+  defaults="{$(grep -hoE 'image:.*\$\{[A-Z0-9_]+_VERSION:-[^}"]+\}' "${QUARANTINE_CORE}"/apps/third-party/*/compose.yaml 2>/dev/null \
+    | sed -E 's/.*\$\{([A-Z0-9_]+):-([^}]+)\}/"\1":"\2"/' | sort -u | paste -sd, -)}"
+  DEFAULTS="$defaults" MANIFEST="$manifest" CATALOG="$catalog" ORG_APPS="$org_apps" DISABLED="$disabled" \
   CORE="$QUARANTINE_CORE" ORG="$QUARANTINE_REPO" yq -o json -I0 '
     (load(strenv(MANIFEST)) // {}) as $m
     | (strenv(ORG_APPS) | @jsond) as $org
     | (strenv(DISABLED) | @jsond) as $off
+    | (strenv(DEFAULTS) | @jsond) as $defaults
+    | [($m.apps // [])[] | .name] as $names
+    | ([(load(strenv(CATALOG)).apps // [])[] | select(.needs_bucket == true) | .name as $n | $names[] | select(. == $n)] | length > 0) as $bucket_used
     | [.components[] | . as $c
       | [.compose_paths[] | . as $path | (split("/") | .[-2]) as $folder
           | {"path": strenv(CORE) + "/" + $path, "folder": $folder, "on": ([$off[] | select(. == $folder)] | length) == 0}] as $folders
@@ -59,17 +69,24 @@ _status_components() {
         "name": .name, "title": .title, "summary": .summary, "category": .category,
         "wanted": ((.wanted == "always" or $m[.wanted] == true) and ($folders | map(select(.on)) | length) > 0),
         "always_on": (.wanted == "always"),
+        "lock": ({"true": "always", "false": "platform"} | .[$c.wanted == "always" | tostring]), "default_version": "", "start_note": "",
         "version": "", "subdomain": (.subdomain // ""), "needs": (.needs // []),
         "profile": .wanted, "files": $folders, "overrides": ($folders | map(select(.on) | .folder))}]
     + [(load(strenv(CATALOG)).apps // [])[] | . as $a
       | ([$org[] | select(. == $a.name)] | length > 0) as $is_org
       | [($m.apps // [])[] | select(.name == $a.name)] as $entry
+      | ({"true": "", "false": ($a.name | upcase | sub("-", "_") | . + "_VERSION")} | .[$is_org | tostring]) as $var
       | {
         "name": .name,
         "title": ([(.title // "" | tostring), (.name | sub("-", " ") | (match("^.").string | upcase) + sub("^.", ""))] | map(select(. != "")) | .[0]),
         "summary": (.summary // "" | tostring),
         "category": (.category // ({"true": "apps", "false": "tools"} | .[$is_org | tostring])),
         "wanted": ($entry | length > 0), "always_on": false,
+        "lock": (([$is_org] | map(select(.)) | map("own"))
+          + ([$a.name] | map(select(. == "panel" or . == "panel-agent")) | map("platform"))
+          + ([$a.name] | map(select(. == "garage" and $bucket_used)) | map("bucket")) | join("")),
+        "default_version": ([$defaults | to_entries | .[] | select(.key == $var) | .value] | join("")),
+        "start_note": (.start_note // "" | tostring),
         "version": ($entry[0].version // "" | tostring), "subdomain": (.subdomain // ""),
         "needs": ([{"on": .needs_db, "name": "postgres"}, {"on": .needs_oidc, "name": "zitadel"}, {"on": .needs_bucket, "name": "garage"}] | map(select(.on == true) | .name)),
         "profile": .name,
@@ -203,6 +220,7 @@ status_json() {
        "components": [(strenv(COMPONENTS) | @jsond)[] | . as $c | {
          "name": .name, "title": .title, "summary": .summary, "category": .category,
          "wanted": .wanted, "always_on": .always_on, "version": .version,
+         "lock": .lock, "default_version": .default_version, "start_note": .start_note,
          "url": ((select(.subdomain != "") | "https://" + .subdomain + "." + strenv(DOMAIN)) // ""),
          "needs": .needs, "services": ($expected[$c.name] // []),
          "interface_up": ({"vpn": strenv(INTERFACE) == "true"} | .[$c.name]),

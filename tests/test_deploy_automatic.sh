@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # `quarantine deploy` when nobody sits at the server: secrets that `start`
 # generates, and deploys that an app on GitHub starts.
+# shellcheck source=tests/deploy_helpers.sh
 source "$(dirname "$0")/deploy_helpers.sh"
 
 # --- the secrets a server generates -----------------------------------------

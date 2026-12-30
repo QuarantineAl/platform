@@ -63,6 +63,8 @@ source "${QUARANTINE_HOME}/lib/vpn.sh"
 source "${QUARANTINE_HOME}/lib/status.sh"
 # shellcheck source=../lib/panel.sh
 source "${QUARANTINE_HOME}/lib/panel.sh"
+# shellcheck source=../lib/change.sh
+source "${QUARANTINE_HOME}/lib/change.sh"
 
 require_bash4
 
@@ -107,6 +109,37 @@ if [[ "${1:-}" == "check" ]]; then
   cmd_check "$@"
   exit
 fi
+
+# cmd_change — what the workflows change-component.yml and save-secrets.yml
+# run; see lib/change.sh.
+cmd_change() {
+  local sub="${1:-}" org="" env="" version="" asked="" expect=""
+  local -a rest=()
+  [[ $# -gt 0 ]] && shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --org) org="${2:-}"; shift 2 ;;
+      --env) env="${2:-}"; shift 2 ;;
+      --version) version="${2:-}"; shift 2 ;;
+      --asked-at) asked="${2:-}"; shift 2 ;;
+      --expect) expect="${2:-}"; shift 2 ;;
+      -*) die "unknown option for change: $1" ;;
+      *) rest+=("$1"); shift ;;
+    esac
+  done
+  case "$sub:${#rest[@]}" in
+    allow:2) load_config; change_allow "${rest[@]}" "$version" "$asked" ;;
+    unsaved:1) load_config; change_unsaved "${rest[0]}" ;;
+    write:2 | save:1)
+      [[ -d "$org/.git" ]] || die "--org must be a clone of the organization's repository"
+      [[ "$env" =~ ^[a-z0-9][a-z0-9-]*$ && -d "$org/environments/$env" ]] || die "there is no environment '${env}'"
+      # Workflows only: it moves this clone to main and pushes.
+      [[ "${GITHUB_ACTIONS:-}" == true ]] || die "quarantine change ${sub} runs in GitHub Actions; by hand, use 'quarantine app' and git"
+      QUARANTINE_REPO="$(cd -P "$org" && pwd)"
+      if [[ "$sub" == write ]]; then change_write "$env" "${rest[@]}" "$version" "$expect"; else change_save "$env" "${rest[0]}"; fi ;;
+    *) die "usage: quarantine change allow|write|unsaved|save (see docs/site/cli/change.md)" ;;
+  esac
+}
 
 # `core` runs on a laptop, in the organization's repo, and needs only git.
 # So it goes before the checks below, which are for servers.
@@ -3352,6 +3385,8 @@ On a laptop, in your organization's repo (needs only git):
                           Pushes nothing.
 
 In CI or on a laptop (needs docker and yq, no secrets):
+  change                  What the workflows run that change a component from
+                          the web panel, or save generated secrets.
   check [--org <path>] [--env <env>]...
                           Check the organization's files against this core
                           before a deploy: quarantine.yaml, settings.env,
@@ -3376,7 +3411,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo vpn panel core check help)
+_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo vpn panel change core check help)
 
 _is_core_command() {
   local c
@@ -3428,6 +3463,7 @@ main() {
     repo) cmd_repo "$@" ;;
     vpn) cmd_vpn "$@" ;;
     panel) cmd_panel "$@" ;;
+    change) cmd_change "$@" ;;
     # Handled before the server checks at the top; listed here so the
     # command list and this case stay the same.
     core) cmd_core "$@" ;;

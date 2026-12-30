@@ -4,6 +4,7 @@
 # then points core/current at it. In the fork layout (repo: in the server
 # config) deploy is the same as upgrade.
 # The server they run on is in deploy_helpers.sh.
+# shellcheck source=tests/deploy_helpers.sh
 source "$(dirname "$0")/deploy_helpers.sh"
 
 # fetches_and_switches
