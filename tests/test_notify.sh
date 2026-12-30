@@ -229,6 +229,7 @@ STUB
   # start: a new key for CHANGEME, then the worker, then the page. $STOP_AT
   # stops it before one of these. "sealed" is the key the saved secret is
   # encrypted with; a starting worker encrypts it again if it can open it.
+  # $WORKER: "cannot-encrypt" or "silent" (it logs nothing).
   cat > "$k/bin/quarantine" <<'STUB'
 #!/usr/bin/env bash
 export SOPS_AGE_KEY_FILE="$KEY_FILE"
@@ -259,7 +260,11 @@ case "$1" in
     key="$(sed -n 's/^NOTIFY_SETTINGS_KEY=//p' "$K/worker.env")"
     old="$(sed -n 's/^NOTIFY_SETTINGS_KEY_PREVIOUS=//p' "$K/worker.env")"
     sealed="$(cat "$K/sealed")"
-    if [[ "$sealed" == "$key" || "$sealed" == "$old" ]]; then
+    if [[ "${WORKER:-}" == silent ]]; then
+      : > "$K/log"
+    elif [[ "${WORKER:-}" == cannot-encrypt ]]; then
+      printf '%s\n' 'Saved secrets could not be encrypted with the new key: timeout' 'Email: on (page), push: off' > "$K/log"
+    elif [[ "$sealed" == "$key" || "$sealed" == "$old" ]]; then
       printf '%s' "$key" > "$K/sealed"; echo 'Email: on (page), push: off' > "$K/log"
     else
       echo 'Email: unreadable, push: off' > "$K/log"
@@ -276,14 +281,18 @@ STUB
   safe="It is safe to remove the old key"
   first="old-key-01234567890123456789012345678901234567890"
 
-  # <block>:<where it stops>. "none": nothing stops.
-  for stop in none 1:-e 1:--set 2:new-key 2:worker 2:admin; do
+  # A server where the key was never changed.
+  fresh() {
     rm -rf "$k/org/environments/dev/apps"
     printf 'apps:\n  notify:\n    settings_key: %s\n' "$first" > "$secrets"
     (cd "$k/org" && SOPS_AGE_KEY_FILE="$key_file" "$real_sops" --config .sops.yaml -e -i "$secrets")
     printf '%s' "$first" > "$k/sealed"
     printf 'NOTIFY_SETTINGS_KEY=%s\n' "$first" | tee "$k/worker.env" > "$k/admin.env"
+  }
 
+  # <block>:<where it stops>. "none": nothing stops.
+  for stop in none 1:-e 1:--set 2:new-key 2:worker 2:admin; do
+    fresh
     if [[ "$stop" == 1:* ]]; then
       block 1 "${stop#1:}" >/dev/null
       assert_eq "$first" "$(current_key)" "stop at $stop: the old key is still in use"
@@ -306,6 +315,22 @@ STUB
     assert_eq "$(current_key)" "$(cat "$k/sealed")" "stop at $stop: the saved secret opens with the new key alone"
     assert_eq "Email: on (page), push: off" "$(cat "$k/log")" "stop at $stop: email still works"
   done
+
+  # Everything starts, but the worker says that the old key must stay.
+  fresh
+  assert_eq "0" "$(block 1 | grep -c 'earlier change' || true)" "a first change is not called an earlier one"
+  assert_eq "Keep the old key" "$(WORKER=cannot-encrypt block 2 | tail -1)" "not encrypted again: the old key must stay"
+  assert_contains "$(WORKER=silent block 2)" "docker logs quarantine-notify-worker" "a silent worker: says where to look"
+  assert_eq "0" "$(WORKER=silent block 2 | grep -c "$safe" || true)" "a silent worker: not called safe"
+  assert_contains "$(block 1)" "earlier change" "step 1 says that it goes on with an unfinished change"
+  # A kept key that is not the one the secret was encrypted with.
+  fresh
+  block 1 >/dev/null
+  printf 'NOTIFY_SETTINGS_KEY_PREVIOUS=wrong-key-0123456789012345678901234567890\n' \
+    | (cd "$k/org" && "$real_sops" --config .sops.yaml -e --input-type dotenv --output-type dotenv \
+      --filename-override "$previous" /dev/stdin) > "$k/wrong"
+  mv "$k/wrong" "$previous"
+  assert_eq "Keep the old key" "$(block 2 | tail -1)" "a wrong old key: nothing may be removed"
 else
   echo "  skip: sops or age not available, the key change not run"
 fi

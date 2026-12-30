@@ -285,8 +285,8 @@ Run the steps as root. A key that is lost can't be brought back, so every step
 can stop halfway without harm: solve what it says and run the same step again.
 
 **1. Keep the old key and ask for a new one.** This saves the old key,
-encrypted, in a file of its own. Only then it writes `CHANGEME` in its place,
-where `quarantine start` will make a new key.
+encrypted, in a file of its own, and then writes `CHANGEME` in its place, so
+that `quarantine start` makes a new one.
 
 <!-- notify-key-1 -->
 ```bash title="dev server"
@@ -298,7 +298,9 @@ where `quarantine start` will make a new key.
   previous=environments/dev/apps/notify-previous-key.sops.env
   key="$(sops -d --extract '["apps"]["notify"]["settings_key"]' "$secrets")"
 
-  if [ ! -e "$previous" ]; then
+  if [ -e "$previous" ]; then
+    echo "Finishing an earlier change. For another new key, run all steps again afterwards"
+  else
     [ "${#key}" -ge 32 ] || { echo "There is no key to change"; exit 1; }
     mkdir -p environments/dev/apps
     tmp="$(mktemp environments/dev/apps/.notify-previous-key.sops.env.XXXXXX)"
@@ -318,11 +320,8 @@ where `quarantine start` will make a new key.
 )
 ```
 
-If an earlier change was never finished, this goes on with that one.
-
-**2. Start with both keys, and check.** This makes the new key and gives both
-to the worker and the page. It checks that they really have them, and starts
-the worker once more, in case someone saved something in between.
+**2. Start with both keys, and check.** The worker and the page get both. The
+worker then starts once more, in case someone saved something in between.
 
 <!-- notify-key-2 -->
 ```bash title="dev server"
@@ -344,11 +343,12 @@ the worker once more, in case someone saved something in between.
   since="$(date +%s)"
   docker restart quarantine-notify-worker
   sleep 15
-  log="$(docker logs --since "$since" quarantine-notify-worker 2>&1 | grep -E 'Email: |could not be')"
+  log="$(docker logs --since "$since" quarantine-notify-worker 2>&1 | grep -E 'Email: |could not be' || true)"
   echo "$log"
   case "$log" in
     *unreadable* | *"could not be"*) echo "Keep the old key" ;;
-    *) echo "It is safe to remove the old key" ;;
+    *"Email: "*) echo "It is safe to remove the old key" ;;
+    *) echo "No answer from the worker yet. See: docker logs quarantine-notify-worker" ;;
   esac
 )
 ```
@@ -377,8 +377,8 @@ This signs everyone out of the admin page at once, for example after you took
 the role away from someone. It signs nobody out of other pages.
 
 Someone who is still signed in to Zitadel and has the role gets back in
-without a password. So for a lost or stolen device, also end that person's
-sessions in Zitadel, or take the role away first.
+without a password. So for a lost or stolen device, take the role away first.
+Giving it back while that Zitadel session still lives lets the device in again.
 
 ```bash title="dev server"
 cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo
