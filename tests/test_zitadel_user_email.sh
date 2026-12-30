@@ -15,7 +15,7 @@ modes="$(sed -n '/^# user-list \/ user-show$/,/^# machine-list \/ machine-show/p
 
 calls="$HARNESS_TMP/calls"
 log() { echo "LOG $*"; }
-warn() { echo "WARN $*"; }
+warn() { echo "WARN $*" >&2; }
 die() { echo "DIE $*" >&2; exit 1; }
 issue_invite() { echo "INVITE $1" >>"$calls"; }
 
@@ -79,6 +79,15 @@ done
 out="$(JSON=true run user-show)"
 [[ $? -ne 0 ]] || fail "user-show --json: succeeded with two people for one address"
 assert_eq "0" "$(grep -c '"user"' <<<"$out" || true)" "user-show --json: prints no user"
+
+# --- Zitadel counts two but returns one --------------------------------------
+USERS="{\"details\":{\"totalResult\":\"2\"},\"result\":[$(user u1 o1)]}" GRANTS="$GRANT"
+for mode in user-show user-add user-invite user-remove user-grant user-revoke; do
+  out="$(run "$mode")"
+  [[ $? -ne 0 ]] || fail "$mode: succeeded although Zitadel counts two"
+  assert_contains "$out" "DIE more than one Zitadel user has the email 'ana@example.com'" "$mode: two counted, one returned"
+  assert_eq "0" "$(grep -c -E '^(POST|PUT|DELETE) |^INVITE' <<<"$out" || true)" "$mode: two counted, nothing changes"
+done
 
 # --- one person: as before ---------------------------------------------------
 USERS="$ONE" GRANTS="$NO_GRANT"

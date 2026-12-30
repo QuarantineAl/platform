@@ -804,8 +804,11 @@ search_users() {
 # the first one could change the wrong account without a word. Ids only: the
 # names belong to people the operator may not have meant.
 refuse_shared_email() {
-  local addr="$1" response="$2" matches
-  [[ "$(printf '%s' "$response" | yq -p json '(.result // []) | length')" -gt 1 ]] || return 0
+  local addr="$1" response="$2" matches returned total
+  returned="$(printf '%s' "$response" | yq -p json '(.result // []) | length')"
+  # Zitadel can count more matches than it returns.
+  total="$(printf '%s' "$response" | yq -p json '.details.totalResult // "0"')"
+  [[ "$returned" -gt 1 || "$total" -gt 1 ]] || return 0
   matches="$(printf '%s' "$response" | yq -p json \
     '.result[] | "  user " + .userId + " in organization " + .details.resourceOwner')"
   die "more than one Zitadel user has the email '${addr}', so nothing was done:

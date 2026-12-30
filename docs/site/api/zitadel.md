@@ -126,7 +126,8 @@ z POST /v2/users '{"queries":[{"emailQuery":{"emailAddress":"jane@qualisoft.exam
 z POST /v2/users '{"queries":[{"typeQuery":{"type":"TYPE_HUMAN"}}],"query":{"limit":1000}}'
 ```
 
-Keep the id for the next recipes:
+Keep the id for the next recipes. First check that the search returns only one
+user: the same address can exist in two organizations.
 
 ```bash
 USER_ID="$(z POST /v2/users '{"queries":[{"emailQuery":{"emailAddress":"jane@qualisoft.example","method":"TEXT_QUERY_METHOD_EQUALS"}}]}' | yq -p json '.result[0].userId')"

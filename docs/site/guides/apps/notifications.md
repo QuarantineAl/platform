@@ -151,14 +151,33 @@ quarantine user revoke eva@example.com notify notify:member
 
 ## Remove a customer
 
-On the admin page, open the customer and remove it. The page asks for the
-customer's name first. Its apps, accounts, people and data are deleted, and
-**this can't be undone**. An app's name can never be used again, so no new app
-can get it.
+Removing a customer deletes its apps, accounts, people and data. **This can't be
+undone.** Its list of people goes too, so note who they are first.
 
-[Backups](../backups.md) made before still hold the data, until they expire.
+**1. Note its people.** On the admin page, open the customer and write down the
+email address of each of its people. Someone who never visited shows only an id,
+which is their Zitadel user id. `quarantine user list --json` shows the address
+that belongs to it.
 
-Then take `notify:member` away from the customer's people, as above.
+**2. Remove the customer** on that page. The page asks for the customer's name
+first. The removal runs in the background: its apps are refused from the start,
+and the list of customers says *Being removed* until it is done.
+
+**3. Take the role away** from each of its people who isn't on another
+customer's list:
+
+```bash title="dev server"
+quarantine user revoke <email> notify notify:member
+```
+
+A role left behind still lets that person sign in, but the page shows them
+nothing except their own id.
+
+What stays afterwards:
+
+- one line in the history;
+- the names of its apps. No new app can ever use one;
+- [backups](../backups.md) made before, until they expire.
 
 ## Let an app publish
 
