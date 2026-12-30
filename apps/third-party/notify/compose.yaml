@@ -39,7 +39,10 @@
 #     (ForwardAuth), and Traefik removes the cookie and the bearer token;
 #   - the only public route on notify.${DOMAIN} is /v1/unsubscribe, for the
 #     links in emails. Everything else there is the admin page, and needs the
-#     login.
+#     login;
+#   - Uptime Kuma asks notify-admin on the internal network,
+#     http://quarantine-notify-admin:3000/health/channels, without a login:
+#     200 when notify does its work, 503 when not.
 #
 # Nothing is set by hand here. Customers, apps, mail servers and Expo tokens
 # are entered on the admin page and are in notify's database, the secrets
@@ -50,9 +53,11 @@
 #                              the old key, for notify-worker and notify-admin
 # notify has no PR previews: it is a catalog app, deployed only from here.
 #
-# PIN CHECKPOINT: ghcr.io/quarantineal/notify:0.7.0.
+# PIN CHECKPOINT: ghcr.io/quarantineal/notify:0.8.0.
 # Set NOTIFY_VERSION in manifest.yaml to take another, but none before 0.6.0:
-# those take the apps and accounts from variables that are not set here. 0.6.0
+# those take the apps and accounts from variables that are not set here. 0.7.0
+# runs, also on a database that 0.8.0 has used, but has no dashboard, no
+# Activity page and no check for Uptime Kuma, which then turns red. 0.6.0
 # runs, also on a database that 0.7.0 has used: it sends, and the owner's page
 # saves. But its page refuses a customer's own people, and it doesn't know about
 # removals (a customer that is being removed would send again), the names of
@@ -60,7 +65,7 @@
 
 services:
   notify-api:
-    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.7.0}
+    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.8.0}
     container_name: quarantine-notify-api
     restart: unless-stopped
     profiles: [notify]
@@ -128,7 +133,7 @@ services:
       - traefik.http.routers.notify-unsubscribe.service=notify-api
 
   notify-worker:
-    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.7.0}
+    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.8.0}
     container_name: quarantine-notify-worker
     restart: unless-stopped
     profiles: [notify]
@@ -183,7 +188,7 @@ services:
       start_period: 30s
 
   notify-admin:
-    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.7.0}
+    image: ghcr.io/quarantineal/notify:${NOTIFY_VERSION:-0.8.0}
     container_name: quarantine-notify-admin
     restart: unless-stopped
     profiles: [notify]
@@ -227,7 +232,8 @@ services:
       - edge
       - db
     healthcheck:
-      # The same check as notify-api's.
+      # The same check as notify-api's. Not /health/channels, which says whether
+      # notify does its work: a stuck queue would mark this page as broken.
       test:
         - CMD
         - node
