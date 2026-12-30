@@ -150,7 +150,8 @@ Not every app uses this pattern:
   token. People read through their app's own host, where the app says
   who is asking (a ForwardAuth middleware). The owner's admin page, at
   `notify.<domain>`, is behind an oauth2-proxy that passes every request on
-  to it, and it checks the login token and the role `notify:admin` itself.
+  to it, and it checks the login token and the role itself: `notify:admin`
+  for the owner, `notify:member` for a customer's own people.
   Its only public route is `/v1/unsubscribe`. See
   [Notifications](guides/apps/notifications.md).
 - A public static site needs no sign-in at all.
