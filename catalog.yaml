@@ -13,6 +13,12 @@
 #                 the CLI injects (OIDC_CLIENT_ID_<APP>, S3_BUCKET_<APP>, ...).
 #   kind          "core" (always on, not user-removable) or "app" (third
 #                 party, catalog-managed via `quarantine app add/remove`).
+#   title, summary, category
+#                 optional: how the web panel shows the app. title is its
+#                 name for people, summary one plain sentence (at most 90
+#                 characters), category its place on the page: "apps",
+#                 "tools" or "shared". Default: the name, nothing, and
+#                 "apps" for catalog.org.yaml or "tools" for this file.
 #   compose_path  path to the compose fragment, relative to repo root.
 #   subdomain     the Traefik Host() label prefix; full host is
 #                 <subdomain>.${DOMAIN}.
@@ -125,6 +131,9 @@
 apps:
   - name: uptime-kuma
     kind: app
+    title: Uptime Kuma
+    summary: Checks that your sites are up and warns you when they are not.
+    category: tools
     compose_path: apps/third-party/uptime-kuma/compose.yaml
     subdomain: status
     needs_db: false
@@ -144,6 +153,9 @@ apps:
 
   - name: vaultwarden
     kind: app
+    title: Vaultwarden
+    summary: The shared password vault.
+    category: tools
     compose_path: apps/third-party/vaultwarden/compose.yaml
     subdomain: vault
     needs_db: false
@@ -189,6 +201,9 @@ apps:
 
   - name: n8n
     kind: app
+    title: n8n
+    summary: Automations between your tools.
+    category: tools
     compose_path: apps/third-party/n8n/compose.yaml
     subdomain: n8n
     needs_db: true
@@ -270,6 +285,9 @@ apps:
 
   - name: portainer
     kind: app
+    title: Portainer
+    summary: A close look at every container.
+    category: tools
     compose_path: apps/third-party/portainer/compose.yaml
     subdomain: portainer
     needs_db: false
@@ -287,6 +305,9 @@ apps:
 
   - name: garage
     kind: app
+    title: Garage
+    summary: File storage for your apps.
+    category: shared
     compose_path: apps/third-party/garage/compose.yaml
     subdomain: s3
     needs_db: false
@@ -319,6 +340,9 @@ apps:
 
   - name: garage-ui
     kind: app
+    title: Garage UI
+    summary: Browse the files your apps store.
+    category: tools
     compose_path: apps/third-party/garage-ui/compose.yaml
     subdomain: storage
     needs_db: false
@@ -338,6 +362,9 @@ apps:
 
   - name: vpn-ui
     kind: app
+    title: VPN page
+    summary: Adds and removes the devices that may use the VPN.
+    category: tools
     compose_path: apps/third-party/vpn-ui/compose.yaml
     subdomain: vpn
     needs_db: false
@@ -355,6 +382,9 @@ apps:
 
   - name: searxng
     kind: app
+    title: SearXNG
+    summary: Private web search for apps that need it.
+    category: tools
     compose_path: apps/third-party/searxng/compose.yaml
     needs_db: false
     needs_oidc: false
@@ -385,6 +415,9 @@ apps:
 
   - name: listmonk
     kind: app
+    title: Listmonk
+    summary: Newsletters and mailing lists.
+    category: tools
     compose_path: apps/third-party/listmonk/compose.yaml
     subdomain: campaigns
     needs_db: true
@@ -426,6 +459,9 @@ apps:
       `quarantine user grant <email> listmonk listmonk:access`.
   - name: notify
     kind: app
+    title: Notify
+    summary: 'Notifications for all your apps: inbox, phone and email.'
+    category: tools
     compose_path: apps/third-party/notify/compose.yaml
     # Only /v1/unsubscribe is public on this host (links in emails); the rest
     # of it is the admin page, behind a login. People reach their

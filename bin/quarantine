@@ -59,6 +59,8 @@ source "${QUARANTINE_HOME}/lib/orgfile.sh"
 source "${QUARANTINE_HOME}/lib/coreinstall.sh"
 # shellcheck source=../lib/vpn.sh
 source "${QUARANTINE_HOME}/lib/vpn.sh"
+# shellcheck source=../lib/status.sh
+source "${QUARANTINE_HOME}/lib/status.sh"
 
 require_bash4
 
@@ -2095,6 +2097,11 @@ cmd_host() {
 }
 
 cmd_status() {
+  case "$*" in
+    "") ;;
+    --json) load_config; status_json; return ;;
+    *) die "usage: quarantine status [--json]" ;;
+  esac
   load_config
   log "environment: ${QUARANTINE_ENV}  domain: ${DOMAIN}"
 
@@ -3184,7 +3191,8 @@ Commands:
                           run again; an existing server key is kept.
   vpn api                 The VPN web page's JSON API (one request line
                           on stdin, one reply line). systemd runs it.
-  status                  Show container status for this environment.
+  status [--json]         Show container status for this environment. --json:
+                          every component, wanted and real, on one line.
   version                 Print the version of the repo checkout on disk.
   upgrade                 Fetch + fast-forward-only merge origin/main, then start.
                           Servers only; the deploy workflow runs it.
