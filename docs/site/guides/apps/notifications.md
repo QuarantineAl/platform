@@ -93,9 +93,10 @@ can rename a customer later, and *Pause sending* stops its pushes and emails.
 A customer can look after its own part of the page. Its people see only their
 own organization. This needs notify 0.7.0.
 
-Each person is a **manager** or a **viewer**. A manager changes and tests the
-accounts, chooses which app uses which, and can change or remove the
-organization's people. A viewer only looks. Only you can add people.
+On the page, each person either *Can change settings* or *Can only look*. Who
+can change settings adds, tests and changes the accounts, chooses which account
+each app sends with, and can change or remove the organization's people. Only
+you can add people.
 
 **If your server already ran notify**, take the platform release and deploy.
 The deploy runs `quarantine start`, which creates the role `notify:member`, so
@@ -137,13 +138,14 @@ quarantine user show eva@example.com --json | yq -p json '.user.userId'
 If the command says that more than one user has the address, see
 [quarantine user](../../cli/user.md).
 
-**5. Add them on the page.** Open the customer, and under its people add them
-with that id, as manager or viewer.
+**5. Add them on the page.** Open the customer and press *Add* next to
+*People*. Enter the id as *Their Zitadel user id*, choose *Can change settings*
+or *Can only look*, and press *Add*.
 
 ### Take access away
 
-First remove the person from the customer on the page. That works at their next
-click. Then take the role away, unless they are also on another customer's list:
+First remove the person from the customer on the page: under *People*, press
+*Edit* next to them, then *Remove*. That works at their next click. Then take the role away, unless they are also on another customer's list:
 
 ```bash title="dev server"
 quarantine user revoke eva@example.com notify notify:member
@@ -155,12 +157,12 @@ Removing a customer deletes its apps, accounts, people and data. **This can't be
 undone.** Its list of people goes too, so note who they are first.
 
 **1. Note its people.** On the admin page, open the customer and write down the
-email address of each of its people. Someone who never visited shows only an id,
-which is their Zitadel user id. `quarantine user list --json` shows the address
+email address of each of its people under *People*. Someone who never visited
+shows *Not signed in yet* and an id, which is their Zitadel user id. `quarantine user list --json` shows the address
 that belongs to it.
 
-**2. Remove the customer** on that page. The page asks for the customer's name
-first. The removal runs in the background: its apps are refused from the start,
+**2. Remove the customer** on that page: press *Remove this customer*, enter its
+name and press *Remove for good*. The removal runs in the background: its apps are refused from the start,
 and the list of customers says *Being removed* until it is done.
 
 **3. Take the role away** from each of its people who isn't on another
