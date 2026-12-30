@@ -1,7 +1,9 @@
 # Panel stage 2: people
 
 Date: 2026-12-30. Status: approved by the owner on 2026-12-30.
-Nothing is built yet; see the [plan](../plans/2026-12-30-panel-stage-2-people.md).
+Built the same day after the [plan](../plans/2026-12-30-panel-stage-2-people.md)
+(platform 1.29.0, panel 0.3.0), on a dev server. See
+[What differs](#what-differs-from-this-design).
 Part of [the panel's design](2026-12-30-panel-design.md); its rules apply here
 too.
 
@@ -201,6 +203,19 @@ owner's OK, and stays at `view` until the owner runs the command there.
 The four open questions are answered in the plan: one request reads
 everyone's roles, Zitadel confirms a role live, the email can be sent again
 until the person has a password, and the open request lasts 25 seconds.
+
+## What differs from this design
+
+- The page asks for people with a POST. The search holds names and emails,
+  and addresses end up in logs.
+- A change that breaks off is always "can't tell", also when Zitadel was
+  probably never reached. The server can't know which of the two it was.
+- The journal has two lines per change: when it starts and how it ended.
+- After a change, someone who can't be read again shows no roles, instead of
+  the old ones.
+
+Still to be tried by a signed-in person: the first and fifth points of "Done
+when".
 
 ## Calls made while writing (the owner can overrule any)
 
