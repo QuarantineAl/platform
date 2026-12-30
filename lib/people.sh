@@ -22,13 +22,13 @@
 # the container is the slow part. One request per line on stdin: method,
 # path, body ("-" for none) and optionally the organization to act in,
 # separated by tabs. Prints one answer per line. Stops at the first request
-# that fails, prints Zitadel's error and returns 1. Everything goes in on
+# that fails, prints its error and returns 1. Everything goes in on
 # stdin: arguments are visible to every process on the server.
 zitadel_calls() {
   local method path body org config="" want=0 out
   while IFS=$'\t' read -r method path body org; do
     (( want++ )) && config+=$'next\n'
-    config+="$(printf 'silent\nshow-error\nfail-with-body\nfail-early\nurl = "http://zitadel-api:8080%s"\nrequest = "%s"\nheader = "Authorization: Bearer %s"\nheader = "Host: auth.%s"\nheader = "Content-Type: application/json"\nwrite-out = "\\n"' \
+    config+="$(printf 'silent\nshow-error\nfail-with-body\nfail-early\nmax-time = 20\nurl = "http://zitadel-api:8080%s"\nrequest = "%s"\nheader = "Authorization: Bearer %s"\nheader = "Host: auth.%s"\nheader = "Content-Type: application/json"\nwrite-out = "\\n"' \
       "$path" "$method" "$provisioner_pat" "$DOMAIN")"$'\n'
     [[ -z "$org" ]] || config+="header = \"x-zitadel-orgid: ${org}\""$'\n'
     if [[ "$body" != - ]]; then
@@ -37,10 +37,17 @@ zitadel_calls() {
     fi
   done
   out="$(printf '%s' "$config" | docker run --rm -i --network "$ZITADEL_NETWORK" "$CURL_IMAGE" -K -)" \
-    || { printf '%s\n' "$out"; return 1; }
+    || { _zitadel_error "$out"; return 1; }
   out="$(printf '%s\n' "$out" | yq -p json -o json -I0 '.')" || return 1
   [[ "$(printf '%s\n' "$out" | wc -l)" -eq "$want" ]] || return 1
   printf '%s\n' "$out"
+}
+
+# _zitadel_error <what curl printed> — only the last answer's error. The good
+# answers before it hold people's names, and this ends up in the journal.
+_zitadel_error() {
+  printf '%s\n' "$1" | yq -p json -o json -I0 '{"code": .code, "message": .message, "id": .details[0].id}' 2>/dev/null | tail -n 1 | grep . \
+    || echo "no answer that can be read"
 }
 
 _ZITADEL_ROLES=/zitadel.project.v2.ProjectService/ListProjectRoles

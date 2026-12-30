@@ -75,3 +75,23 @@ ALL='{}' OWN='{"allowRegister":true}'
 assert_eq '{"open":true,"switchable":false}' "$(policy)" "the organization's own policy counts: on"
 ALL='{"allowRegister":true}' OWN='{}'
 assert_eq '{"open":false,"switchable":false}' "$(policy)" "the organization's own policy counts: off"
+
+test_zitadel_calls_errors() {
+  # The real function, with a curl that fails at the second request.
+  local out
+  out="$(
+    # shellcheck source=../lib/people.sh
+    source "$root/lib/people.sh"
+    # Read by zitadel_calls.
+    # shellcheck disable=SC2034
+    provisioner_pat=secret-pat ZITADEL_NETWORK=n CURL_IMAGE=c
+    docker() { cat > "$HARNESS_TMP/config"; printf '%s\n' "$FAKE_CURL"; return 22; }
+    FAKE_CURL=$'{"result":[{"displayName":"Findme"}]}\n{"code":14,"message":"down","details":[{"id":"X-1","name":"Findme"}]}'
+    printf 'GET\t/a\t-\nGET\t/b\t-\n' | zitadel_calls && echo "went on"
+    FAKE_CURL='{"displayName":"Findme'
+    printf 'GET\t/a\t-\n' | zitadel_calls && echo "went on"
+  )"
+  assert_eq $'{"code":14,"message":"down","id":"X-1"}\nno answer that can be read' "$out" "only the error, nobody's name"
+  assert_contains "$(cat "$HARNESS_TMP/config")" "max-time = 20" "it never waits for ever"
+}
+test_zitadel_calls_errors

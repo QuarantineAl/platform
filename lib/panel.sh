@@ -238,6 +238,7 @@ _panel_api_error() {
 # _panel_args_ok <op> <request> — are the arguments what the operation takes?
 # Only these get further, so nothing odd reaches Zitadel or the journal.
 _panel_args_ok() {
+  # Letters are counted, not bytes: .{1,100} and not length.
   local email='(.email | (type == "!!str" and test("^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\.[A-Za-z]{2,}$")))'
   local person="(.user_id | (type == \"!!str\" and test(\"^[0-9]{1,30}\$\"))) and ${email}"
   local role='((.app | (type == "!!str" and test("^[a-z][a-z0-9-]{0,62}$"))) and (.role | (type == "!!str" and test("^[A-Za-z0-9._:-]{1,100}$"))))'
@@ -245,9 +246,9 @@ _panel_args_ok() {
   local expr
   case "$1" in
     people.apps|signup.get) return 0 ;;
-    people.list) expr="(.group == \"team\" or .group == \"apps\") and (.search | (${text} and length <= 100))
+    people.list) expr="(.group == \"team\" or .group == \"apps\") and (.search | (${text} and test(\"^.{0,100}\$\")))
       and (.offset | (type == \"!!int\" and . >= 0 and . <= 1000000)) and (.limit | (type == \"!!int\" and . >= 1 and . <= 50))" ;;
-    person.add) expr="${email} and ([.given_name, .family_name] | all_c(${text} and test(\"[^ ]\") and length <= 100))
+    person.add) expr="${email} and ([.given_name, .family_name] | all_c(${text} and test(\"[^ ]\") and test(\"^.{1,100}\$\")))
       and (.roles | (type == \"!!seq\" and length <= 10 and all_c(${role})))" ;;
     person.invite|person.remove) expr="$person" ;;
     person.grant|person.revoke) expr="${person} and ${role}" ;;
@@ -292,7 +293,8 @@ _panel_signup_set() {
   esac
   [[ "$(yq -p json '.args.open' <<<"$1")" != true ]] || want=on
   if _zitadel signup-set "$want" >&2; then
-    _panel_ask people-signup ""
+    # Reading it again would only add a way to fail: it is switched.
+    printf '{"ok":true,"result":{"open":%s,"switchable":true}}' "$([[ "$want" == on ]] && echo true || echo false)"
   else
     _panel_api_error internal "it did not work; the server's journal says why"
   fi
@@ -340,17 +342,22 @@ _panel_change() {
   ( umask 077; printf '{"hash":"%s","reply":null}\n' "$hash" > "$file" ) \
     || { _panel_api_error internal "could not write to ${dir}"; return; }
 
+  _panel_log_change "$op" "$req" '{"ok":false,"code":"started"}'
   case "$op" in
     person.*) reply="$(_panel_ask "person-${op#person.}" "$(yq -p json -o json -I0 '.args' <<<"$req")")" ;;
     signup.set) reply="$(_panel_signup_set "$req")" ;;
   esac
+  # It broke off, maybe after Zitadel did it: nobody can say "not done".
+  if [[ -z "$reply" || "$reply" == *'"code":"internal"'* ]]; then
+    reply="$(_panel_api_error unconfirmed "it broke off; the server's journal says why")"
+  fi
   ( umask 077; printf '{"hash":"%s","reply":%s}\n' "$hash" "$reply" > "${file}.new" && mv "${file}.new" "$file" ) \
     || warn "could not write down the reply of ${id}"
   printf '%s' "$reply"
 }
 
-# _panel_log_change <op> <request> <reply> — one line in the journal for each
-# change, also a refused one. The server can't check who asked for it.
+# _panel_log_change <op> <request> <reply> — a line in the journal when a
+# change starts and one with how it ended, also for a refused one. The server can't check who asked for it.
 _panel_log_change() {
   local line
   line="$(OP="$1" REPLY="$3" yq -p json '"panel change: " + strenv(OP) + " " + ([.args.email, .args.app, .args.role, .args.open, ((.args.roles // [])[] | .role)] | map(select(. != null) | tostring) | join(" "))

@@ -155,19 +155,28 @@ EOF2
   assert_eq unknown_op "$(code "$(api '{"op":"status people.list"}')")" "not two at once"
 }
 
+test_panel_changes_letters() {
+  begin people
+  local name; name="$(printf 'Ж%.0s' {1..100})"
+  assert_eq ok "$(code "$(api "$(change person.add "{\"email\":\"new@example.com\",\"given_name\":\"$name\",\"family_name\":\"W\",\"roles\":[]}")")")" "100 letters of two bytes"
+  assert_eq ok "$(code "$(api "{\"op\":\"people.list\",\"args\":{\"group\":\"team\",\"search\":\"$name\",\"offset\":0,\"limit\":50}}")")" "and in a search"
+  assert_eq bad_request "$(code "$(api "{\"op\":\"people.list\",\"args\":{\"group\":\"team\",\"search\":\"${name}Ж\",\"offset\":0,\"limit\":50}}")")" "101 are too many"
+}
+
 test_panel_changes_replies() {
   begin people
   local out
   out="$(FAKE_EXIT=1 FAKE_OUT="" api "$(change person.remove "{$PERSON}")")"
-  assert_eq internal "$(code "$out")" "it failed"
+  assert_eq unconfirmed "$(code "$out")" "it broke off: nobody knows how far it came"
   [[ "$out" != *"a detail"* ]] || fail "the panel sees the journal's detail"
   assert_contains "$(cat "$d/journal")" "a detail for the journal" "the journal has it"
-  assert_eq internal "$(code "$(FAKE_OUT=$'{}\n{}' api "$(change person.remove "{$PERSON}" "$OTHER")")")" "an answer of two lines"
+  assert_eq unconfirmed "$(code "$(FAKE_OUT=$'{}\n{}' api "$(change person.remove "{$PERSON}" "$OTHER")")")" "an answer of two lines"
   begin people
   assert_eq not_switchable "$(code "$(FAKE_SWITCHABLE=false api "$(change signup.set '{"open":false}')")")" "sign-up set elsewhere"
   ! grep -q signup-set "$ASKED" || fail "sign-up was changed"
   begin people
-  assert_eq '{"ok":true,"result":{"open":true,"switchable":true}}' "$(api "$(change signup.set '{"open":false}')")" "sign-up"
+  assert_eq '{"ok":true,"result":{"open":false,"switchable":true}}' "$(api "$(change signup.set '{"open":false}')")" "sign-up"
+  assert_eq "signup-set off " "$(tail -n 1 "$ASKED")" "nothing after the switch can fail"
   assert_contains "$(cat "$ASKED")" "signup-set off" "sign-up: off"
   # Asked again while the first is still at work: nobody knows yet.
   begin people
@@ -185,6 +194,7 @@ test_panel_changes_replies() {
 test_panel_changes_journal() {
   begin people
   api "$(change person.grant "{$PERSON,\"app\":\"n8n\",\"role\":\"n8n:admin\"}")" >/dev/null
+  assert_contains "$(cat "$d/journal")" "panel change: person.grant ana@example.com n8n n8n:admin: started (asked by alice@example.com, as the panel says)" "it says so before it begins"
   assert_contains "$(cat "$d/journal")" "panel change: person.grant ana@example.com n8n n8n:admin: done (asked by alice@example.com, as the panel says)" "a change"
   api "$(change person.remove "{$PERSON}" "$OTHER" "$(soon)" '"a\nroot: fake line"')" >/dev/null
   assert_eq 0 "$(grep -c '^root: fake' "$d/journal")" "an actor can't add a line"

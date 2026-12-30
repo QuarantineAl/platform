@@ -126,6 +126,7 @@ secrets, invite codes or logs.
 | `Waiting for dev` | It joined, but nothing came yet. Is `panel-agent` in its manifest and deployed? |
 | `dev's status can't be read` | Run `quarantine status --json` on that server: it prints the reason. If it works, the platform there and the panel are too far apart: update the older one |
 | `needs a newer platform` | That server's platform can't show people yet. [Update it](organizations/upgrade.md) |
+| `The server didn't answer` | Its agent is older than 0.3.0 and never asks for work, or it stopped. On the server, look at `docker logs quarantine-panel-agent` |
 | `can't tell whether this worked` | The server or its agent stopped in the middle. The page shows the person as they are now; do it again if it is missing |
 | `no email went out` | The server has no mail server set up, or it refused. The account exists. Run the command the page shows |
 | `You don't have access` | Grant the role (step 3), then sign in again |

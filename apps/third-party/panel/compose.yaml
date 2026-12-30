@@ -19,7 +19,7 @@
 
 services:
   panel:
-    image: ghcr.io/quarantineal/panel:${PANEL_VERSION:-0.1.0}
+    image: ghcr.io/quarantineal/panel:${PANEL_VERSION:-0.3.0}
     # `quarantine panel join` and the agent on this server find it by name.
     container_name: quarantine-panel
     restart: unless-stopped
