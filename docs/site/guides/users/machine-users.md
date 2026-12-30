@@ -102,6 +102,54 @@ An app behind oauth2-proxy only sees a bearer token if its Traefik router lets
 that path bypass forward-auth; oauth2-proxy expects a browser session cookie.
 :::
 
+## Let an app delete its people's logins
+
+An app that lets people delete their account may also have to delete their
+login, which lives in Zitadel. Give its machine user the role
+`ORG_USER_DELETER`. The platform adds this role to Zitadel's own. It can
+delete people in the organization you give it in, and cannot rename them,
+read their details, give out roles, or touch people in another organization.
+
+:::danger
+It can delete **everyone** in that organization, including its
+administrators and machine users. Give it only in an organization that
+belongs to the app alone (`zitadel_org`, see
+[Add OIDC](../apps/add-oidc.md)). Never give it in the environment's default
+organization: that one holds the `admin` user and `quarantine-provisioner`,
+which the CLI needs.
+:::
+
+1. Create the machine user on the server. It needs no app role:
+
+   ```bash title="prod server"
+   quarantine machine add shop-logins
+   ```
+
+2. In the Zitadel Console, switch to the app's organization, open its
+   managers, add `shop-logins`, and choose `ORG_USER_DELETER` and nothing
+   else.
+
+The app gets a token as in [step 2](#2-get-an-access-token), but for
+Zitadel's own API. The scope is the literal word `zitadel`, not a project id:
+
+```bash title="The app"
+TOKEN="$(curl -sS -X POST "$ISSUER/oauth/v2/token" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d grant_type=client_credentials \
+  --data-urlencode "scope=openid urn:zitadel:iam:org:project:id:zitadel:aud" \
+  | jq -r .access_token)"
+
+curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" "$ISSUER/v2/users/<user-id>"
+```
+
+A deleted login cannot be brought back.
+
+:::caution
+A `404` does not always mean the person is already gone. Zitadel also answers
+`404`, with the message `membership not found`, when the machine user has no
+role in that person's organization. Read the message before you count a
+login as deleted.
+:::
+
 ## Rotating or removing
 
 There is no rotate command. To replace a leaked secret, remove and re-add the

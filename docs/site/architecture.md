@@ -178,6 +178,9 @@ One Zitadel instance per environment, served at `https://auth.<domain>`:
 - Two machine users created at bootstrap: `quarantine-provisioner` (its PAT is
   what the CLI uses; it holds `IAM_OWNER` and `ORG_OWNER`) and `login-client`
   (used by the Login V2 UI).
+- Zitadel's own manager roles plus one of ours, `ORG_USER_DELETER`, which can
+  only delete people. See
+  [Let an app delete its people's logins](guides/users/machine-users.md#let-an-app-delete-its-peoples-logins).
 - **Email**: a new environment cannot send mail. You add an SMTP provider by
   hand in the Console (Default Settings → SMTP Provider); the CLI does not.
   Until then, the operator hands invite and verification codes over by hand.
