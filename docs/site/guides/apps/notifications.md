@@ -318,7 +318,7 @@ nothing deploy to this server in between. The commands first stop the worker and
 the page: one that still runs with only the old key couldn't read what the other
 encrypts with the new one, and pushes would be lost without a word. Then both start
 with both keys. When the worker starts, it encrypts every saved secret again with
-the new key. It then starts once more, in case someone saved something in between.
+the new key. It then starts once more, for a clean log to judge by.
 
 <!-- notify-key-2 -->
 ```bash title="dev server"
