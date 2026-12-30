@@ -69,11 +69,11 @@ start.mjs              picks panel or agent from ROLE
 
 Throwaway: the real page is written fresh from what is approved here. Load `ui-skills:craft-taste` and `ui-skills:craft-motion` before starting.
 
-- [ ] **Step 1: Build the page** with the colors, type and radius values of `toolkit/packages/design-tokens/src/tokens.ts`, light and dark, and invented data for "QualiSoft": prod with 14 components on and Uptime Kuma unhealthy, dev with 18 on, including one "starting" and one "not started".
-- [ ] **Step 2: Make these work:** prod/dev switch; pointing at or selecting a node draws its lines; side panel opens from the node and closes with Escape; map/table switch; a small "demo" control that sets a node to each of the six states and a server to "not reachable".
-- [ ] **Step 3: Motion:** state change, side panel, server switch. Only `transform` and `opacity`, under 300 ms, none with `prefers-reduced-motion`. Healthy nodes stay still.
-- [ ] **Step 4: Check** at 1440, 1024 and 390 px wide, light and dark, with 5 and with 30 components. No horizontal page scroll, no cut-off text.
-- [ ] **Step 5: Show the owner and stop.** Change it until the owner approves. Record what was decided about the look in the design document under "Look and motion". Part C's page tasks do not start before this; Part B can.
+- [x] **Step 1: Build the page** with the colors, type and radius values of `toolkit/packages/design-tokens/src/tokens.ts`, light and dark, and invented data for "QualiSoft": prod with 14 components on and Uptime Kuma unhealthy, dev with 18 on, including one "starting" and one "not started".
+- [x] **Step 2: Make these work:** prod/dev switch; pointing at or selecting a node draws its lines; side panel opens from the node and closes with Escape; map/table switch; a small "demo" control that sets a node to each of the six states and a server to "not reachable".
+- [x] **Step 3: Motion:** state change, side panel, server switch. Only `transform` and `opacity`, under 300 ms, none with `prefers-reduced-motion`. Healthy nodes stay still.
+- [x] **Step 4: Check** at 1440, 1024 and 390 px wide, light and dark, with 5 and with 30 components. No horizontal page scroll, no cut-off text.
+- [x] **Step 5: Show the owner and stop.** Change it until the owner approves. Record what was decided about the look in the design document under "Look and motion". Part C's page tasks do not start before this; Part B can.
 
 ---
 
@@ -186,7 +186,7 @@ Agent settings: `PANEL_API_SOCKET` (default `/run/quarantine-panel/api.sock`), `
 - `summarize(report: Report, now: Date): { running: number; attention: number }`, where `attention` counts `attention` and `not-started`
 - Labels: Running, Starting, Needs attention, Not started, Running but not in the configuration, Off.
 
-- [ ] **Step 1: Write failing tests**, one per line:
+- [x] **Step 1: Write failing tests**, one per line:
   - the example JSON of Task 2 parses; `schema: 2`, a `javascript:` url and 201 components do not;
   - wanted, all running, healthy or without a check → `running`; one with health `starting` → `starting`;
   - one `unhealthy`, `restarting`, `paused` or `dead` → `attention`, even if another is starting;
@@ -196,10 +196,10 @@ Agent settings: `PANEL_API_SOCKET` (default `/run/quarantine-panel/api.sock`), `
   - wanted without containers → `not-started`; not wanted with one running → `unexpected`; not wanted with none, or only stopped ones → `off`;
   - `runner` with no running container: finished 60 s ago → `running`; 121 s ago → `attention`;
   - `vpn`: gateway running and `interface_up` false → `attention`; not wanted but the interface up → `unexpected`.
-- [ ] **Step 2: Run.** Expected: fail.
-- [ ] **Step 3: Implement.** `now` for the runner rule is the panel's receive time; allow for clocks by treating a `finished_at` in the future as just now.
-- [ ] **Step 4: Run.** Expected: pass.
-- [ ] **Step 5: Commit** `feat: work out component states`.
+- [x] **Step 2: Run.** Expected: fail.
+- [x] **Step 3: Implement.** `now` for the runner rule is the panel's receive time; allow for clocks by treating a `finished_at` in the future as just now.
+- [x] **Step 4: Run.** Expected: pass.
+- [x] **Step 5: Commit** `feat: work out component states`.
 
 ### Task 7: Database, joining and reports
 
@@ -213,7 +213,7 @@ Agent settings: `PANEL_API_SOCKET` (default `/run/quarantine-panel/api.sock`), `
 - `revokeServer(db, id: string, actor: string, now): Promise<void>`
 - `listServers(db, now): Promise<ServerView[]>`; `ServerView = { id, environment, domain, reachable: boolean, lastSeenAt, problem: null | 'unreadable' | 'unavailable', report: Report | null, since: Record<string, Date | null> }`
 
-- [ ] **Step 1: Write failing tests** on pglite:
+- [x] **Step 1: Write failing tests** on pglite:
   - a code works once; not after 15 minutes; two joins at the same moment give one server;
   - joining the same environment and domain again keeps the server's id and ends the old token;
   - neither the code nor the token is in any table in plain text;
@@ -224,10 +224,10 @@ Agent settings: `PANEL_API_SOCKET` (default `/run/quarantine-panel/api.sock`), `
   - `since` is set when a state changes between two reports less than 60 s apart, and is `null` after a longer gap or on the first report;
   - create, join and revoke each write one `audit_log` row.
   - Routes: no token → 401; a body over 256 KB → 413; `unreadable` → 422; ok → 204; join with a bad code → 403.
-- [ ] **Step 2: Run.** Expected: fail.
-- [ ] **Step 3: Implement.** The join uses one `UPDATE … WHERE used_at IS NULL AND expires_at > now RETURNING`, in the same transaction as the server row. `recordReport` uses `componentState` (Task 6) to notice changes.
-- [ ] **Step 4: Run.** Expected: pass.
-- [ ] **Step 5: Commit** `feat: join servers and store their reports`.
+- [x] **Step 2: Run.** Expected: fail.
+- [x] **Step 3: Implement.** The join uses one `UPDATE … WHERE used_at IS NULL AND expires_at > now RETURNING`, in the same transaction as the server row. `recordReport` uses `componentState` (Task 6) to notice changes.
+- [x] **Step 4: Run.** Expected: pass.
+- [x] **Step 5: Commit** `feat: join servers and store their reports`.
 
 ### Task 8: Sign-in and the pages
 
@@ -242,14 +242,14 @@ Needs Task 1's approval.
 
 Every page, action and route except `/healthz` and `/agent/v1/*` calls `verifyAdmin` itself; `proxy.ts` is not the only guard.
 
-- [ ] **Step 1: Write failing tests.** Identity: wrong issuer, audience, `azp`, algorithm, expired, no role, right role. Pages: no role → "You don't have access" and no data; an unreachable server shows "Not reachable since …" with greyed nodes; `problem` shows "This server's status can't be read"; no servers → how to join one; a component whose title is 400 characters or `<img src=x onerror=alert(1)>` shows as cut-off text; the join code is shown once, with the exact command `quarantine panel join https://panel.<domain>`.
-- [ ] **Step 2: Run.** Expected: fail.
-- [ ] **Step 3: Build the pages** to match the approved mock-up. The page asks `/api/state` every 5 s while visible, and once on becoming visible. Three failures in a row show "Connection lost, showing the state from …"; a 401 shows "Your session ended" with a sign-in link. The side panel lists version, address, needs, containers, and the CLI command for on, off and version.
-- [ ] **Step 4: Headers:** a content security policy with only the panel's own origin (plus the logo's, when `PANEL_ORG_LOGO_URL` is set), no framing, `no-store`.
-- [ ] **Step 5: Write the browser test** with `fake-host.mjs`, a real agent and a local token issuer: both servers appear; making a container unhealthy shows within 20 s; stopping an agent shows "not reachable" within 40 s; everything works by keyboard; no motion with "reduce motion"; axe finds nothing serious in light or dark.
-- [ ] **Step 6: Run** `npm test`, the browser test and `npm run build`. Expected: pass.
-- [ ] **Step 7: Review the look** with `ui-skills:craft-review` against the mock-up, and fix what it finds.
-- [ ] **Step 8: Commit** `feat: the live map`.
+- [x] **Step 1: Write failing tests.** Identity: wrong issuer, audience, `azp`, algorithm, expired, no role, right role. Pages: no role → "You don't have access" and no data; an unreachable server shows "Not reachable since …" with greyed nodes; `problem` shows "This server's status can't be read"; no servers → how to join one; a component whose title is 400 characters or `<img src=x onerror=alert(1)>` shows as cut-off text; the join code is shown once, with the exact command `quarantine panel join https://panel.<domain>`.
+- [x] **Step 2: Run.** Expected: fail.
+- [x] **Step 3: Build the pages** to match the approved mock-up. The page asks `/api/state` every 5 s while visible, and once on becoming visible. Three failures in a row show "Connection lost, showing the state from …"; a 401 shows "Your session ended" with a sign-in link. The side panel lists version, address, needs, containers, and the CLI command for on, off and version.
+- [x] **Step 4: Headers:** a content security policy with only the panel's own origin (plus the logo's, when `PANEL_ORG_LOGO_URL` is set), no framing, `no-store`.
+- [x] **Step 5: Write the browser test** with `fake-host.mjs`, a real agent and a local token issuer: both servers appear; making a container unhealthy shows within 20 s; stopping an agent shows "not reachable" within 40 s; everything works by keyboard; no motion with "reduce motion"; axe finds nothing serious in light or dark.
+- [x] **Step 6: Run** `npm test`, the browser test and `npm run build`. Expected: pass.
+- [x] **Step 7: Review the look** with `ui-skills:craft-review` against the mock-up, and fix what it finds.
+- [x] **Step 8: Commit** `feat: the live map`.
 
 ---
 
@@ -265,16 +265,18 @@ Needs the panel image `0.1.0` published (owner's OK to create the public reposit
 - `panel-agent`: `ROLE=agent`, network `edge`, `group_add: ["64710"]`, `/run/quarantine-panel` and `/opt/quarantine/panel` (read-only, at `/config`), no Traefik labels.
 - Both: `read_only`, `cap_drop: [ALL]`, `no-new-privileges`, limits 256 MB and 96 MB.
 
-- [ ] **Step 1: Write failing tests** on the rendered compose: no `ports:`, no `docker.sock`, `/config` is read-only, the two routers and priorities, the agent has no labels.
-- [ ] **Step 2: Run.** Expected: fail. **Step 3: Implement. Step 4: Run** all tests. Expected: pass.
-- [ ] **Step 5: Write the docs:** turn it on, join a server, move a panel, what `view` and `manage` mean, what to do when a server is not reachable, and committing the generated secrets.
-- [ ] **Step 6: Commit** and open the pull request (with the owner's OK). Release with `scripts/release.sh` as the next free minor version; check the tags right before, since parallel sessions take numbers. "Do this by hand": `quarantine panel install`, then `join`, once per server that wants it.
+- [x] **Step 1: Write failing tests** on the rendered compose: no `ports:`, no `docker.sock`, `/config` is read-only, the two routers and priorities, the agent has no labels.
+- [x] **Step 2: Run.** Expected: fail. **Step 3: Implement. Step 4: Run** all tests. Expected: pass.
+- [x] **Step 5: Write the docs:** turn it on, join a server, move a panel, what `view` and `manage` mean, what to do when a server is not reachable, and committing the generated secrets.
+- [x] **Step 6: Commit** and open the pull request (with the owner's OK). Release with `scripts/release.sh` as the next free minor version; check the tags right before, since parallel sessions take numbers. "Do this by hand": `quarantine panel install`, then `join`, once per server that wants it.
 
 ### Task 10: Dev first, then prod (each step with the owner's OK)
 
-- [ ] **Step 1: Dev:** take the core release in `platform-quarantine`; as root on dev, `quarantine panel install`; add `panel` and `panel-agent` to the manifest through a pull request; commit the generated secrets; grant the owner `panel:admin`; join dev to its own panel.
-- [ ] **Step 2: Check on dev** the design's "Stage 1 is done when" list that one server can show: matches `docker ps -a`; SigNoz is running; stopping `quarantine-searxng` shows within 20 s (start it again); stopping the agent shows "not reachable"; a user without the role is refused; memory is under 400 MB (`docker stats`).
+- [x] **Step 1: Dev:** take the core release in `platform-quarantine`; as root on dev, `quarantine panel install`; add `panel` and `panel-agent` to the manifest through a pull request; commit the generated secrets; grant the owner `panel:admin`; join dev to its own panel.
+- [x] **Step 2: Check on dev** the design's "Stage 1 is done when" list that one server can show: matches `docker ps -a`; SigNoz is running; stopping `quarantine-searxng` shows within 20 s (start it again); stopping the agent shows "not reachable"; a user without the role is refused; memory is under 400 MB (`docker stats`).
 - [ ] **Step 3: Leave it on dev for a day** and look at Postgres size and the logs.
 - [ ] **Step 4: Prod:** the same, then join dev to prod's panel as a second panel. Both servers appear on one page.
 - [ ] **Step 5: Check the prod rule:** `quarantine panel join https://panel.<dev domain>` on prod is refused.
 - [ ] **Step 6: Record** the result in the design document, and start the short design for stage 2.
+
+**Steps 1 and 2, done on 2026-12-30** with core 1.27.0 and panel 0.1.0: a stopped container showed within a second or two and was back as running after 19 seconds, a stopped agent counted as not reachable after 30 seconds, and the panel and its agent use about 80 MB together. Without a login every page sends you to sign in. A signed-in person without the role was tried in the panel's own tests, not on the server.

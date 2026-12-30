@@ -1,7 +1,8 @@
 # The panel: one web page to run an organization's platform
 
-Date: 2026-12-30. Status: approved by the owner on 2026-12-30. Stage 1 is being built.
-"Panel" is a working name.
+Date: 2026-12-30. Status: approved by the owner on 2026-12-30. Stage 1 is built:
+core 1.27.0 and panel 0.1.0, on a dev server since 2026-12-30. Its last goal, two
+servers on one page, is still open.
 
 ## Why
 
