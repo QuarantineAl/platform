@@ -27,6 +27,10 @@ layout. In order:
 1. Takes the deploy lock, `/opt/quarantine/core/.deploy.lock`. A second
    deploy fails at once with `another deploy is running`; it does not wait.
 2. Checks that `/opt/quarantine/org` is on branch `main`.
+   When an app started the run, such as [the panel](../guides/panel.md), it
+   also asks for the level `manage` and for a commit that is on `main`.
+   Secrets that this server generated may be uncommitted: it keeps them, and
+   stops only when git has a different version of that file.
 3. `git fetch origin`, then `git merge --ff-only` to `<sha>` (or
    `origin/main` without `--ref`). If that is not a fast-forward, it stops
    and nothing has changed. It logs `deploying org commit <sha>`.

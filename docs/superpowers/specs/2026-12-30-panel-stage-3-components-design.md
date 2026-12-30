@@ -118,8 +118,8 @@ And after that:
 
 6. Step 2 writes only `environments/<env>/manifest.yaml`. Step 4 writes only
    `environments/<env>/secrets.sops.yaml`, and only when every value is
-   encrypted, the keys it is encrypted for are the same, and nothing that git
-   has is missing or different. What comes from the server is read as data,
+   encrypted, the keys it is encrypted for are the same, nothing that git
+   has is missing, and nothing a person changed in git is lost. What comes from the server is read as data,
    never run.
 7. Prod needs `prod` typed. The page first lists everything merged since
    prod's last deploy, because a deploy brings all of it. If main moved after

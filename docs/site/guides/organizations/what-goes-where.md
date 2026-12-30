@@ -52,6 +52,7 @@ Your files, in both layouts:
 | `extensions/` | Your own `quarantine` commands and hooks ([below](#your-own-commands-and-hooks)) |
 | `.sops.yaml` | Which encryption key belongs to which environment. `quarantine init` adds a rule for each environment. |
 | `.github/workflows/deploy.yml` | Your deploy workflow. Pinned layout: you write it; it calls the platform's `deploy-platform.yml` ([Deploys](pinned.md#deploys)). Fork layout: your copy of `deploy.yml.example`, without its header comment. There a check fails if the two differ, so do not edit it; copy the example again after each platform update ([Take a platform update](upgrade.md#take-a-release)). |
+| `.github/workflows/change.yml` | Optional. Lets [the panel](../panel.md#change-components) turn apps on and off |
 | `.gitignore` | Pinned layout: yours, started from the platform's. Fork layout: the platform's (below). |
 
 The platform's files. In the pinned layout they are in the release on each

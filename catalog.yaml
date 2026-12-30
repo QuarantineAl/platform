@@ -394,7 +394,7 @@ apps:
   - name: panel
     kind: app
     title: Panel
-    summary: Shows every server and what runs on it.
+    summary: Shows every server, and turns apps on and off.
     category: tools
     compose_path: apps/third-party/panel/compose.yaml
     subdomain: panel
@@ -415,6 +415,11 @@ apps:
       # Encrypts the page's sessions. Changing it signs everyone out of it.
       - key: cookie_secret
         env: PANEL_COOKIE_SECRET
+        generator: alnum32
+      # Encrypts the key of the panel's app on GitHub in its database. After
+      # changing it, connect GitHub again on the page.
+      - key: encryption_key
+        env: PANEL_ENCRYPTION_KEY
         generator: alnum32
     notes: >-
       Web page that shows the state of every server of the organization. It

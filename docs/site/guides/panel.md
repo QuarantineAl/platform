@@ -10,8 +10,9 @@ a map: what runs on it, what needs attention, and what is off. It follows
 the servers by itself, within about 15 seconds.
 
 It also shows the people who can sign in, and their roles. A server can
-allow the panel to change those. Everything else is still done with the
-commands on this site, and the page shows which one to use.
+allow the panel to change those, and to turn apps on and off. Everything else
+is still done with the commands on this site, and the page shows which one to
+use.
 
 There are two apps:
 
@@ -37,8 +38,8 @@ There are two apps:
    ```
 
    The first deploy writes the panel's new secrets to the environment's
-   `secrets.sops.yaml` on the server. Commit that file, or the next deploy
-   refuses to run; see [Secrets](secrets.md).
+   `secrets.sops.yaml` on the server. Commit that file if your `deploy.yml`
+   doesn't do it; see [Secrets](secrets.md#committing-generated-secrets).
 
 3. Give people the role. Nobody gets in without it:
 
@@ -67,6 +68,84 @@ A second server needs steps 1 and 2 above with `panel-agent` only, then its
 own code. An environment named `prod` joins only the panel on its own
 server: otherwise a break-in on another server could reach prod.
 
+## Change components
+
+Choose an app on the map to turn it on or off, or to change its version. The
+page follows the change step by step, and when it fails it shows why, with
+**Undo** and **Try again**. Turning off keeps an app's data.
+
+The panel can't write to your repository. It starts a workflow there:
+
+1. The server says whether it allows this.
+2. GitHub's own machine changes one entry in the manifest on `main`, after
+   `quarantine check` accepts it.
+3. The server deploys that commit, like after any merge.
+4. If the server made new passwords, GitHub's machine commits them,
+   encrypted.
+
+Set it up once:
+
+1. In your platform repository, make sure `deploy.yml` has the `secrets` job
+   from [Deploy on every merge](organizations/start.md#deploy-on-every-merge).
+   Then add this file, with the same release as `core.version`, and merge it:
+
+   ```yaml title=".github/workflows/change.yml"
+   name: Change a component
+   run-name: ${{ inputs.action }} ${{ inputs.app }} on ${{ inputs.environment }} (${{ inputs.change_id }})
+
+   # The web panel starts this. By hand, change manifest.yaml instead.
+   on:
+     workflow_dispatch:
+       inputs:
+         environment: { type: string, required: true }
+         action: { type: string, required: true }
+         app: { type: string, required: true }
+         version: { type: string, default: "" }
+         expect: { type: string, default: "" }
+         asked_at: { type: string, required: true }
+         change_id: { type: string, required: true }
+
+   permissions:
+     contents: read
+
+   jobs:
+     change:
+       permissions:
+         contents: write
+       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.30.0
+       with:
+         environment: ${{ inputs.environment }}
+         action: ${{ inputs.action }}
+         app: ${{ inputs.app }}
+         version: ${{ inputs.version }}
+         expect: ${{ inputs.expect }}
+         asked_at: ${{ inputs.asked_at }}
+   ```
+
+2. On the panel, open **Servers** and press **Connect GitHub**. You must be
+   an owner of the organization on GitHub. GitHub creates an app that belongs
+   to you, then asks where to install it: choose **only** your platform
+   repository. The app may start and stop workflow runs and read their logs,
+   and can't change files or read secrets.
+3. On each server you want to change from the page:
+
+   ```bash title="On the server, as root"
+   quarantine panel access manage
+   ```
+
+Think before you do the last step on prod. Whoever breaks into the panel could
+then turn apps off there, and deploy what is already merged.
+
+On prod the page first lists everything that is merged and not deployed there,
+because it goes along, and you type `prod` to start.
+
+These stay on the command line: your own apps, whose own deploys set their
+version; SigNoz, the VPN and the runner; and the panel itself.
+
+Each change uses one or two of your GitHub minutes. If your `main` branch is
+protected, let GitHub Actions push to it. To disconnect, use the **Servers**
+page, then delete the app on GitHub.
+
 ## Move the panel to another server
 
 Say you began on dev and now have a prod. A server can report to two panels
@@ -92,7 +171,10 @@ people, and changes nothing. To manage people from the page:
 quarantine panel access people
 ```
 
-Then the page can add, invite and remove people, change their roles, and
+To turn apps on and off as well, use `manage`; see
+[Change components](#change-components).
+
+With either, the page can add, invite and remove people, change their roles, and
 switch [public sign-up](users/self-sign-up.md). Think before you allow it on
 prod: whoever breaks into the panel could then give an account almost any
 role on that server, such as the VPN's. `quarantine panel access view` takes
@@ -129,6 +211,10 @@ secrets, invite codes or logs.
 | `The server didn't answer` | Its agent is older than 0.3.0 and never asks for work, or it stopped. On the server, look at `docker logs quarantine-panel-agent` |
 | `can't tell whether this worked` | The server or its agent stopped in the middle. The page shows the person as they are now; do it again if it is missing |
 | `no email went out` | The server has no mail server set up, or it refused. The account exists. Run the command the page shows |
+| `connect GitHub` | See [Change components](#change-components) |
+| `Waiting for dev's runner` | The server's CI runner is busy or off. After 15 minutes the change is dropped |
+| `The deploy failed` | The server runs what it ran before, but git has the change. Press **Undo**, or fix the reason and press **Try again** |
+| `could not write to the repository` | `main` is protected: let GitHub Actions push to it |
 | `You don't have access` | Grant the role (step 3), then sign in again |
 
 To stop showing a server, run `quarantine panel leave <address>` on it, and
