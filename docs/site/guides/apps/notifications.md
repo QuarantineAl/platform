@@ -47,25 +47,27 @@ work, and if not, why. Under *Settings* you enter the mail account and the
 Expo token, test them, and see who changed what. It needs notify 0.5.0 or
 newer.
 
-**1. Give the role.** Whoever has it sees every app on this server and may
+**1. Verify their email address.** The login fails with an address that isn't
+[verified](../users/verify-email.md).
+
+**2. Ask for a second factor.** A password alone should not open this page.
+Each person adds a second factor, such as an authenticator app or a passkey,
+to their own account at `https://auth.<domain>/ui/console`. From then on
+Zitadel asks for it when they sign in. To see whether someone has one, open
+them under Users in the same Console.
+
+**3. Give the role.** Whoever has it sees every app on this server and may
 change everything on the page, so give it to few people:
 
 ```bash title="dev server"
 quarantine user grant ana@example.com notify notify:admin
 ```
 
-Their email address must be [verified](../users/verify-email.md), or the
-login fails. Give people only `notify:admin`, never `notify:publish`: that one
-is for machine users. Someone with only `notify:publish` could sign in, but
-the page would refuse them.
+Give people only `notify:admin`, never `notify:publish`: that one is for
+machine users. Someone with only `notify:publish` could sign in, but the page
+would refuse them.
 
-**2. Ask for a second factor.** A password alone should not open this page.
-Each person with the role adds a second factor, such as an authenticator app
-or a passkey, to their own account at `https://auth.<domain>/ui/console`.
-From then on Zitadel asks for it when they sign in. To see whether someone
-has one, open them under Users in the same Console.
-
-**3. Take the role away** when someone no longer needs it:
+**4. Take the role away** when someone no longer needs it:
 
 ```bash title="dev server"
 quarantine user revoke ana@example.com notify notify:admin
@@ -279,44 +281,88 @@ that `quarantine start` made, `apps.notify.settings_key` in
 while notify needs both keys: the old one to open what is saved, the new one
 to encrypt it again.
 
-**1. Keep the old key and ask for a new one.** `quarantine start` makes a new
-key where it finds `CHANGEME`. If the first command says that a change is
-still going on, finish that one first (step 2). As root:
+Run the steps as root. A key that is lost can't be brought back, so every step
+can stop halfway without harm: solve what it says and run the same step again.
 
+**1. Keep the old key and ask for a new one.** This saves the old key,
+encrypted, in a file of its own. Only then it writes `CHANGEME` in its place,
+where `quarantine start` will make a new key.
+
+<!-- notify-key-1 -->
 ```bash title="dev server"
-cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo
-export SOPS_AGE_KEY_FILE=/opt/quarantine/keys/age-dev.txt
-secrets=environments/dev/secrets.sops.yaml
-previous=environments/dev/apps/notify-previous-key.sops.env
-mkdir -p environments/dev/apps
-if [ -e "$previous" ]; then echo "A change is still going on"; else
-  old="$(sops -d --extract '["apps"]["notify"]["settings_key"]' "$secrets")" &&
-  printf 'NOTIFY_SETTINGS_KEY_PREVIOUS=%s\n' "$old" |
-    sops --config .sops.yaml -e --input-type dotenv --output-type dotenv \
-      --filename-override "$previous" /dev/stdin > "$previous" &&
-  sops --config .sops.yaml --set '["apps"]["notify"]["settings_key"] "CHANGEME"' "$secrets" &&
+(
+  set -e
+  cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo
+  export SOPS_AGE_KEY_FILE=/opt/quarantine/keys/age-dev.txt
+  secrets=environments/dev/secrets.sops.yaml
+  previous=environments/dev/apps/notify-previous-key.sops.env
+  key="$(sops -d --extract '["apps"]["notify"]["settings_key"]' "$secrets")"
+
+  if [ ! -e "$previous" ]; then
+    [ "${#key}" -ge 32 ] || { echo "There is no key to change"; exit 1; }
+    mkdir -p environments/dev/apps
+    tmp="$(mktemp environments/dev/apps/.notify-previous-key.sops.env.XXXXXX)"
+    trap 'rm -f "$tmp"' EXIT
+    printf 'NOTIFY_SETTINGS_KEY_PREVIOUS=%s\n' "$key" |
+      sops --config .sops.yaml -e --input-type dotenv --output-type dotenv \
+        --filename-override "$previous" /dev/stdin > "$tmp"
+    mv "$tmp" "$previous"
+  fi
+
+  saved="$(sops -d --input-type dotenv --output-type dotenv "$previous")"
+  if [ "$saved" = "NOTIFY_SETTINGS_KEY_PREVIOUS=$key" ]; then
+    sops --config .sops.yaml \
+      --set '["apps"]["notify"]["settings_key"] "CHANGEME"' "$secrets"
+  fi
+  echo "The old key is kept. Go on with step 2"
+)
+```
+
+If an earlier change was never finished, this goes on with that one.
+
+**2. Start with both keys, and check.** This makes the new key and gives both
+to the worker and the page. It checks that they really have them, and starts
+the worker once more, in case someone saved something in between.
+
+<!-- notify-key-2 -->
+```bash title="dev server"
+(
+  set -e
+  cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo
+  export SOPS_AGE_KEY_FILE=/opt/quarantine/keys/age-dev.txt
   quarantine start
-  unset old
-fi
+  key="$(sops -d --extract '["apps"]["notify"]["settings_key"]' environments/dev/secrets.sops.yaml)"
+  for name in worker admin; do
+    # The key goes in through a pipe, and nothing prints it.
+    printf '%s\n' "$key" | docker exec -i "quarantine-notify-$name" sh -c '
+      read -r key
+      [ "$NOTIFY_SETTINGS_KEY" = "$key" ] &&
+      [ -n "$NOTIFY_SETTINGS_KEY_PREVIOUS" ] &&
+      [ "$NOTIFY_SETTINGS_KEY_PREVIOUS" != "$key" ]' ||
+      { echo "notify-$name does not have both keys"; exit 1; }
+  done
+  since="$(date +%s)"
+  docker restart quarantine-notify-worker
+  sleep 15
+  log="$(docker logs --since "$since" quarantine-notify-worker 2>&1 | grep -E 'Email: |could not be')"
+  echo "$log"
+  case "$log" in
+    *unreadable* | *"could not be"*) echo "Keep the old key" ;;
+    *) echo "It is safe to remove the old key" ;;
+  esac
+)
 ```
 
-**2. Check that everything was encrypted again.** Restart the worker once
-more, in case someone saved something in between, and read what it says:
-
-```bash title="dev server"
-docker restart quarantine-notify-worker
-sleep 15
-docker logs --since 1m quarantine-notify-worker 2>&1 | grep -E 'Email: |could not be'
-```
-
-Go on only when there is a line such as `Email: on (page), push: on (page)`,
-without `unreadable`, and no line says `could not be encrypted`. Otherwise
-leave both keys where they are and solve what the log says first.
+**Go on only when the last line is `It is safe to remove the old key`.** With
+anything else, keep both keys, solve what it says and run this step again. If
+it says that a container does not have both keys, run step 1 again first.
 
 **3. Remove the old key:**
 
+<!-- notify-key-3 -->
 ```bash title="dev server"
-rm environments/dev/apps/notify-previous-key.sops.env
+cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo
+rm -f environments/dev/apps/notify-previous-key.sops.env
 quarantine start
 ```
 
@@ -329,6 +375,10 @@ opened, and that channel stops. Enter the password or token again on the page.
 
 This signs everyone out of the admin page at once, for example after you took
 the role away from someone. It signs nobody out of other pages.
+
+Someone who is still signed in to Zitadel and has the role gets back in
+without a password. So for a lost or stolen device, also end that person's
+sessions in Zitadel, or take the role away first.
 
 ```bash title="dev server"
 cd /opt/quarantine/org      # fork layout: /opt/quarantine/repo

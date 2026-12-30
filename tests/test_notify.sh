@@ -8,6 +8,7 @@
 #     admin page behind its login proxy; only the worker gets the
 #     organization's notify.env, and starts without one; only the worker and
 #     the page get the key for saved secrets, and the old key during a change.
+#   - the steps of "Change the key" in the guide, stopped at every point.
 # shellcheck source=tests/helpers.sh
 source "$(dirname "$0")/helpers.sh"
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -193,4 +194,118 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   printf 'NOTIFY_SETTINGS_KEY_PREVIOUS=dummy-old-key\n' > "$org/environments/dev/apps/notify-previous-key.env"
   assert_eq "notify-worker notify-admin" "$(have NOTIFY_SETTINGS_KEY_PREVIOUS)" "both get the old key while it is changed"
   assert_eq "dummy-old-key" "$(variable_of notify-admin NOTIFY_SETTINGS_KEY_PREVIOUS)" "the old key itself"
+fi
+
+# "Change the key" in the guide, run as written with the real sops, a
+# throwaway age key, and stand-ins for docker and `quarantine start`. A lost
+# key can't be brought back, so whatever stops halfway, the old one may only
+# go once the saved secret is encrypted with the new one.
+if command -v sops >/dev/null 2>&1 && command -v age-keygen >/dev/null 2>&1; then
+  k="$HARNESS_TMP/keychange"
+  mkdir -p "$k/bin" "$k/blocks" "$k/org/environments/dev"
+  key_file="$k/age-dev.txt"
+  age-keygen -o "$key_file" 2>/dev/null
+  printf 'creation_rules:\n  - path_regex: environments/dev/.*\n    age: %s\n' "$(age-keygen -y "$key_file")" > "$k/org/.sops.yaml"
+  for n in 1 2 3; do
+    awk -v mark="<!-- notify-key-$n -->" '
+      $0 == mark             { marked = 1; next }
+      marked && /^```bash/   { inside = 1; next }
+      inside && /^```$/      { exit }
+      inside                 { print }
+    ' "$guide" | sed -e "s#/opt/quarantine/org#$k/org#" -e "s#/opt/quarantine/keys/age-dev.txt#$key_file#" > "$k/blocks/$n"
+    [[ -s "$k/blocks/$n" ]] || fail "no bash block after <!-- notify-key-$n --> in the guide"
+  done
+  secrets="$k/org/environments/dev/secrets.sops.yaml"
+  previous="$k/org/environments/dev/apps/notify-previous-key.sops.env"
+  real_sops="$(command -v sops)"
+  export K="$k" REAL_SOPS="$real_sops" SECRETS="$secrets" PREVIOUS="$previous" KEY_FILE="$key_file"
+
+  # sops, which fails when called with $STOP_AT.
+  cat > "$k/bin/sops" <<'STUB'
+#!/usr/bin/env bash
+for arg in "$@"; do [[ "$arg" != "${STOP_AT:-}" ]] || exit 1; done
+exec "$REAL_SOPS" "$@"
+STUB
+  # start: a new key for CHANGEME, then the worker, then the page. $STOP_AT
+  # stops it before one of these. "sealed" is the key the saved secret is
+  # encrypted with; a starting worker encrypts it again if it can open it.
+  cat > "$k/bin/quarantine" <<'STUB'
+#!/usr/bin/env bash
+export SOPS_AGE_KEY_FILE="$KEY_FILE"
+at='["apps"]["notify"]["settings_key"]'
+[[ "${STOP_AT:-}" != new-key ]] || exit 1
+key="$("$REAL_SOPS" -d --extract "$at" "$SECRETS")"
+if [[ "$key" == CHANGEME* ]]; then
+  key="new-key-$RANDOM-0123456789012345678901234567890"
+  "$REAL_SOPS" --config "$K/org/.sops.yaml" --set "$at \"$key\"" "$SECRETS" || exit 1
+fi
+old=""
+if [[ -e "$PREVIOUS" ]]; then
+  old="$("$REAL_SOPS" -d --input-type dotenv --output-type dotenv "$PREVIOUS")" || exit 1
+fi
+for c in worker admin; do
+  [[ "${STOP_AT:-}" != "$c" ]] || exit 1
+  printf 'NOTIFY_SETTINGS_KEY=%s\n%s\n' "$key" "$old" > "$K/$c.env"
+  [[ "$c" != worker ]] || docker restart quarantine-notify-worker
+done
+STUB
+  cat > "$k/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  exec) # -i quarantine-notify-<name> sh -c <script>
+    # shellcheck disable=SC2046
+    exec env -i PATH="$PATH" $(cat "$K/${3#quarantine-notify-}.env") sh -c "$6" ;;
+  restart)
+    key="$(sed -n 's/^NOTIFY_SETTINGS_KEY=//p' "$K/worker.env")"
+    old="$(sed -n 's/^NOTIFY_SETTINGS_KEY_PREVIOUS=//p' "$K/worker.env")"
+    sealed="$(cat "$K/sealed")"
+    if [[ "$sealed" == "$key" || "$sealed" == "$old" ]]; then
+      printf '%s' "$key" > "$K/sealed"; echo 'Email: on (page), push: off' > "$K/log"
+    else
+      echo 'Email: unreadable, push: off' > "$K/log"
+    fi ;;
+  logs) cat "$K/log" ;;
+esac
+STUB
+  printf '#!/bin/sh\n' > "$k/bin/sleep"
+  chmod +x "$k/bin/"*
+
+  # block <n> [stop at]: what the reader sees.
+  block() { STOP_AT="${2:-}" PATH="$k/bin:$PATH" bash "$k/blocks/$1" 2>&1 || true; }
+  current_key() { SOPS_AGE_KEY_FILE="$key_file" "$real_sops" -d --extract '["apps"]["notify"]["settings_key"]' "$secrets"; }
+  safe="It is safe to remove the old key"
+  first="old-key-01234567890123456789012345678901234567890"
+
+  # <block>:<where it stops>. "none": nothing stops.
+  for stop in none 1:-e 1:--set 2:new-key 2:worker 2:admin; do
+    rm -rf "$k/org/environments/dev/apps"
+    printf 'apps:\n  notify:\n    settings_key: %s\n' "$first" > "$secrets"
+    (cd "$k/org" && SOPS_AGE_KEY_FILE="$key_file" "$real_sops" --config .sops.yaml -e -i "$secrets")
+    printf '%s' "$first" > "$k/sealed"
+    printf 'NOTIFY_SETTINGS_KEY=%s\n' "$first" | tee "$k/worker.env" > "$k/admin.env"
+
+    if [[ "$stop" == 1:* ]]; then
+      block 1 "${stop#1:}" >/dev/null
+      assert_eq "$first" "$(current_key)" "stop at $stop: the old key is still in use"
+      if [[ -e "$previous" && ! -s "$previous" ]]; then fail "stop at $stop: an empty file for the old key stays"; fi
+      # Going on by mistake.
+      assert_eq "0" "$(block 2 | grep -c "$safe" || true)" "stop at $stop: step 2 does not call it safe"
+    fi
+    block 1 >/dev/null
+    if [[ "$stop" == 2:* ]]; then
+      assert_eq "0" "$(block 2 "${stop#2:}" | grep -c "$safe" || true)" "stop at $stop: step 2 does not call it safe"
+      # Beginning again must not replace the old key that was kept.
+      block 1 >/dev/null
+    fi
+    assert_contains "$(block 2)" "$safe" "stop at $stop: safe in the end"
+    assert_eq "0" "$(grep -rlE 'old-key-0123' "$k/org" | grep -c . || true)" "stop at $stop: no plain key on disk"
+    assert_eq "0" "$(find "$k/org/environments/dev/apps" -name '.*' -type f | grep -c . || true)" "stop at $stop: no temporary file left"
+    block 3 >/dev/null
+    [[ ! -e "$previous" ]] || fail "stop at $stop: step 3 removes the old key"
+    [[ "$(current_key)" != "$first" ]] || fail "stop at $stop: the key was not changed"
+    assert_eq "$(current_key)" "$(cat "$k/sealed")" "stop at $stop: the saved secret opens with the new key alone"
+    assert_eq "Email: on (page), push: off" "$(cat "$k/log")" "stop at $stop: email still works"
+  done
+else
+  echo "  skip: sops or age not available, the key change not run"
 fi
