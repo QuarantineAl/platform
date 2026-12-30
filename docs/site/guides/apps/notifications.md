@@ -359,8 +359,9 @@ the new key. It then starts once more, in case someone saved something in betwee
 
 **Go on only when the last line is `It is safe to remove the old key`.** With
 anything else, keep both keys, solve what it says and run this step again. If
-it says that a container does not have both keys, run step 1 again first. Until
-the step gets past `quarantine start`, no push or email goes out.
+it says that a container does not have both keys, run step 1 again first. If it
+says `No such container`, run `quarantine start` once and then this step again.
+Until the step gets past `quarantine start`, no push or email goes out.
 
 What the worker's lines mean:
 
