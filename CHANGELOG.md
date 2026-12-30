@@ -5,6 +5,38 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.30.0
+
+### Added
+
+- notify has a dashboard: what is broken, how much was sent, failed and
+  read, with filters by customer, app, channel and type. On its new Activity
+  page you send events that failed again or discard them, and look up what
+  became of one person's notifications. See
+  [Notifications](docs/site/guides/apps/notifications.md#the-dashboard-and-activity)
+  (#123).
+- Uptime Kuma can tell you when notify itself has a problem. See
+  [how to add the check](docs/site/guides/apps/notifications.md#get-told-when-notify-has-a-problem)
+  (#123).
+
+### Changed
+
+- notify is pinned at 0.8.0 (from 0.7.0). It keeps its data (#123).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+- If your `manifest.yaml` sets a `version` for `notify`, change it to `0.8.0`
+  or remove that line.
+- After the update, open *Activity* in notify and press *Discard* on events
+  that failed earlier. Under 0.7.0 a deleted account or withdrawn news didn't
+  reach them, so press *Retry* only if you know that neither happened.
+- Then add the check in Uptime Kuma. It stays red while a failed event is
+  left.
+
 ## 1.29.0
 
 ### Added
