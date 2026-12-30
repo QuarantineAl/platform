@@ -11,7 +11,7 @@ These commands manage the environment as a whole. Run them on the VM, as root.
 |---|---|
 | `quarantine init` | Yes: creates keys, secrets and host config |
 | `quarantine start` | Yes: reconciles every container in the environment |
-| `quarantine status` | No |
+| `quarantine status [--json]` | No |
 | `quarantine version` | No |
 | `quarantine upgrade` | Yes: pulls `main` and runs `start`. Fork layout only; in the pinned layout use [`quarantine deploy`](deploy.md) |
 | `quarantine repo use-deploy-key` | Yes: switches the checkout to a deploy key |
@@ -177,6 +177,12 @@ quarantine-zitadel-login                   ghcr.io/zitadel/zitadel-login:v4.16.1
 
 The `variable is not set` warnings come from apps in the compose graph that are
 not in this environment's manifest (here n8n); they are harmless.
+
+`quarantine status --json` prints one line of JSON instead: every platform
+service and catalog app, whether `manifest.yaml` wants it, the services it
+should have, and its containers (stopped ones too), with the server's memory and disk. The web panel reads
+it. It holds no secrets and no environment variables. When Docker does not
+answer, it prints nothing and exits with an error.
 
 ## version
 

@@ -139,6 +139,9 @@ QUARANTINE_KEYS_DIR="${QUARANTINE_KEYS_DIR:-/opt/quarantine/keys}"
 # Where the VPN keeps its server key and peer files on the host.
 # shellcheck disable=SC2034  # read by lib/vpn.sh and bin/quarantine
 VPN_DIR="${QUARANTINE_VPN_DIR:-/opt/quarantine/vpn}"
+# Where `quarantine panel` keeps this server's panels and access level.
+# shellcheck disable=SC2034  # read by lib/status.sh and lib/panel.sh
+PANEL_DIR="${QUARANTINE_PANEL_DIR:-/opt/quarantine/panel}"
 
 age_key_path() {
   local env="$1"

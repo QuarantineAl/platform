@@ -1,0 +1,18 @@
+# One panel API request: one JSON line in, one JSON line out, then it exits.
+# Started by quarantine-panel-api.socket for each connection.
+[Unit]
+Description=Quarantine panel API request
+Requires=quarantine-panel-api.socket
+# Each request is a unit of its own; do not keep the failed ones.
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/quarantine panel api
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=root
+RuntimeMaxSec=20
+NoNewPrivileges=yes
+PrivateTmp=yes

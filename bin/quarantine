@@ -59,6 +59,10 @@ source "${QUARANTINE_HOME}/lib/orgfile.sh"
 source "${QUARANTINE_HOME}/lib/coreinstall.sh"
 # shellcheck source=../lib/vpn.sh
 source "${QUARANTINE_HOME}/lib/vpn.sh"
+# shellcheck source=../lib/status.sh
+source "${QUARANTINE_HOME}/lib/status.sh"
+# shellcheck source=../lib/panel.sh
+source "${QUARANTINE_HOME}/lib/panel.sh"
 
 require_bash4
 
@@ -2095,6 +2099,11 @@ cmd_host() {
 }
 
 cmd_status() {
+  case "$*" in
+    "") ;;
+    --json) load_config; status_json; return ;;
+    *) die "usage: quarantine status [--json]" ;;
+  esac
   load_config
   log "environment: ${QUARANTINE_ENV}  domain: ${DOMAIN}"
 
@@ -3031,6 +3040,68 @@ cmd_vpn() {
 }
 
 # ---------------------------------------------------------------------------
+# panel
+# ---------------------------------------------------------------------------
+
+# Socket-activated by systemd on the server (quarantine-panel-api.socket).
+cmd_panel_api() {
+  # A config that cannot load still gets a reply, not a closed connection.
+  if ! ( load_config ) >/dev/null; then
+    printf '%s\n' '{"ok":false,"code":"internal","error":"could not load this server'"'"'s config"}'
+    exit 1
+  fi
+  load_config >&2
+  panel_api
+}
+
+# The code is asked for or read from stdin, never an argument: arguments end
+# up in the shell's history and in `ps`.
+cmd_panel_join() {
+  local usage="usage: quarantine panel join <url> [--code-stdin]" url="" from_stdin=0 code="" arg
+  for arg in "$@"; do
+    case "$arg" in
+      --code-stdin) from_stdin=1 ;;
+      -*) die "$usage" ;;
+      *) [[ -z "$url" ]] || die "$usage"; url="$arg" ;;
+    esac
+  done
+  [[ -n "$url" ]] || die "$usage"
+  if (( from_stdin )); then
+    IFS= read -r code || true
+  elif [[ -t 0 ]]; then
+    read -r -s -p "Join code from ${url}: " code || true
+    echo >&2
+  else
+    die "no terminal to ask for the code; use --code-stdin"
+  fi
+  code="${code//[[:space:]]/}"
+  load_config
+  panel_join "$url" "${code^^}"
+}
+
+cmd_panel() {
+  local sub="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  case "$sub" in
+    install|join|leave|list|access|api) ;;
+    *) usage >&2; die "unknown 'panel' subcommand: ${sub}" ;;
+  esac
+  # About the server itself (root, systemd), so never from the CI runner:
+  # a workflow must not be able to raise the access level.
+  if _in_container; then
+    die "quarantine panel ${sub}: run it on the server, not in a container"
+  fi
+  case "$sub" in
+    install) [[ $# -eq 0 ]] || die "usage: quarantine panel install"; panel_install ;;
+    join) cmd_panel_join "$@" ;;
+    leave) [[ $# -eq 1 ]] || die "usage: quarantine panel leave <url>"; panel_leave "$1" ;;
+    list) [[ $# -eq 0 ]] || die "usage: quarantine panel list"; panel_list ;;
+    access) [[ $# -le 1 ]] || die "usage: quarantine panel access [view|manage]"; panel_access "$@" ;;
+    api) [[ $# -eq 0 ]] || die "usage: quarantine panel api"; cmd_panel_api ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
 # dispatch
 # ---------------------------------------------------------------------------
 
@@ -3184,7 +3255,19 @@ Commands:
                           run again; an existing server key is kept.
   vpn api                 The VPN web page's JSON API (one request line
                           on stdin, one reply line). systemd runs it.
-  status                  Show container status for this environment.
+  panel install           One-time server setup for the web panel, as root
+                          on the server: its group and local API socket.
+  panel join <url> [--code-stdin]
+                          Show this server on a panel. Asks for the one-time
+                          code from its Servers page.
+  panel leave <url>       Stop reporting to that panel.
+  panel list              The panels this server has joined.
+  panel access [view|manage]
+                          What panels may do on this server. Default: view.
+  panel api               The panel agent's JSON API (one request line on
+                          stdin, one reply line on stdout).
+  status [--json]         Show container status for this environment. --json:
+                          every component, wanted and real, on one line.
   version                 Print the version of the repo checkout on disk.
   upgrade                 Fetch + fast-forward-only merge origin/main, then start.
                           Servers only; the deploy workflow runs it.
@@ -3232,7 +3315,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo vpn core check help)
+_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo vpn panel core check help)
 
 _is_core_command() {
   local c
@@ -3283,6 +3366,7 @@ main() {
     runner) cmd_runner "$@" ;;
     repo) cmd_repo "$@" ;;
     vpn) cmd_vpn "$@" ;;
+    panel) cmd_panel "$@" ;;
     # Handled before the server checks at the top; listed here so the
     # command list and this case stay the same.
     core) cmd_core "$@" ;;

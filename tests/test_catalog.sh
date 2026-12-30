@@ -97,5 +97,5 @@ assert_fails "an app in both catalogs fails across folders" _catalog_resolve "$c
 # includes no organization app. Checks that name an organization's own apps
 # belong in its extensions/tests/.
 core="$(yq '.apps[].name' catalog.yaml | sort | xargs)"
-assert_eq "garage garage-ui listmonk n8n notify portainer searxng uptime-kuma vaultwarden vpn-ui" "$core" "core catalog holds only shared apps"
+assert_eq "garage garage-ui listmonk n8n notify panel panel-agent portainer searxng uptime-kuma vaultwarden vpn-ui" "$core" "core catalog holds only shared apps"
 assert_eq "0" "$(grep -c 'first-party' environments/_template/compose.yaml)" "template includes no organization app"

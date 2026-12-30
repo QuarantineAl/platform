@@ -1,0 +1,53 @@
+# components.yaml — the platform's own services, as the web panel shows them
+# (`quarantine status --json`, lib/status.sh). They are always part of the
+# core, so they are not in catalog.yaml: `quarantine app add` must not offer
+# them. Redis is not listed: nothing starts it.
+#
+#   name, title, summary, category
+#                   as in catalog.yaml.
+#   compose_paths   the compose files whose services belong to it.
+#   wanted          "always", or the manifest.yaml key that turns it on.
+#   subdomain       optional: its web page is <subdomain>.<domain>.
+#   needs           optional: the components it cannot run without.
+components:
+  - name: traefik
+    title: Traefik
+    summary: Receives every request and sends it to the right app.
+    category: entry
+    compose_paths: [infra/edge/traefik/compose.yaml]
+    wanted: always
+  - name: postgres
+    title: Postgres
+    summary: The database your apps share.
+    category: shared
+    compose_paths: [infra/data/postgres/compose.yaml]
+    wanted: always
+  - name: zitadel
+    title: Zitadel
+    summary: Sign-in, people and roles.
+    category: shared
+    compose_paths: [infra/identity/zitadel/compose.yaml]
+    wanted: always
+    subdomain: auth
+    needs: [postgres]
+  - name: signoz
+    title: SigNoz
+    summary: Logs, traces and alerts.
+    category: shared
+    compose_paths:
+      - infra/observability/otel-collector/compose.yaml
+      - infra/observability/signoz/compose.yaml
+    wanted: observability
+    subdomain: observability
+  - name: vpn
+    title: VPN
+    summary: A private way in for your devices.
+    category: shared
+    compose_paths: [infra/vpn/vpn-gateway/compose.yaml]
+    wanted: vpn
+  - name: runner
+    title: CI runner
+    summary: Builds and deploys from GitHub.
+    category: shared
+    compose_paths: [infra/ci/github-runner/compose.yaml]
+    wanted: runner
