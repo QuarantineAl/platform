@@ -159,21 +159,21 @@ Rules:
 
 ### Task 5: Repository, image and agent
 
-**Files:** Create the project from `vpn-ui`'s setup (`package.json`, `next.config.ts`, `tsconfig.json`, `vitest.config.ts`, `Dockerfile`, `.npmrc`, both workflows), plus `start.mjs`, `agent/main.ts`, `agent/socket.ts`, `app/healthz/route.ts`, `scripts/fake-host.mjs`, `tests/agent.test.ts`, `README.md`, `CHANGELOG.md`, `LICENSE` (Apache-2.0), `.ai/` (engineering standards).
+**Files:** Create the project from `vpn-ui`'s setup (`package.json`, `next.config.ts`, `tsconfig.json`, `vitest.config.ts`, `Dockerfile`, `.npmrc`, both workflows), plus `start.mjs`, `agent/main.ts`, `agent/tick.ts`, `agent/socket.ts`, `app/healthz/route.ts`, `scripts/fake-host.mjs`, `tests/agent.test.ts`, `README.md`, `CHANGELOG.md`, `LICENSE` (Apache-2.0). Not `.ai/`: the standards are in a private repository and this one is public, so follow them without copying them. Not `.npmrc` or the toolkit yet: they come with the pages (Task 8).
 
 **Interfaces — produces**
 - `requestHost(op: 'status', opts: { socketPath: string; timeoutMs: number }): Promise<unknown>`
-- `tick(deps: { readPanels(): Promise<Panel[]>; requestHost; fetch; log }): Promise<void>`, with `type Panel = { id: string; url: string; token: string }`
+- `createTick(deps: { readPanels(): Promise<Panel[]>; requestHost(): Promise<unknown>; fetch; log }): () => Promise<void>` (it remembers which problems it logged), with `type Panel = { id: string; panel: string; url: string; token: string }`
 - Agent → panel: `POST <url>/agent/v1/status`, `Authorization: Bearer <token>`. The body is the host's `status` object, or `{"schema":1,"error":"status_unavailable"}`.
 - `scripts/fake-host.mjs`: a socket that answers with a chosen fixture, for local work and tests.
 
 Agent settings: `PANEL_API_SOCKET` (default `/run/quarantine-panel/api.sock`), `PANELS_FILE` (default `/config/panels.json`). Host timeout 15 s, post timeout 5 s. It reads the file again on every tick, so joining needs no restart. A tick never overlaps the one before.
 
-- [ ] **Step 1: Write failing tests:** one status goes to two panels; one panel failing does not stop the other; a dead socket posts `status_unavailable`; a missing or empty panels file makes no request and does not crash; a 401 is logged once, not on every tick; no log line contains a token.
-- [ ] **Step 2: Run** `npm test`. Expected: fail.
-- [ ] **Step 3: Implement** the agent and `start.mjs` (`ROLE` is `panel` or `agent`; anything else exits 1 with a message).
-- [ ] **Step 4: Run** `npm test`, `npm run build`, `docker build`, then the image with `ROLE=agent` against `fake-host.mjs`. Expected: pass, and the agent stays under 96 MB.
-- [ ] **Step 5: Commit** `feat: agent that reports a server's status`.
+- [x] **Step 1: Write failing tests:** one status goes to two panels; one panel failing does not stop the other; a dead socket posts `status_unavailable`; a missing or empty panels file makes no request and does not crash; a 401 is logged once, not on every tick; no log line contains a token.
+- [x] **Step 2: Run** `npm test`. Expected: fail.
+- [x] **Step 3: Implement** the agent and `start.mjs` (`ROLE` is `panel` or `agent`; anything else exits 1 with a message).
+- [x] **Step 4: Run** `npm test`, `npm run build`, `docker build`, then the image with `ROLE=agent` against `fake-host.mjs`. Expected: pass, and the agent stays under 96 MB.
+- [x] **Step 5: Commit** `feat: agent that reports a server's status`.
 
 ### Task 6: Working out the state of a node
 
