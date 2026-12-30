@@ -463,7 +463,7 @@ apps:
       - key: unsubscribe_secret
         env: NOTIFY_UNSUBSCRIBE_SECRET
         generator: hex32
-      # Encrypts the mail password and the Expo token saved on the admin
+      # Encrypts the mail passwords and Expo tokens saved on the admin
       # page. Changing it takes a few steps, or they can't be opened:
       # docs/site/guides/apps/notifications.md, "Change the key".
       - key: settings_key
@@ -480,13 +480,12 @@ apps:
       one image, notify-api, notify-worker and notify-admin, on the shared
       Postgres. notify-admin is the owner's page at notify.<domain>, for
       people with notify:admin (`quarantine user grant <email> notify
-      notify:admin`): it shows whether everything works and takes the mail
-      account and the Expo token. An app
+      notify:admin`): there they add each customer (an organization whose
+      apps send with notify), its apps, and the mail server and Expo account
+      it sends with. An app
       publishes with its own machine user (`quarantine machine onboard
-      <app>-notify --grant notify notify:publish --deliver-to <app>`), and
-      notify must be told which app that machine user is: NOTIFY_PUBLISHERS
-      (<app>=<machine user id>, comma-separated) in
-      environments/<env>/settings.env. Its people read through the
+      <app>-notify --grant notify notify:publish --deliver-to <app>`), whose
+      id goes on that page when the app is added. Its people read through the
       app's own host with the label snippet in
       docs/site/guides/apps/notifications.md. Nothing reaches anyone until
       an app is set up that way.
