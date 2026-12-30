@@ -5,6 +5,46 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.25.0
+
+### Added
+
+- notify has an admin page at `https://notify.<domain>`, behind a login. It
+  says whether the bell, push and email work, and takes the mail account and
+  the Expo token, so they no longer have to be in `notify.sops.env`. What is
+  saved on the page wins over the variables. See
+  [Open the admin page](docs/site/guides/apps/notifications.md#open-the-admin-page)
+  (#110).
+
+### Changed
+
+- notify is pinned at 0.5.0 (from 0.4.0). It has two more containers,
+  `notify-admin` and `oauth2-proxy-notify`, and its database changes at start
+  (#110).
+- notify may use 38 database connections (from 32) (#110).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Only if you run notify:
+
+- Don't take this release while the nightly backup runs (02:30). notify's
+  database change waits for the backup. Until then publishing fails after 10
+  seconds, and the bell can fail too.
+- Check that Postgres has room for 6 more connections, on every server. As
+  root: `docker exec quarantine-postgres psql -U postgres -c 'show max_connections' -c 'select count(*) from pg_stat_activity'`.
+- If your `manifest.yaml` sets a `version` for `notify`, change it to `0.5.0`
+  in the same pull request as this upgrade. `notify-admin` can't start with
+  an older one.
+- Give the people who may use the page the role:
+  `quarantine user grant <email> notify notify:admin`. Ask them to turn on a
+  second factor.
+- `quarantine start` adds two secrets to `secrets.sops.yaml`. Commit that file
+  through a pull request, or the next deploy is refused.
+
 ## 1.24.0
 
 ### Added
