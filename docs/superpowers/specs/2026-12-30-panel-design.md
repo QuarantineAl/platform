@@ -1,8 +1,8 @@
 # The panel: one web page to run an organization's platform
 
 Date: 2026-12-30. Status: approved by the owner on 2026-12-30. Stage 1 is built:
-core 1.27.0 and panel 0.1.0, on a dev server since 2026-12-30. Its last goal, two
-servers on one page, is still open.
+since 2026-12-30 a panel on a prod server shows both prod and dev, and prod
+refuses to join a panel on dev.
 
 ## Why
 

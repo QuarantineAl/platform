@@ -275,8 +275,10 @@ Needs the panel image `0.1.0` published (owner's OK to create the public reposit
 - [x] **Step 1: Dev:** take the core release in `platform-quarantine`; as root on dev, `quarantine panel install`; add `panel` and `panel-agent` to the manifest through a pull request; commit the generated secrets; grant the owner `panel:admin`; join dev to its own panel.
 - [x] **Step 2: Check on dev** the design's "Stage 1 is done when" list that one server can show: matches `docker ps -a`; SigNoz is running; stopping `quarantine-searxng` shows within 20 s (start it again); stopping the agent shows "not reachable"; a user without the role is refused; memory is under 400 MB (`docker stats`).
 - [ ] **Step 3: Leave it on dev for a day** and look at Postgres size and the logs.
-- [ ] **Step 4: Prod:** the same, then join dev to prod's panel as a second panel. Both servers appear on one page.
-- [ ] **Step 5: Check the prod rule:** `quarantine panel join https://panel.<dev domain>` on prod is refused.
+- [x] **Step 4: Prod:** the same, then join dev to prod's panel as a second panel. Both servers appear on one page.
+- [x] **Step 5: Check the prod rule:** `quarantine panel join https://panel.<dev domain>` on prod is refused.
 - [ ] **Step 6: Record** the result in the design document, and start the short design for stage 2.
 
 **Steps 1 and 2, done on 2026-12-30** with core 1.27.0 and panel 0.1.0: a stopped container showed within a second or two and was back as running after 19 seconds, a stopped agent counted as not reachable after 30 seconds, and the panel and its agent use about 80 MB together. Without a login every page sends you to sign in. A signed-in person without the role was tried in the panel's own tests, not on the server.
+
+**Steps 4 and 5, the same day**, without the day's wait of step 3: the owner asked for prod right away. Found on the way: other apps' login cookies on the same domain can pass Node's 16 KB limit; fixed in panel 0.2.1.
