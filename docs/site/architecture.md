@@ -146,10 +146,13 @@ Not every app uses this pattern:
 - **Listmonk** talks OIDC to Zitadel itself, and leaves its whole host
   public: unsubscribe links, tracking and the SES bounce webhook must work
   without a session. It guards `/admin` and `/api` with its own login.
-- **notify** signs no one in. Apps publish with their own machine user's
-  token, and people read through their app's own host, where the app says
-  who is asking (a ForwardAuth middleware). Its only public route is
-  `/v1/unsubscribe`. See [Notifications](guides/apps/notifications.md).
+- **notify** has three ways in. Apps publish with their own machine user's
+  token. People read through their app's own host, where the app says
+  who is asking (a ForwardAuth middleware). The owner's admin page, at
+  `notify.<domain>`, is behind an oauth2-proxy that passes every request on
+  to it, and it checks the login token and the role `notify:admin` itself.
+  Its only public route is `/v1/unsubscribe`. See
+  [Notifications](guides/apps/notifications.md).
 - A public static site needs no sign-in at all.
 - **Portainer** uses its own local admin login.
 - **SearXNG** has no route at all; only containers on the `edge` network reach it.
