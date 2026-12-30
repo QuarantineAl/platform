@@ -214,6 +214,7 @@ secrets, invite codes or logs.
 | `connect GitHub` | See [Change components](#change-components) |
 | `Waiting for dev's runner` | The server's CI runner is busy or off. After 15 minutes the change is dropped |
 | `The deploy failed` | The server runs what it ran before, but git has the change. Press **Undo**. If the reason was on the server, such as a full disk, fix it and press **Try again**. If you fixed it with a merge, deploy again instead: **Try again** repeats the old commit |
+| `Not saved in git`, without a log | GitHub did not start its machine. The run on GitHub says why. For a private repository it is often the month's free minutes or a failed payment: see **Billing** in your organization's settings |
 | `could not write to the repository` | `main` is protected: let GitHub Actions push to it |
 | `You don't have access` | Grant the role (step 3), then sign in again |
 
