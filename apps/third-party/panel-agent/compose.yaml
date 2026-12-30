@@ -2,7 +2,8 @@
 #
 # Tells the panels this server has joined how the server is doing, every 10
 # seconds. It asks the host over the socket of `quarantine panel api` and
-# posts the answer. It has no port, no route, no Docker access and no
+# posts the answer. It also carries the changes people ask for on the panel
+# to the host, which decides whether they are allowed. It has no port, no route, no Docker access and no
 # secrets of the platform: its tokens for the panels are in
 # /opt/quarantine/panel/panels.json, written by `quarantine panel join`.
 #

@@ -8,15 +8,16 @@
 # what the API below offers, and the API obeys the access level stored here.
 #
 #   panel_install              one-time setup, as root: group, folder, socket.
-#   panel_access [view|manage] prints or sets what panels may do here.
+#   panel_access [view|people|manage]  prints or sets what panels may do here.
 #   panel_join <url> <code>    joins the panel at <url>.
 #   panel_leave <url>          stops posting to it.
 #   panel_list                 the joined panels, one address per line.
 #   panel_api                  one request from stdin, one reply on stdout.
 #
 # State lives in $PANEL_DIR (0750, group quarantine-panel; files 0640), not
-# in git and not in backups: `access` (view or manage) and panels.json (the
-# joined panels with this server's token for each).
+# in git and not in backups: `access` (view, people or manage), panels.json (the
+# joined panels with this server's token for each) and ops/ (the changes of the
+# last day, for root only).
 
 # The panel-agent container joins this group by number.
 PANEL_GID=64710
@@ -68,19 +69,20 @@ panel_install() {
     systemctl restart quarantine-panel-api.socket || die "could not restart quarantine-panel-api.socket"
   fi
   systemctl enable --now quarantine-panel-api.socket || die "could not start quarantine-panel-api.socket"
-  log "ready; panels may $(panel_level) this server"
+  log "ready; what panels may do here: $(panel_level)"
   log "next: quarantine panel join https://panel.<domain>"
 }
 
-# panel_level — "manage" only when the file says exactly that. Dies when the
-# folder is closed to this user: "view" would be a guess.
+# panel_level — "people" or "manage" only when the file says exactly that.
+# Dies when the folder is closed to this user: "view" would be a guess.
 panel_level() {
+  local level=""
   [[ ! -d "$PANEL_DIR" || -x "$PANEL_DIR" ]] || die "cannot read ${PANEL_DIR}; run this as root"
-  if [[ -f "${PANEL_DIR}/access" && "$(cat "${PANEL_DIR}/access" 2>/dev/null)" == manage ]]; then
-    echo manage
-  else
-    echo view
-  fi
+  [[ ! -f "${PANEL_DIR}/access" ]] || level="$(cat "${PANEL_DIR}/access" 2>/dev/null)"
+  case "$level" in
+    people|manage) echo "$level" ;;
+    *) echo view ;;
+  esac
 }
 
 panel_access() {
@@ -90,12 +92,16 @@ panel_access() {
     return
   fi
   case "$1" in
-    view|manage) ;;
-    *) die "usage: quarantine panel access [view|manage]" ;;
+    view|people|manage) ;;
+    *) die "usage: quarantine panel access [view|people|manage]" ;;
   esac
   _panel_installed
   _panel_write access "$1"
-  log "panels may now ${1} this server"
+  case "$1" in
+    view) log "panels may now only look at this server" ;;
+    people) log "panels may now also add and remove people on this server, and change their roles" ;;
+    manage) log "panels may now make every change on this server that they know" ;;
+  esac
 }
 
 # --- joining panels: join, leave, list --------------------------------------
@@ -161,7 +167,7 @@ _panel_join_locked() {
     'map(select(.panel != strenv(PANEL))) + [{"id": strenv(ID), "panel": strenv(PANEL), "url": strenv(URL), "token": strenv(TOKEN)}]')" \
     || die "could not update panels.json"
   _panel_write panels.json "$joined"
-  log "joined ${panel}; it may $(panel_level) this server"
+  log "joined ${panel}; what it may do here: $(panel_level)"
 }
 
 panel_join() {
@@ -203,19 +209,152 @@ panel_list() {
 # Runs as root behind quarantine-panel-api.socket, one process per connection.
 # Reads one line of JSON (at most 65536 bytes), writes one line:
 #
-#   {"op":"status"} -> {"ok":true,"status":<as `quarantine status --json`>}
-#   failure         -> {"ok":false,"code":"bad_request|unknown_op|internal","error":"<message>"}
+#   {"op":"status"}  -> {"ok":true,"status":<as `quarantine status --json`>}
+#   another read     {"op","args"}  -> {"ok":true,"result":{...}}
+#   a change         {"op","id","expires_at","actor","args"}  -> the same
+#   failure          -> {"ok":false,"code":"<why>","error":"<message>"}
 #
-# Details of an internal failure go to the journal, not to the panel.
+# Every operation, its arguments and the codes are listed under "The messages"
+# in docs/superpowers/plans/2026-12-30-panel-stage-2-people.md.
+#
+# This is the security boundary: whoever takes over the panel or the agent
+# can do what is here and nothing else. So the rules are checked here and in
+# lib/people.sh, never only in the panel. Details of an internal failure go
+# to the journal, not to the panel.
 
 PANEL_API_MAX=65536
+# What this server can do for a panel; `quarantine status --json` reports it.
+PANEL_READS="status people.list people.apps signup.get"
+PANEL_CHANGES="person.add person.invite person.grant person.revoke person.remove signup.set"
+
+panel_operations() {
+  LIST="${PANEL_READS} ${PANEL_CHANGES}" yq -n -o json -I0 'strenv(LIST) | split(" ")'
+}
 
 _panel_api_error() {
   CODE="$1" MSG="$2" yq -n -o json -I0 '{"ok": false, "code": strenv(CODE), "error": strenv(MSG)}'
 }
 
+# _panel_args_ok <op> <request> — are the arguments what the operation takes?
+# Only these get further, so nothing odd reaches Zitadel or the journal.
+_panel_args_ok() {
+  local email='(.email | (type == "!!str" and test("^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\.[A-Za-z]{2,}$")))'
+  local person="(.user_id | (type == \"!!str\" and test(\"^[0-9]{1,30}\$\"))) and ${email}"
+  local role='((.app | (type == "!!str" and test("^[a-z][a-z0-9-]{0,62}$"))) and (.role | (type == "!!str" and test("^[A-Za-z0-9._:-]{1,100}$"))))'
+  local text='type == "!!str" and (test("[[:cntrl:]]") | not)'
+  local expr
+  case "$1" in
+    people.apps|signup.get) return 0 ;;
+    people.list) expr="(.group == \"team\" or .group == \"apps\") and (.search | (${text} and length <= 100))
+      and (.offset | (type == \"!!int\" and . >= 0 and . <= 1000000)) and (.limit | (type == \"!!int\" and . >= 1 and . <= 50))" ;;
+    person.add) expr="${email} and ([.given_name, .family_name] | all_c(${text} and test(\"[^ ]\") and length <= 100))
+      and (.roles | (type == \"!!seq\" and length <= 10 and all_c(${role})))" ;;
+    person.invite|person.remove) expr="$person" ;;
+    person.grant|person.revoke) expr="${person} and ${role}" ;;
+    signup.set) expr='(.open | type) == "!!bool"' ;;
+    *) return 1 ;;
+  esac
+  yq -p json -e "(.args | type == \"!!map\") and (.args | (${expr}))" <<<"$2" >/dev/null 2>&1
+}
+
+# _panel_ask <zitadel mode> <stdin> [args...] — prints the reply.
+_panel_ask() {
+  local mode="$1" input="$2" out status=0
+  shift 2
+  out="$(printf '%s' "$input" | _zitadel "$mode" "$@")" || status=$?
+  if [[ "$status" == 0 && -n "$out" && "$out" != *$'\n'* ]]; then
+    printf '{"ok":true,"result":%s}' "$out"
+  elif [[ "$status" == 3 && "$out" =~ ^\{\"code\":\"([a-z_]+)\"\}$ ]]; then
+    _panel_api_error "${BASH_REMATCH[1]}" "refused"
+  else
+    _panel_api_error internal "it did not work; the server's journal says why"
+  fi
+}
+
+_panel_read() {
+  local op="$1" req="$2"
+  local -a page
+  case "$op" in
+    people.list)
+      mapfile -t page < <(yq -p json '.args | (.group, .offset, .limit)' <<<"$req")
+      _panel_ask people-list "$(yq -p json '.args.search' <<<"$req")" "${page[@]}" ;;
+    people.apps) _panel_ask people-apps "" ;;
+    signup.get) _panel_ask people-signup "" ;;
+  esac
+}
+
+_panel_signup_set() {
+  local now want=off
+  now="$(_panel_ask people-signup "")"
+  case "$now" in
+    *'"switchable":false'*) _panel_api_error not_switchable "this organization has a login policy of its own"; return ;;
+    '{"ok":false'*) printf '%s' "$now"; return ;;
+  esac
+  [[ "$(yq -p json '.args.open' <<<"$1")" != true ]] || want=on
+  if _zitadel signup-set "$want" >&2; then
+    _panel_ask people-signup ""
+  else
+    _panel_api_error internal "it did not work; the server's journal says why"
+  fi
+}
+
+# _panel_change <op> <request> — runs a change once. Its id is written down
+# before it starts and its reply when it ends, so the same request sent again
+# gets the first reply, or "unconfirmed" when the first run never ended.
+_panel_change() {
+  local op="$1" req="$2" id expires hash dir="${PANEL_DIR}/ops" file reply level
+  if ! yq -p json -e '(.id | (type == "!!str" and test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))) and (.expires_at | type == "!!int")
+      and (.actor | (type == "!!str" and length <= 200))' <<<"$req" >/dev/null 2>&1; then
+    _panel_api_error bad_request "a change needs id, expires_at and actor"
+    return
+  fi
+  id="$(yq -p json '.id' <<<"$req")" expires="$(yq -p json '.expires_at' <<<"$req")"
+  [[ -d "$PANEL_DIR" ]] || { _panel_api_error not_allowed "the panel is not set up on this server"; return; }
+  exec 8>"${PANEL_DIR}/.changes.lock" || { _panel_api_error internal "could not take the lock"; return; }
+  flock -w 5 8 || { _panel_api_error busy "another change is running"; return; }
+  level="$(panel_level)" || level=view
+  [[ "$level" == people || "$level" == manage ]] \
+    || { _panel_api_error not_allowed "this server lets panels only look"; return; }
+
+  ( umask 077; mkdir -p "$dir" ) || { _panel_api_error internal "could not write to ${dir}"; return; }
+  find "$dir" -type f -mmin +1440 -delete
+  file="${dir}/${id}.json"
+  hash="$(yq -p json -o json -I0 '{"op": .op, "args": .args} | sort_keys(..)' <<<"$req" | sha256sum | cut -d' ' -f1)"
+  if [[ -e "$file" ]]; then
+    if [[ "$(yq -p json '.hash' "$file" 2>/dev/null)" != "$hash" ]]; then
+      _panel_api_error bad_request "this id belongs to another change"
+    elif reply="$(yq -p json -o json -I0 -e '.reply' "$file" 2>/dev/null)"; then
+      printf '%s' "$reply"
+    else
+      _panel_api_error unconfirmed "it began and never finished"
+    fi
+    return
+  fi
+  (( expires > $(date +%s) )) || { _panel_api_error expired "it arrived too late"; return; }
+  ( umask 077; printf '{"hash":"%s","reply":null}\n' "$hash" > "$file" ) \
+    || { _panel_api_error internal "could not write to ${dir}"; return; }
+
+  case "$op" in
+    person.*) reply="$(_panel_ask "person-${op#person.}" "$(yq -p json -o json -I0 '.args' <<<"$req")")" ;;
+    signup.set) reply="$(_panel_signup_set "$req")" ;;
+  esac
+  ( umask 077; printf '{"hash":"%s","reply":%s}\n' "$hash" "$reply" > "${file}.new" && mv "${file}.new" "$file" ) \
+    || warn "could not write down the reply of ${id}"
+  printf '%s' "$reply"
+}
+
+# _panel_log_change <op> <request> <reply> — one line in the journal for each
+# change, also a refused one. The server can't check who asked for it.
+_panel_log_change() {
+  local line
+  line="$(OP="$1" REPLY="$3" yq -p json '"panel change: " + strenv(OP) + " " + ([.args.email, .args.app, .args.role, .args.open, ((.args.roles // [])[] | .role)] | map(select(. != null) | tostring) | join(" "))
+    + ": " + ((strenv(REPLY) | @jsond) as $r | ({"true": "done", "false": ($r.code // "?")} | .[$r.ok | tostring]))
+    + " (asked by " + (.actor | tostring) + ", as the panel says)"' <<<"$2" 2>/dev/null)" || line="panel change: ${1}: could not be described"
+  log "$(printf '%s' "$line" | tr -d '[:cntrl:]' | cut -c1-1000)"
+}
+
 _panel_api_handle() {
-  local req="$1" op status
+  local req="$1" op status reply
   # Exactly one JSON object, with no key given twice.
   if [[ -z "$req" ]] || ! printf '%s' "$req" | yq ea -p json -e \
       '[.] | ((length == 1) and (.[0] | type == "!!map") and ((.[0] | keys | length) == (.[0] | keys | unique | length)))' \
@@ -225,16 +364,26 @@ _panel_api_handle() {
   fi
   op="$(printf '%s' "$req" | yq -p json -e '.op | select(type == "!!str")' 2>/dev/null)" \
     || { _panel_api_error bad_request "op must be a string"; return; }
-  case "$op" in
-    status)
-      if status="$(status_json)" && [[ -n "$status" ]]; then
-        printf '{"ok":true,"status":%s}' "$status"
-      else
-        _panel_api_error internal "could not read the status"
-      fi
-      ;;
-    *) _panel_api_error unknown_op "this server does not know that operation" ;;
-  esac
+  if [[ "$op" == status ]]; then
+    if status="$(status_json)" && [[ -n "$status" ]]; then
+      printf '{"ok":true,"status":%s}' "$status"
+    else
+      _panel_api_error internal "could not read the status"
+    fi
+    return
+  fi
+  if [[ "$op" == *[!a-z.]* || " ${PANEL_READS} ${PANEL_CHANGES} " != *" ${op} "* ]]; then
+    _panel_api_error unknown_op "this server does not know that operation"
+  elif ! _panel_args_ok "$op" "$req"; then
+    _panel_api_error bad_request "these are not the arguments of ${op}"
+  elif [[ " ${PANEL_READS} " == *" ${op} "* ]]; then
+    _panel_read "$op" "$req"
+  else
+    reply="$(_panel_change "$op" "$req")"
+    [[ -n "$reply" ]] || reply="$(_panel_api_error internal "no reply")"
+    _panel_log_change "$op" "$req" "$reply"
+    printf '%s' "$reply"
+  fi
 }
 
 # panel_api — anything but the reply goes to stderr (the journal).

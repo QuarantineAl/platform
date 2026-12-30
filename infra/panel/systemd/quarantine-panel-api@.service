@@ -12,7 +12,9 @@ ExecStart=/usr/local/bin/quarantine panel api
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
+SyslogIdentifier=quarantine-panel
 User=root
-RuntimeMaxSec=20
+# A new person with ten roles takes the longest.
+RuntimeMaxSec=90
 NoNewPrivileges=yes
 PrivateTmp=yes

@@ -3096,7 +3096,7 @@ cmd_panel() {
     join) cmd_panel_join "$@" ;;
     leave) [[ $# -eq 1 ]] || die "usage: quarantine panel leave <url>"; panel_leave "$1" ;;
     list) [[ $# -eq 0 ]] || die "usage: quarantine panel list"; panel_list ;;
-    access) [[ $# -le 1 ]] || die "usage: quarantine panel access [view|manage]"; panel_access "$@" ;;
+    access) [[ $# -le 1 ]] || die "usage: quarantine panel access [view|people|manage]"; panel_access "$@" ;;
     api) [[ $# -eq 0 ]] || die "usage: quarantine panel api"; cmd_panel_api ;;
   esac
 }
@@ -3262,7 +3262,7 @@ Commands:
                           code from its Servers page.
   panel leave <url>       Stop reporting to that panel.
   panel list              The panels this server has joined.
-  panel access [view|manage]
+  panel access [view|people|manage]
                           What panels may do on this server. Default: view.
   panel api               The panel agent's JSON API (one request line on
                           stdin, one reply line on stdout).

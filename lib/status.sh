@@ -192,14 +192,14 @@ status_json() {
   # variable may hold.
   report="$(printf '[%s]' "$(paste -sd, - <<< "$containers")" \
     | COMPONENTS="$components" SERVICES="$services" HOST="$host" VERSION="${version%$'\r'}" COMMIT="$commit" \
-      TITLE="$title" ACCESS="$access" INTERFACE="$interface" yq -p json -o json -I0 '
+      TITLE="$title" ACCESS="$access" OPERATIONS="$(panel_operations)" INTERFACE="$interface" yq -p json -o json -I0 '
     (strenv(SERVICES) | @jsond) as $services
     | $services.owner as $owner
     | $services.expected as $expected
     | [.[] | select(.oneoff != "True")] as $containers
     | {"schema": 1, "environment": strenv(QUARANTINE_ENV), "domain": strenv(DOMAIN),
        "core_version": strenv(VERSION), "org_commit": strenv(COMMIT), "org_title": strenv(TITLE),
-       "access": strenv(ACCESS), "operations": ["status"], "host": (strenv(HOST) | @jsond),
+       "access": strenv(ACCESS), "operations": (strenv(OPERATIONS) | @jsond), "host": (strenv(HOST) | @jsond),
        "components": [(strenv(COMPONENTS) | @jsond)[] | . as $c | {
          "name": .name, "title": .title, "summary": .summary, "category": .category,
          "wanted": .wanted, "always_on": .always_on, "version": .version,
