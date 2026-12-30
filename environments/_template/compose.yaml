@@ -60,3 +60,5 @@ include:
   - path: ../../apps/third-party/vpn-ui/compose.yaml
   - path: ../../apps/third-party/listmonk/compose.yaml
   - path: ../../apps/third-party/notify/compose.yaml
+  - path: ../../apps/third-party/panel/compose.yaml
+  - path: ../../apps/third-party/panel-agent/compose.yaml

@@ -82,6 +82,9 @@ Off unless you turn them on:
   manifest, then `quarantine vpn install` once per server. Add the `vpn-ui`
   app for a web page to make and revoke profiles. See the
   [VPN guide](docs/site/guides/vpn.md).
+- **The panel**, a web page that shows every server of the organization and
+  what runs on it: apps `panel` and `panel-agent`. See
+  [The panel](docs/site/guides/panel.md).
 - **Shared apps** from [`catalog.yaml`](catalog.yaml), each added with
   `quarantine app add <name>`: Uptime Kuma, Vaultwarden, n8n, Listmonk
   (newsletters and campaigns), notify (notifications for your own apps;
@@ -110,6 +113,7 @@ Run `quarantine help` for every option. Each command is described in the
 | `quarantine signup` | Turn self sign-up on or off |
 | `quarantine backup ...` | Set up, run, check and restore backups |
 | `quarantine vpn ...` | Install the VPN, add, list and remove device profiles, bring it up or down |
+| `quarantine panel ...` | Let the web panel show this server: install, join, leave |
 | `quarantine runner configure` | Set up the GitHub Actions runners |
 | `quarantine repo use-deploy-key` | Read a private repository with a deploy key |
 | `quarantine version` | Print the platform version, then the checkout's git version |

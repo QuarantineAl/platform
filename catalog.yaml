@@ -380,6 +380,51 @@ apps:
       host. Grant access with `quarantine user grant <email> vpn-ui
       vpn-ui:admin`.
 
+  - name: panel
+    kind: app
+    title: Panel
+    summary: Shows every server and what runs on it.
+    category: tools
+    compose_path: apps/third-party/panel/compose.yaml
+    subdomain: panel
+    needs_db: true
+    # The panel's pool holds 5; its migrations use the same pool.
+    db_connection_limit: 8
+    needs_oidc: true
+    # For people: `quarantine user grant <email> panel panel:admin`.
+    zitadel_roles:
+      - "panel:admin"
+    oidc_redirect_uris:
+      - "https://panel.${DOMAIN}/oauth2/callback"
+    generated_secrets:
+      # The same secrets.sops.yaml path provisioners/postgres.sh writes.
+      - key: db_password
+        env: DATABASE_PASSWORD_PANEL
+        generator: alnum32
+      # Encrypts the page's sessions. Changing it signs everyone out of it.
+      - key: cookie_secret
+        env: PANEL_COOKIE_SECRET
+        generator: alnum32
+    notes: >-
+      Web page that shows the state of every server of the organization. It
+      runs on one server. Each server reports to it with the panel-agent app
+      after `quarantine panel install` and `quarantine panel join`. Grant
+      access with `quarantine user grant <email> panel panel:admin`. See
+      docs/site/guides/panel.md.
+
+  - name: panel-agent
+    kind: app
+    title: Panel agent
+    summary: Reports this server's state to the panel.
+    category: tools
+    compose_path: apps/third-party/panel-agent/compose.yaml
+    needs_db: false
+    needs_oidc: false
+    notes: >-
+      Posts this server's status to the panels it has joined. Run
+      `quarantine panel install` once, as root, before adding it, then
+      `quarantine panel join <url>`. No subdomain: nothing connects to it.
+
   - name: searxng
     kind: app
     title: SearXNG
