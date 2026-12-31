@@ -207,8 +207,14 @@ something is generated; the CLI prints
 that change is on `main`:
 
 - the value exists **only on that VM**, and
-- your deploy workflow refuses to deploy, and its `git merge` breaks once `main`
-  touches the same file.
+- without the `secrets` job described below, your deploy workflow refuses to
+  deploy.
+
+A `deploy.yml` with the `secrets` job, as in
+[Deploy on every merge](organizations/start.md#deploy-on-every-merge), does
+this by itself for every deploy that runs on GitHub: it commits the new
+values to `main`. The steps below are for what is left: other changed files,
+and values made by a command you ran on the server.
 
 Get it into git through a pull request. Copy every file the server
 changed or added, not only `secrets.sops.yaml`: several commands write that

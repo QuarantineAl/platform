@@ -13,13 +13,13 @@
 #     checks the login token itself, on every request, and asks for the role
 #     panel:admin.
 #
-# PIN CHECKPOINT: ghcr.io/quarantineal/panel:0.1.0, the same as in
+# PIN CHECKPOINT: ghcr.io/quarantineal/panel:0.4.0, the same as in
 # ../panel-agent/compose.yaml. Set PANEL_VERSION in manifest.yaml to take
 # another.
 
 services:
   panel:
-    image: ghcr.io/quarantineal/panel:${PANEL_VERSION:-0.3.0}
+    image: ghcr.io/quarantineal/panel:${PANEL_VERSION:-0.4.0}
     # `quarantine panel join` and the agent on this server find it by name.
     container_name: quarantine-panel
     restart: unless-stopped
@@ -47,6 +47,9 @@ services:
       PANEL_URL: https://panel.${DOMAIN}
       PANEL_ORG_TITLE: ${PANEL_ORG_TITLE:-}
       PANEL_ORG_LOGO_URL: ${PANEL_ORG_LOGO_URL:-}
+      # Encrypts the key of the panel's app on GitHub, which starts the
+      # workflow that changes components.
+      PANEL_ENCRYPTION_KEY: ${PANEL_ENCRYPTION_KEY}
     networks:
       # edge: Traefik, the login proxy, this server's agent, and Zitadel's
       # public keys. Other containers here can call the page without the

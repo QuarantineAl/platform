@@ -1,0 +1,42 @@
+---
+title: quarantine change
+description: Turn an app on or off, or change its version, through git. For workflows and the web panel.
+sidebar:
+  order: 18
+---
+
+Turns an app of the platform's catalog on or off, or changes its version, by
+changing one entry in the environment's manifest on `main`. Workflows run
+this: [the panel](../guides/panel.md#change-components) starts them. By hand,
+use [`quarantine app`](app.md) and git.
+
+| Command | Runs | Mutates |
+|---|---|---|
+| `change allow <on\|off\|version> <app> [--version <v>] --asked-at <seconds>` | on the server | nothing. Fails when this server doesn't let a panel do that |
+| `change write --org <clone> --env <env> <on\|off\|version> <app> [--version <v>] [--expect <commit>]` | in GitHub Actions | the manifest: commits and pushes to `main`. Prints the commit |
+| `change unsaved <folder>` | on the server | writes `<folder>` when the server has secrets that git does not. Prints `true` or `false` |
+| `change save --org <clone> --env <env> <folder>` | in GitHub Actions | `secrets.sops.yaml`: commits and pushes to `main` |
+
+An empty version is the platform's default.
+
+## What it refuses
+
+- An app outside the platform's catalog, and one that is part of the
+  platform: Postgres, Zitadel, Traefik, SigNoz, the VPN, the runner and the
+  panel itself.
+- Your own apps. Their own deploys add them and set their version.
+- Turning off Garage while an app keeps files in it.
+- A version whose image doesn't exist.
+- A change that `quarantine check` doesn't accept.
+- With `--expect`: when `main` is at another commit by now.
+- A server whose level is not `manage`
+  ([`quarantine panel access`](panel.md#panel-access)), and a request older
+  than 15 minutes.
+
+## What `save` accepts
+
+The file comes from a server, so it is checked first. Every value must be
+encrypted, for the same keys as the file in git, and nothing that git has may
+be missing. A server only adds secrets: when a value that git has is another
+one on the server, `save` stops. If someone changed it there on purpose,
+commit it through a pull request.

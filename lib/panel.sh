@@ -224,7 +224,7 @@ panel_list() {
 
 PANEL_API_MAX=65536
 # What this server can do for a panel; `quarantine status --json` reports it.
-PANEL_READS="status people.list people.apps signup.get"
+PANEL_READS="status people.list people.apps signup.get deploy.pending"
 PANEL_CHANGES="person.add person.invite person.grant person.revoke person.remove signup.set"
 
 panel_operations() {
@@ -245,7 +245,7 @@ _panel_args_ok() {
   local text='type == "!!str" and (test("[[:cntrl:]]") | not)'
   local expr
   case "$1" in
-    people.apps|signup.get) return 0 ;;
+    people.apps|signup.get|deploy.pending) return 0 ;;
     people.list) expr="(.group == \"team\" or .group == \"apps\") and (.search | (${text} and test(\"^.{0,100}\$\")))
       and (.offset | (type == \"!!int\" and . >= 0 and . <= 1000000)) and (.limit | (type == \"!!int\" and . >= 1 and . <= 50))" ;;
     person.add) expr="${email} and ([.given_name, .family_name] | all_c(${text} and test(\"[^ ]\") and test(\"^.{1,100}\$\")))
@@ -281,6 +281,9 @@ _panel_read() {
       _panel_ask people-list "$(yq -p json '.args.search' <<<"$req")" "${page[@]}" ;;
     people.apps) _panel_ask people-apps "" ;;
     signup.get) _panel_ask people-signup "" ;;
+    deploy.pending)
+      local reply
+      if reply="$(change_pending)" && [[ -n "$reply" ]]; then printf '{"ok":true,"result":%s}' "$reply"; else _panel_api_error internal "could not tell what is new"; fi ;;
   esac
 }
 

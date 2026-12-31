@@ -132,6 +132,7 @@ commit it. See [Secrets](../guides/secrets.md).
 | Lifecycle | `init`, `start`, `status`, `version`, `upgrade`, `repo use-deploy-key`, `destroy` | [Lifecycle](lifecycle.md) |
 | Deploys | `deploy` | [deploy](deploy.md) |
 | App builds | `app deploy` | [app deploy](app-deploy.md) |
+| Changes from the web panel | `change allow`, `change write`, `change unsaved`, `change save` | [change](change.md) |
 | Pull request previews | `sandbox up`, `sandbox down` | [sandbox](sandbox.md) |
 | Moving to the pinned layout | `migrate-to-pinned` | [migrate-to-pinned](migrate-to-pinned.md) |
 | Apps | `app add`, `app remove`, `app add-redirect`, `app remove-redirect`, `app list-redirects`, `app add-role`, `app list-roles` | [app](app.md) |

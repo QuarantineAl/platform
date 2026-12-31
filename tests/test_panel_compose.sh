@@ -45,7 +45,7 @@ test_same_image() {
 
 test_catalog_entries() {
   assert_eq "panel:admin" "$(entry panel '.zitadel_roles[]')" "one role"
-  assert_eq "DATABASE_PASSWORD_PANEL PANEL_COOKIE_SECRET" "$(entry panel '.generated_secrets[].env' | xargs)" "generated secrets"
+  assert_eq "DATABASE_PASSWORD_PANEL PANEL_COOKIE_SECRET PANEL_ENCRYPTION_KEY" "$(entry panel '.generated_secrets[].env' | xargs)" "generated secrets"
   assert_eq "8" "$(entry panel .db_connection_limit)" "more than the pool of 5"
   assert_eq "false null" "$(entry panel-agent '[.needs_db, .subdomain] | .[]' | xargs)" "the agent has no database or address"
 }

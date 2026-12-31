@@ -1,0 +1,249 @@
+# shellcheck shell=bash
+# lib/change.sh — `quarantine change`: turn an app from the platform's
+# catalog on or off, or change its version, through git. Workflows run these
+# (change-component.yml, save-secrets.yml), and the web panel starts them.
+# Needs lib/common.sh, lib/catalog.sh, lib/status.sh, lib/panel.sh and
+# lib/orgfile.sh.
+#
+#   change_allow <action> <app> <version> <asked-at>
+#       on the server: may a panel ask for this here? Dies with the reason.
+#   change_write <env> <action> <app> <version> <expected commit>
+#       in a clone of the organization's repository: changes the one entry in
+#       the manifest, checks it, commits and pushes. Prints the commit.
+#   change_unsaved <folder>
+#       on the server: when it generated secrets that git does not have,
+#       copies the secrets file there. Prints true or false.
+#   change_save <env> <folder>
+#       in a clone: commits and pushes what change_unsaved copied.
+#   change_pending
+#       on the server: what is merged and not deployed here, as JSON.
+#
+# <action> is on, off or version. An empty version is the platform's default.
+#
+# A server never gets a token that can write to the repository: writing
+# happens in a clone on GitHub's own machines.
+
+CHANGE_VALID_S=900 # how long a request counts
+CHANGE_TRIES=5
+_CHANGE_NAME_RE='^[a-z][a-z0-9-]{0,62}$'
+_CHANGE_VERSION_RE='^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$'
+_CHANGE_SECRETS=secrets.sops.yaml
+
+# change_lock <app> — why a panel may not change it: always (the platform
+# needs it), platform (part of it), own (the organization's own app, which
+# its own deploys add), bucket (an app keeps files in it: can't be turned
+# off), or nothing.
+change_lock() {
+  local manifest="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml" components
+  components="$(_status_components "$manifest")" || die "could not read the component lists"
+  [[ "$(NAME="$1" yq -p json '[.[] | select(.name == strenv(NAME))] | length' <<<"$components")" != 0 ]] \
+    || die "'$1' is not in the platform's catalog"
+  NAME="$1" yq -p json '.[] | select(.name == strenv(NAME)) | .lock' <<<"$components"
+}
+
+# _change_valid <action> <app> <version> — what may be asked at all.
+_change_valid() {
+  local lock
+  [[ "$1" == on || "$1" == off || "$1" == version ]] || die "unknown change '$1' (on, off or version)"
+  [[ "$2" =~ $_CHANGE_NAME_RE ]] || die "'$2' is not an app's name"
+  [[ -z "$3" || "$3" =~ $_CHANGE_VERSION_RE ]] || die "'$3' is not a version"
+  [[ "$1" != off || -z "$3" ]] || die "turning off takes no version"
+  lock="$(change_lock "$2")" || exit 1
+  case "$lock" in
+    "") ;;
+    bucket) [[ "$1" != off ]] || die "'$2' can't be turned off: an app keeps files in it" ;;
+    own) die "'$2' is your own app: its own deploys turn it on and set its version" ;;
+    *) die "'$2' is part of the platform and can't be changed from a panel" ;;
+  esac
+}
+
+change_allow() {
+  local now level
+  _change_valid "$1" "$2" "$3"
+  level="$(panel_level)" || exit 1
+  [[ "$level" == manage ]] \
+    || die "this server doesn't let panels change components. To allow it, on the server: quarantine panel access manage"
+  now="$(date +%s)"
+  [[ "$4" =~ ^[0-9]{10}$ ]] || die "the time of the request is missing"
+  (( now - $4 <= CHANGE_VALID_S && $4 - now <= 300 )) \
+    || die "this request is older than 15 minutes, so nothing was changed. Ask again"
+  log "allowed: $1 $2${3:+ }$3"
+}
+
+# --- in a clone of the organization's repository -----------------------------
+
+# _change_is_on <app> <manifest>
+_change_is_on() {
+  [[ "$(NAME="$1" yq '[(.apps // [])[] | select(.name == strenv(NAME))] | length' "$2")" != 0 ]]
+}
+
+# _change_edit <action> <app> <version> <manifest>
+_change_edit() {
+  case "$1" in
+    off) NAME="$2" yq -i 'del(.apps[] | select(.name == strenv(NAME)))' "$4" ;;
+    *)
+      if ! _change_is_on "$2" "$4"; then
+        [[ "$1" == on ]] || die "'$2' is off; turn it on first"
+        NAME="$2" yq -i '.apps += [{"name": strenv(NAME)}]' "$4" || return 1
+      fi
+      if [[ -n "$3" ]]; then
+        NAME="$2" VERSION="$3" yq -i '(.apps[] | select(.name == strenv(NAME)) | .version) = strenv(VERSION)' "$4"
+      elif [[ "$1" == version ]]; then
+        NAME="$2" yq -i 'del(.apps[] | select(.name == strenv(NAME)) | .version)' "$4"
+      fi ;;
+  esac
+}
+
+# _change_image <app> <version> — the image this version would run.
+_change_image() {
+  local file var image
+  file="${QUARANTINE_CORE}/$(catalog_field "$1" compose_path)"
+  var="$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')_VERSION"
+  image="$(grep -oE "image:[[:space:]]*[^[:space:]]+\\\$\{${var}:-[^}]+\}" "$file" | head -n 1 | sed -E 's/^image:[[:space:]]*//')"
+  [[ -n "$image" ]] || die "the version of '$1' can't be changed: the platform decides it"
+  printf '%s\n' "${image%%\$\{*}$2"
+}
+
+_change_git() { git -C "$QUARANTINE_REPO" "$@"; }
+
+# _change_push <subject> <file> — commits that file. Fails when someone else
+# pushed in the meantime.
+_change_push() {
+  _change_git add -- "$2" || die "could not commit"
+  _change_git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+    commit --quiet -m "$1" || die "could not commit"
+  _change_git push --quiet origin HEAD:main
+}
+
+# _change_newest — main as it is now, without anything left from a try before.
+_change_newest() {
+  _change_git fetch --quiet origin main || die "could not read the repository"
+  _change_git checkout --quiet --force --detach FETCH_HEAD || die "could not read the repository"
+}
+
+change_write() {
+  local env="$1" action="$2" app="$3" version="$4" expect="$5" file="environments/$1/manifest.yaml" subject try head needs compose image
+  QUARANTINE_ENV="$env"
+  for ((try = 1; try <= CHANGE_TRIES; try++)); do
+    _change_newest
+    head="$(_change_git rev-parse HEAD)"
+    [[ -z "$expect" || "$head" == "$expect" ]] \
+      || die "something was merged since you looked at the list, so nothing was changed. Look at it again"
+    [[ -f "${QUARANTINE_REPO}/${file}" ]] || die "there is no ${file}"
+    unset QUARANTINE_CATALOG_FILE # read again: it is another commit now
+    catalog_init "$QUARANTINE_CORE" "$QUARANTINE_REPO"
+    _change_valid "$action" "$app" "$version"
+    if [[ "$action" != off ]]; then
+      needs="$(APP="$app" yq '.apps[] | select(.name == strenv(APP)) | .needs_bucket // false' "$(catalog_file "$QUARANTINE_CORE" "$QUARANTINE_REPO")")"
+      [[ "$needs" != true ]] || _change_is_on garage "${QUARANTINE_REPO}/${file}" \
+        || die "'${app}' keeps files, so it needs Garage: turn that on first"
+      # Without its line there, it would run nothing, and say nothing.
+      compose="${QUARANTINE_REPO}/environments/${env}/compose.yaml"
+      [[ ! -f "$compose" ]] || _env_includes "$compose" "${QUARANTINE_REPO}/$(catalog_field "$app" compose_path)" \
+        || die "environments/${env}/compose.yaml is written by hand and does not include '${app}'; add it there"
+    fi
+    case "$action" in
+      on) subject="Turn on ${app} on ${env}" ;;
+      off) subject="Turn off ${app} on ${env}" ;;
+      version) if [[ -n "$version" ]]; then subject="Run ${app} ${version} on ${env}"; else subject="Run the default version of ${app} on ${env}"; fi ;;
+    esac
+    _change_edit "$action" "$app" "$version" "${QUARANTINE_REPO}/${file}" || die "could not change ${file}"
+    if _change_git diff --quiet -- "$file"; then
+      # Also when this step is repeated: go on to the deploy.
+      log "git already says so"
+      printf '%s\n' "$head"
+      return 0
+    fi
+    if (( try == 1 )); then
+      if [[ -n "$version" ]]; then
+        image="$(_change_image "$app" "$version")" || exit 1
+        docker manifest inspect "$image" >/dev/null 2>&1 || die "there is no image ${image}"
+      fi
+    fi
+    check_org "$QUARANTINE_CORE" "$QUARANTINE_REPO" "$env" >&2 || die "the platform can't run this, so nothing was changed"
+    if _change_push "$subject" "$file"; then
+      log "$subject"
+      _change_git rev-parse HEAD
+      return 0
+    fi
+    warn "could not push (try ${try}); looking at what is there now"
+  done
+  die "could not write to the repository. If its main branch is protected, let GitHub Actions push to it"
+}
+
+# --- secrets that a server generated -------------------------------------------
+
+change_unsaved() {
+  local file="environments/${QUARANTINE_ENV}/${_CHANGE_SECRETS}"
+  _change_git update-index -q --refresh || true
+  if ! _change_git cat-file -e "HEAD:${file}" 2>/dev/null || _change_git diff --quiet HEAD -- "$file"; then
+    echo false
+    return 0
+  fi
+  mkdir -p "$1" && cp "${QUARANTINE_REPO}/${file}" "$1/new.yaml" \
+    || die "could not copy ${file}"
+  echo true
+}
+
+# _change_values <file> — one line for each secret: its path, a tab, its value.
+_change_values() {
+  yq -r 'del(.sops) | .. | select(kind == "scalar") | (path | @json) + "	" + (. | tostring)' "$1" | LC_ALL=C sort
+}
+# _change_keys <file> — who can decrypt it, without what changes on each save.
+_change_keys() { yq -o json -I0 '.sops | del(.mac, .lastmodified, .version) | sort_keys(..)' "$1"; }
+
+# _change_secrets_new <new> <now> — may the server's file (new) replace the
+# one in git (now)? Dies if not; returns 1 if it has nothing that git lacks.
+# The file comes from a server, so nothing in it is trusted. A server only
+# adds secrets: one that was broken into could else replace another's.
+_change_secrets_new() {
+  local new now wrong
+  (( $(wc -c < "$1") <= 1000000 )) || die "the secrets file is too big"
+  new="$(_change_values "$1")" && [[ -n "$new" ]] || die "the secrets file can't be read"
+  now="$(_change_values "$2")" || die "the secrets file in git can't be read"
+  wrong="$(cut -f2- <<<"$new" | grep -cvE '^(ENC\[AES256_GCM,data:[^]]*\])?$')" || true
+  [[ "$wrong" == 0 ]] || die "the secrets file has a value that is not encrypted"
+  [[ "$(_change_keys "$1")" == "$(_change_keys "$2")" ]] || die "the secrets file is encrypted for someone else than the one in git"
+  # One line for each secret that differs: what is wrong, and its path.
+  wrong="$(awk -F'\t' '
+    NR == FNR { now[$1] = $2; next }
+    { seen[$1] }
+    !($1 in now) || (now[$1] == "" && $2 != "") { print "new\t" $1; next }
+    now[$1] != $2 { print "other\t" $1 }
+    END { for (path in now) if (!(path in seen)) print "lacks\t" path }
+  ' <(printf '%s\n' "$now") <(printf '%s\n' "$new"))" || die "could not compare the secrets"
+  now="$(awk -F'\t' '$1 == "other" { print $2; exit }' <<<"$wrong")"
+  [[ -z "$now" ]] || die "${now} on the server is not the one in git. If someone changed it there on purpose, commit it through a pull request"
+  grep -c '^new' <<<"$wrong" >/dev/null || return 1
+  now="$(awk -F'\t' '$1 == "lacks" { print $2; exit }' <<<"$wrong")"
+  [[ -z "$now" ]] || die "the server's secrets file lacks ${now}, which git has. Bring them together through a pull request"
+}
+
+change_save() {
+  local env="$1" from="$2" file="environments/$1/${_CHANGE_SECRETS}" try
+  [[ -f "$from/new.yaml" ]] || die "no secrets file in ${from}"
+  for ((try = 1; try <= CHANGE_TRIES; try++)); do
+    _change_newest
+    [[ -f "${QUARANTINE_REPO}/${file}" ]] || die "there is no ${file}"
+    _change_secrets_new "$from/new.yaml" "${QUARANTINE_REPO}/${file}" || { log "git already has these secrets"; return 0; }
+    cat "$from/new.yaml" > "${QUARANTINE_REPO}/${file}"
+    if _change_push "Save the secrets that ${env} generated" "$file"; then log "saved the secrets of ${env}"; return 0; fi
+    warn "could not push (try ${try}); looking at what is there now"
+  done
+  die "could not write to the repository. If its main branch is protected, let GitHub Actions push to it"
+}
+
+# --- what a deploy would bring -------------------------------------------------
+
+change_pending() {
+  local ref=refs/quarantine/pending list
+  # A ref of its own: a deploy may be fetching origin/main right now.
+  git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" fetch --quiet --no-write-fetch-head --refmap= origin "+refs/heads/main:${ref}" \
+    || die "could not ask the repository what is new"
+  list="$(git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" log --first-parent -n 51 --format='%H %s' "HEAD..${ref}")" || die "could not read the commits"
+  BASE="$(git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" rev-parse HEAD)" \
+  TIP="$(git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" rev-parse "$ref")" LIST="$list" yq -n -o json -I0 '
+    (strenv(LIST) | split("\n") | map(select(. != ""))) as $all
+    | {"base": strenv(BASE), "head": strenv(TIP), "more": ($all | length > 50),
+       "commits": ($all | .[0:50] | map({"sha": sub(" .*", ""), "title": (sub("^[0-9a-f]+ ", "") | .[0:200])}))}'
+}

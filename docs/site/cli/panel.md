@@ -30,7 +30,11 @@ quarantine panel list
 |---|---|
 | `view` (default) | see the server's state, its people and their roles |
 | `people` | also add, invite and remove people, change their roles, and switch public sign-up |
-| `manage` | make every change it knows, also ones that later releases add |
+| `manage` | also turn apps on and off and change their version, and later whatever new releases add |
+
+`manage` also lets your GitHub App start deploys here. With the levels below
+it, only a person can, also on a server that never joined a panel. An app
+that merges a pull request deploys like anyone who merges.
 
 It counts for every panel this server has joined. Some things are refused at
 every level: see [What the panel may do](../guides/panel.md#what-the-panel-may-do-on-a-server).

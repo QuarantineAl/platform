@@ -138,6 +138,17 @@ jobs:
     with:
       environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
       ref: ${{ github.sha }}
+      saves-secrets: true
+
+  # Commits the passwords the server made for a new app, encrypted.
+  secrets:
+    needs: deploy
+    if: ${{ !cancelled() && needs.deploy.outputs.unsaved == 'true' }}
+    permissions:
+      contents: write
+    uses: QuarantineAl/platform/.github/workflows/save-secrets.yml@v1.30.0
+    with:
+      environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
 ```
 
 A merge to `main` deploys dev; deploy prod by hand:
