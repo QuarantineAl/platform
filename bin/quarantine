@@ -43,6 +43,8 @@ source "${QUARANTINE_HOME}/lib/common.sh"
 source "${QUARANTINE_HOME}/lib/catalog.sh"
 # shellcheck source=../lib/envfile.sh
 source "${QUARANTINE_HOME}/lib/envfile.sh"
+# shellcheck source=../lib/settings.sh
+source "${QUARANTINE_HOME}/lib/settings.sh"
 # shellcheck source=../lib/appenv.sh
 source "${QUARANTINE_HOME}/lib/appenv.sh"
 # shellcheck source=../lib/extensions.sh

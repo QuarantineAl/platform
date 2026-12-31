@@ -26,7 +26,7 @@ fresh() {
   n=$((n + 1)); w="$base/w$n"; mkdir -p "$w/laptop/environments/dev" "$w/panel"
   g init "$w/laptop"
   printf 'schema: 1\n' > "$w/laptop/quarantine.yaml"
-  printf 'apps:\n  - name: shop\n    compose_path: shop.yaml\n' > "$w/laptop/catalog.org.yaml"
+  printf 'apps:\n  - name: shop\n    compose_path: shop.yaml\n    settings:\n      - {env: SHOP_NAME, title: Name, type: text}\n      - {env: SHOP_KEY, title: Key, type: secret}\n' > "$w/laptop/catalog.org.yaml"
   printf 'services:\n  shop:\n    image: busybox\n    profiles: [shop]\n' > "$w/laptop/shop.yaml"
   printf '# ours\napps:\n  - name: shop\n    version: dev\n  - name: n8n # automations\n' > "$w/laptop/environments/dev/manifest.yaml"
   printf 'ORG_NAME=QualiSoft\n' > "$w/laptop/environments/dev/settings.env"
@@ -164,6 +164,61 @@ test_change_write_switches() {
   write on uptime-kuma --change-id 'x
 y' >/dev/null && fail "an id that is none"
   assert_contains "$(said)" "id of the change" "says so"
+}
+
+data() { printf '{"values":{%s}}' "$1"; }
+test_change_allow_set() {
+  local out
+  fresh
+  out="$(allow set postgres --data "$(data '"POSTGRES_MAX_CONNECTIONS":"300","POSTGRES_MEM_LIMIT":null')")" || fail "$out"
+  out="$(allow set shop --data "$(data '"SHOP_NAME":"Our shop"')")" || fail "your own app has settings too: $out"
+  local app body says
+  while IFS='|' read -r app body says; do
+    out="$(allow set "$app" --data "$body")" && fail "$app $body must be refused"
+    assert_contains "$out" "$says" "$app $body"
+  done <<'T'
+postgres|{"values":{"POSTGRES_MAX_CONNECTIONS":"5000"}}|the highest is 1000
+postgres|{"values":{"POSTGRES_ZITADEL_CONNECTION_LIMIT":"3"}}|can't be changed from a panel
+postgres|{"values":{"SHOP_NAME":"x"}}|can't be changed from a panel
+shop|{"values":{"SHOP_NAME":"${POSTGRES_ADMIN_PASSWORD}"}}|can't contain
+shop|{"values":{"SHOP_KEY":"x"}}|is a secret
+shop|{"values":{"SHOP_NAME":5}}|can't be read
+shop|{"values":{}}|can't be read
+shop|{"values":{"SHOP_NAME":"a"},"x":1}|can't be read
+shop|not json|can't be read
+shop||can't be read
+n8n|{"values":{"N8N_X":"a"}}|can't be changed from a panel
+T
+  allow set shop --version 1 --data "$(data '"SHOP_NAME":"a"')" >/dev/null && fail "it takes no version"
+  echo people > "$w/panel/access"
+  allow set shop --data "$(data '"SHOP_NAME":"a"')" >/dev/null && fail "it needs manage"
+}
+
+test_change_write_set() {
+  local before f=environments/dev/settings.env
+  fresh
+  push sh -c 'printf "# our name\nORG_NAME=QualiSoft\n# more, for the shop\nPOSTGRES_MAX_CONNECTIONS=200\n" > '"$w/laptop/$f"
+  write set postgres --change-id "$ID" --data "$(data '"POSTGRES_MAX_CONNECTIONS":"300","POSTGRES_MEM_LIMIT":"2GB"')" >/dev/null || fail "$(said)"
+  assert_eq $'# our name\nORG_NAME=QualiSoft\n# more, for the shop\nPOSTGRES_MAX_CONNECTIONS=300\nPOSTGRES_MEM_LIMIT=2GB' "$(main $f)" "both in one commit, the rest as it was"
+  assert_eq "Change the settings of postgres on dev" "$(subject)" "the commit"
+  before="$(tip)"
+  assert_eq "$before" "$(write set postgres --data "$(data '"POSTGRES_MAX_CONNECTIONS":"300"')")" "again: nothing to do"
+  write set postgres --data "$(data '"POSTGRES_MAX_CONNECTIONS":null,"POSTGRES_MEM_LIMIT":null')" >/dev/null || fail "back: $(said)"
+  assert_eq $'# our name\nORG_NAME=QualiSoft\n# more, for the shop' "$(main $f)" "the default: no line"
+  write set shop --data "$(data '"SHOP_NAME":"a=b; c & d"')" >/dev/null || fail "text: $(said)"
+  assert_contains "$(main $f)" "SHOP_NAME=a=b; c & d" "as it was typed"
+  write set signoz --data "$(data '"traefik_logs":"true"')" >/dev/null || fail "in the manifest: $(said)"
+  assert_eq true "$(main $M | yq .traefik_logs)" "a switch of the manifest"
+  assert_contains "$(main $M)" "# automations" "its comments stay"
+  write set signoz --data "$(data '"traefik_logs":null')" >/dev/null || fail "and back: $(said)"
+  assert_eq null "$(main $M | yq .traefik_logs)" "gone again"
+  before="$(tip)"
+  write set postgres --data "$(data '"POSTGRES_SHARED_BUFFERS":"900MB"')" >/dev/null && fail "a cache as big as the memory"
+  assert_contains "$(said)" "half of its memory limit" "says why"
+  assert_eq "$before" "$(tip)" "nothing was written"
+  # It was allowed, but main doesn't declare it any more.
+  push sed -i.bak '/settings:/,$d' "$w/laptop/catalog.org.yaml"
+  write set shop --data "$(data '"SHOP_NAME":"b"')" >/dev/null && fail "main decides"
 }
 
 test_change_write_with_others() {

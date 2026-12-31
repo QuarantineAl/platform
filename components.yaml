@@ -9,6 +9,9 @@
 #   wanted          "always", or the manifest.yaml key that turns it on.
 #   subdomain       optional: its web page is <subdomain>.<domain>.
 #   needs           optional: the components it cannot run without.
+#   settings        optional: as in catalog.yaml. `manifest:` instead of `env:`
+#                   names a key of manifest.yaml, true or false. The defaults
+#                   come from defaults.env.
 components:
   - name: traefik
     title: Traefik
@@ -16,12 +19,68 @@ components:
     category: entry
     compose_paths: [infra/edge/traefik/compose.yaml]
     wanted: always
+    settings:
+      - env: TRAEFIK_LOG_LEVEL
+        title: What it writes to its log
+        help: Debug writes a lot. Turn it on only while you look for something.
+        type: choice
+        options:
+          - {value: ERROR, title: Only errors}
+          - {value: WARN, title: Errors and warnings}
+          - {value: INFO, title: Normal}
+          - {value: DEBUG, title: Everything (debug)}
+        restarts: true
+      - env: TRAEFIK_MEM_LIMIT
+        title: Memory limit
+        help: Above this it is stopped and starts again.
+        type: size
+        min: 128MB
+        max: 8GB
+        restarts: true
   - name: postgres
     title: Postgres
     summary: The database your apps share.
     category: shared
     compose_paths: [infra/data/postgres/compose.yaml]
     wanted: always
+    settings:
+      - env: POSTGRES_MAX_CONNECTIONS
+        title: Connections, all apps together
+        help: Each one needs some memory, so raise the memory limit too.
+        type: number
+        min: 50
+        max: 1000
+        restarts: true
+      - env: POSTGRES_APP_CONNECTION_LIMIT
+        title: Connections for one app
+        help: Apps that ask for another number in the catalog keep theirs.
+        type: number
+        min: 5
+        max: 200
+      - env: POSTGRES_APP_STATEMENT_TIMEOUT
+        title: Longest time for one query
+        help: After this it is stopped, so that it can't slow down the other apps.
+        type: choice
+        options:
+          - {value: 10s, title: 10 seconds}
+          - {value: 30s, title: 30 seconds}
+          - {value: 1min, title: 1 minute}
+          - {value: 5min, title: 5 minutes}
+          - {value: 0, title: No limit}
+      - env: POSTGRES_MEM_LIMIT
+        title: Memory limit
+        help: Above this it is stopped and starts again.
+        type: size
+        min: 512MB
+        max: 256GB
+        restarts: true
+      - env: POSTGRES_SHARED_BUFFERS
+        title: Memory for its cache
+        help: About a quarter of the memory limit, and never more than half.
+        type: size
+        min: 128MB
+        max: 64GB
+        restarts: true
   - name: zitadel
     title: Zitadel
     summary: Sign-in, people and roles.
@@ -30,6 +89,20 @@ components:
     wanted: always
     subdomain: auth
     needs: [postgres]
+    settings:
+      - env: ZITADEL_MEM_LIMIT
+        title: Memory limit
+        help: Above this it is stopped and starts again.
+        type: size
+        min: 512MB
+        max: 16GB
+        restarts: true
+      - env: ZITADEL_LOGIN_MEM_LIMIT
+        title: Memory limit of the login page
+        type: size
+        min: 512MB
+        max: 16GB
+        restarts: true
   - name: signoz
     title: SigNoz
     summary: Logs, traces and alerts.
@@ -39,6 +112,12 @@ components:
       - infra/observability/signoz/compose.yaml
     wanted: observability
     subdomain: observability
+    settings:
+      - manifest: traefik_logs
+        title: Keep a line for every web request
+        help: Who opened which address, and when. Saving restarts Traefik, so every site is gone for a few seconds.
+        type: switch
+        default: false
   - name: vpn
     title: VPN
     summary: A private way in for your devices.

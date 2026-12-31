@@ -25,6 +25,21 @@
 #   compose_path  path to the compose fragment, relative to repo root.
 #   subdomain     the Traefik Host() label prefix; full host is
 #                 <subdomain>.${DOMAIN}.
+#   settings      optional: what a person may change on the web panel. Only
+#                 what is on this list, so think about each one: whoever can
+#                 change it could be someone who broke into the panel. Never
+#                 list an address the app sends a password to. Each entry:
+#                   env       the variable, saved in
+#                             environments/<env>/settings.env
+#                   title, help
+#                             what the page calls it, and one sentence more
+#                   type      text, number, size (512MB, 2GB), choice, switch
+#                             (true or false) or secret
+#                   default   what the app uses without it; the same as in its
+#                             compose file
+#                   min, max  for number and size
+#                   options   for choice: values, or {value, title}
+#                   restarts  true when saving interrupts people
 #   needs_db      if true, `provisioners/postgres.sh` creates a database +
 #                 role named after `name` (hyphens -> underscores) before
 #                 the app starts. Nothing is injected: no DATABASE_URL_<APP>.
@@ -402,6 +417,17 @@ apps:
     # The panel's pool holds 5; its migrations use the same pool.
     db_connection_limit: 8
     needs_oidc: true
+    settings:
+      - env: PANEL_ORG_TITLE
+        title: Name of your organization
+        help: Shown at the top of every page. Empty means the domain.
+        type: text
+        restarts: true
+      - env: PANEL_ORG_LOGO_URL
+        title: Address of your logo
+        help: It must begin with https://. Empty means no logo.
+        type: text
+        restarts: true
     # For people: `quarantine user grant <email> panel panel:admin`.
     zitadel_roles:
       - "panel:admin"

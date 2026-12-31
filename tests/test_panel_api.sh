@@ -49,6 +49,21 @@ test_panel_api_failures() {
   assert_contains "$out" "no config at" "the journal says why"
 }
 
+test_panel_api_settings() {
+  fresh
+  local out bad
+  printf 'POSTGRES_MAX_CONNECTIONS=200\n' > "$repo/environments/dev/settings.env"
+  out="$(api '{"op":"settings.get","args":{"app":"postgres"}}')"
+  one_line "$out" settings
+  assert_eq "POSTGRES_MAX_CONNECTIONS 200 100" "$(field "$out" '.result.settings[0] | .key + " " + .value + " " + .default')" "what is set, and the default"
+  assert_eq null "$(field "$out" '.result.settings[1].value')" "not set"
+  for bad in '{}' '{"app":"../x"}' '{"app":5}'; do
+    assert_eq bad_request "$(field "$(api "{\"op\":\"settings.get\",\"args\":$bad}")" .code)" "$bad"
+  done
+  assert_eq internal "$(field "$(api '{"op":"settings.get","args":{"app":"nothere"}}')" .code)" "an app nobody knows"
+  rm "$repo/environments/dev/settings.env"
+}
+
 test_panel_api_in_container() {
   fresh
   local sub out
