@@ -15,6 +15,17 @@ pub="$(age-keygen -y "$QUARANTINE_KEYS_DIR/age-dev.txt")"; thief="$(age-keygen -
 A=environments/dev/apps/shop.sops.env
 encrypt() { sops --config "$1/.sops.yaml" -e --input-type "$3" --output-type "$3" --filename-override "$2" /dev/stdin; }
 
+# The platform with a pretended Zitadel, for machine users.
+core="$base/core"; mkdir "$core"
+( cd "$root" && cp -R ./*.yaml ./*.env VERSION bin lib infra apps "$core/" ); mkdir -p "$core/provisioners" "$core/tests"; cp -R "$root/tests/fixtures" "$core/tests/"
+cat > "$core/provisioners/zitadel.sh" <<'FAKE'
+#!/usr/bin/env bash
+echo "$1 $(cat)" >> "$ASKED"
+if [[ "$1" == machine-drop ]]; then echo '{}'; exit 0; fi
+echo "${FAKE_OUT:-{\"user_id\":\"77\",\"secret\":\"hunter2-\$x-0123456789\"\}}"; exit "${FAKE_EXIT:-0}"
+FAKE
+chmod +x "$core/provisioners/zitadel.sh"; export ASKED="$base/asked"
+
 n=0
 fresh() {
   n=$((n + 1)); w="$base/w$n"; l="$w/laptop"; mkdir -p "$l/environments/dev" "$w/panel"
@@ -163,6 +174,89 @@ test_write_refuses() {
   prepare "$d" >/dev/null || fail prepare; f="$w/new/app.sops.env"; cp "$f" "$w/good"
   sed -i.bak "s/^\\(sops_age__list_0__map_recipient=\\).*/\\1$thief/" "$f"; no "a first one for someone else" "for someone else"
   { cat "$w/good"; echo sops_pgp__list_0__map_fp=x; } > "$f"; no "a first one with another kind of key" "something else"
+}
+
+# --- machine users -------------------------------------------------------------
+S=environments/dev/secrets.sops.yaml
+BOT='{"name":"report-bot","app":"n8n","role":"n8n:access"}'
+machine() { rm -rf "$w/new"; : > "$ASKED"; "$core/bin/quarantine" change prepare machine-add "${APP:-shop}" "$w/new" --data "${1:-$BOT}" 2>&1; }
+wmachine() { ID=00000077-7f0a-4c1e-9d55-0123456789ab; QUARANTINE_CONFIG_FILE=/nonexistent QUARANTINE_KEYS_DIR=/nonexistent GITHUB_ACTIONS=true "$core/bin/quarantine" change write --org "$w/ci" --env dev --change-id "$ID" --prepared "$w/new" --data "${1:-$BOT}" machine-add "${APP:-shop}" 2>"$base/err"; }
+opened() { main "$S" > "$base/now.yaml"; SOPS_AGE_KEY_FILE="$QUARANTINE_KEYS_DIR/age-dev.txt" sops -d "$base/now.yaml"; }
+
+test_machine() {
+  local out before
+  fresh with_file; before="$(cat "$w/org/$S" "$w/org/$A")"
+  out="$(change allow machine-add shop --asked-at "$(date +%s)" --data "$BOT")" || fail "allowed: $out"
+  out="$(machine)" || fail "prepare: $out"
+  [[ "$out" != *hunter2* ]] || fail "the password is printed"
+  assert_eq "$before" "$(cat "$w/org/$S" "$w/org/$A")" "the server's own files are left alone"
+  wmachine >/dev/null || fail "$(said)"
+  assert_eq $'a: 1\nmachines:\n    report-bot:\n        client_secret: hunter2-$x-0123456789' "$(opened)" "where quarantine machine show looks"
+  assert_eq $'# ours\nSHOP_KEY=old\nOTHER=stays $X\nMACHINE_CLIENT_ID_REPORT_BOT=report-bot\nMACHINE_CLIENT_SECRET_REPORT_BOT=hunter2-$x-0123456789' "$(decrypted)" "and in the app's file"
+  assert_eq "Add the machine user report-bot on dev" "$(git -C "$w/origin.git" log -1 --format=%s main)" "the commit"
+  before="$(tip)"; wmachine >/dev/null || fail "again: $(said)"; assert_eq "$before" "$(tip)" "again: nothing to do"
+  g -C "$w/org" pull
+  assert_eq '{"ok":true,"result":{"machines":[],"users":["shop"]}}' "$(FAKE_OUT='{"machines":[]}' bash -c "printf '%s\n' '{\"op\":\"machine.list\",\"args\":{}}' | '$core/bin/quarantine' panel api 2>/dev/null")" "who can use one"
+
+  # Made again after it was removed: a new password in the same places.
+  FAKE_OUT='{"user_id":"78","secret":"another-0123456789"}' machine >/dev/null || fail prepare
+  wmachine >/dev/null || fail "$(said)"
+  assert_contains "$(opened)" "another-0123456789" "the new password"
+  assert_eq 1 "$(decrypted | grep -c MACHINE_CLIENT_SECRET_REPORT_BOT=another)" "in both"
+}
+
+test_machine_elsewhere() {
+  fresh
+  APP=zitadel machine >/dev/null || fail prepare
+  APP=zitadel wmachine >/dev/null || fail "$(said)"
+  assert_contains "$(opened)" "report-bot" "saved for quarantine machine show"
+  main environments/dev/apps/zitadel.sops.env >/dev/null 2>&1 && fail "no app's file"
+  # An app without a file yet.
+  machine '{"name":"b2","app":"n8n","role":"n8n:access"}' >/dev/null || fail prepare
+  wmachine '{"name":"b2","app":"n8n","role":"n8n:access"}' >/dev/null || fail "$(said)"
+  assert_eq $'MACHINE_CLIENT_ID_B2=b2\nMACHINE_CLIENT_SECRET_B2=hunter2-$x-0123456789' "$(decrypted)" "a new file"
+}
+
+test_machine_refused() {
+  local out before f
+  fresh with_file; before="$(tip)"
+  no() { # <why> <expected words> [data]
+    out="$(machine "${3:-$BOT}")" && fail "$1 must be refused"
+    assert_contains "$out" "$2" "$1"
+    [[ ! -e "$w/new/secrets.sops.yaml" && ! -e "$w/new/app.sops.env" ]] || fail "$1: left something"
+  }
+  no "a line break in the name" "can't be read" '{"name":"bot\n","app":"n8n","role":"n8n:access"}'
+  no "a bad name" "small letters" '{"name":"Bot","app":"n8n","role":"n8n:access"}'
+  no "the panel's admin" "can't be an admin" '{"name":"bot","app":"panel","role":"panel:admin"}'
+  no "more" "can't be read" '{"name":"bot","app":"n8n","role":"x","y":"z"}'
+  APP=postgres no "a part of the platform" "would not get the password"
+  APP=n8n no "an app that is off" "would not get the password"
+  assert_eq "" "$(cat "$ASKED")" "Zitadel was not asked"
+  FAKE_EXIT=3 FAKE_OUT='{"code":"exists"}' no "a name that is taken" "Remove it first"
+  FAKE_EXIT=3 FAKE_OUT='{"code":"unknown_role"}' no "a role that is gone" "n8n has no role n8n:access"
+  FAKE_EXIT=1 FAKE_OUT='x' no "Zitadel broke" "was not made"
+  FAKE_OUT='{"user_id":"78"}' no "no password" "deleted again"
+  assert_contains "$(cat "$ASKED")" 'machine-drop {"user_id":"78","name":"report-bot"}' "deleted"
+  push eval 'printf "MACHINE_CLIENT_ID_REPORT_BOT=report.bot\n" | encrypt "$l" "$A" dotenv > "$l/$A"'
+  no "another one's variable" "report.bot"; assert_eq "" "$(cat "$ASKED")" "before the account is made"
+
+  fresh with_file; before="$(tip)"
+  machine >/dev/null || fail prepare
+  cp -R "$w/new" "$w/good"
+  bad() { # <why> <expected words>
+    wmachine >/dev/null && fail "$1 must be refused"
+    assert_contains "$(said)" "$2" "$1"; assert_eq "$before" "$(tip)" "$1: nothing committed"
+    cp "$w/good"/* "$w/new/"
+  }
+  f="$w/new/secrets.sops.yaml"
+  sed -i.bak 's/client_secret: .*/client_secret: hunter2/' "$f"; bad "a plain password" "not encrypted"
+  # In two pieces: check-core-tree.sh takes the whole for a real one.
+  local other="ENC"'[AES256_GCM,data:x]'
+  sed -i.bak "s/^a: .*/a: $other/" "$f"; bad "another secret" "something else"
+  echo "b: $other" >> "$f"; bad "one more" "something else"
+  sed -i.bak "s/$pub/$thief/" "$f"; bad "another recipient" "someone else"
+  f="$w/new/app.sops.env"
+  sed -i.bak '/^OTHER=/d' "$f"; bad "the app's file" "something else"
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do [[ -n "${ONLY:-}" && "$t" != "$ONLY" ]] || "$t"; done

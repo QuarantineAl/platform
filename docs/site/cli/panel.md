@@ -30,7 +30,7 @@ quarantine panel list
 |---|---|
 | `view` (default) | see the server's state, its people and their roles |
 | `people` | also add, invite and remove people, change their roles, and switch public sign-up |
-| `manage` | also turn apps on and off and change their version, and later whatever new releases add |
+| `manage` | also turn apps on and off, change their version, settings and secrets, manage machine users, and later whatever new releases add |
 
 `manage` also lets your GitHub App start deploys here. With the levels below
 it, only a person can, also on a server that never joined a panel. An app

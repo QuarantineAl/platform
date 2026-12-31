@@ -47,10 +47,11 @@ settings_now() {
         ([$s | select(.manifest | not) | $lines[] | select(sub("=.*", "") == $s.key) | sub("^[^=]*=", "")])] | map(.[]) | .[0])})' <<<"$list"
 }
 
-# _setting_bytes <512MB> — as a number, in MB. Fails on anything else.
+# _setting_mb <512MB> — as a number, in MB. Fails on anything else. Also reads
+# 512m and 2g: the page never sends those, but undo puts back what was there.
 _setting_mb() {
-  [[ "$1" =~ ^([1-9][0-9]{0,6})(MB|GB)$ ]] || return 1
-  if [[ "${BASH_REMATCH[2]}" == GB ]]; then echo $(( BASH_REMATCH[1] * 1024 )); else echo "${BASH_REMATCH[1]}"; fi
+  [[ "$1" =~ ^([1-9][0-9]{0,6})([mMgG])[bB]?$ ]] || return 1
+  if [[ "${BASH_REMATCH[2]}" == [gG] ]]; then echo $(( BASH_REMATCH[1] * 1024 )); else echo "${BASH_REMATCH[1]}"; fi
 }
 _setting_less() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 < b + 0) }'; }
 
@@ -59,17 +60,17 @@ setting_misfit() {
   { read -r type; read -r min; read -r max; } < <(yq -p json -r '.type, .min, .max' <<<"$1")
   case "$type" in
     number)
-      [[ "$value" =~ ^(-?[1-9][0-9]{0,11}|0)(\.[0-9]{1,6})?$ ]] || { echo "this must be a number"; return; }
+      [[ "$value" =~ ^(-?[1-9][0-9]{0,11}|0)$ ]] || { echo "this must be a whole number"; return; }
       if [[ -n "$min" ]] && _setting_less "$value" "$min"; then echo "the lowest is ${min}"; return; fi
       if [[ -n "$max" ]] && _setting_less "$max" "$value"; then echo "the highest is ${max}"; fi ;;
     size)
-      # In capitals: Postgres reads only that.
       mb="$(_setting_mb "$value")" || { echo "this must be a size, such as 512MB or 2GB"; return; }
       if [[ -n "$min" ]] && (( mb < $(_setting_mb "$min") )); then echo "the lowest is ${min}"; return; fi
       if [[ -n "$max" ]] && (( mb > $(_setting_mb "$max") )); then echo "the highest is ${max}"; fi ;;
     choice)
-      # One by one in the shell: == in yq reads a * as "anything".
-      while IFS= read -r min; do [[ "$min" != "$value" ]] || return 0; done < <(yq -p json -r '.options[].value' <<<"$1")
+      # One by one in the shell: == in yq reads a * as "anything". Capitals or
+      # not: again for undo.
+      while IFS= read -r min; do [[ "${min,,}" != "${value,,}" ]] || return 0; done < <(yq -p json -r '.options[].value' <<<"$1")
       echo "this is not one of the choices" ;;
     switch) [[ "$value" == true || "$value" == false ]] || echo "this must be true or false" ;;
     text)

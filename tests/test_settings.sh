@@ -39,12 +39,13 @@ assert_eq "[]" "$(settings_of n8n)" "an app without any"
 one() { KEY="$1" yq -p json -o json -I0 '.[] | select(.key == strenv(KEY))' <<<"$list"; }
 fits() { local why; why="$(setting_misfit "$(one "$1")" "$2")"; [[ -z "$why" ]] || fail "$1 must take '$2': $why"; }
 misfits() { [[ -n "$(setting_misfit "$(one "$1")" "$2")" ]] || fail "$1 must refuse '$2'"; }
-for v in 1 1000 12.5; do fits SHOP_LIMIT "$v"; done
-for v in 0 1001 '' abc 1e3 007 '1 ' 0x10 '1;2' '-1' '${X}'; do misfits SHOP_LIMIT "$v"; done
-for v in 512MB 1GB 4GB 4096MB; do fits SHOP_SPACE "$v"; done
-for v in 511MB 5GB 1g 512m 0MB 1024 '' '1 GB' 1TB; do misfits SHOP_SPACE "$v"; done
-for v in 0 30s; do fits SHOP_MODE "$v"; done
-for v in 1 '' 30S '*' '3*'; do misfits SHOP_MODE "$v"; done
+for v in 1 1000; do fits SHOP_LIMIT "$v"; done
+for v in 0 1001 12.5 '' abc 1e3 007 '1 ' 0x10 '1;2' '-1' '${X}'; do misfits SHOP_LIMIT "$v"; done
+# 1g and 512m: written by hand before there was a page. An undo puts that back.
+for v in 512MB 1GB 4GB 4096MB 1g 512m 2G; do fits SHOP_SPACE "$v"; done
+for v in 511MB 5GB 511m 5g 0MB 1024 '' '1 GB' 1TB; do misfits SHOP_SPACE "$v"; done
+for v in 0 30s 30S; do fits SHOP_MODE "$v"; done
+for v in 1 '' 30X '*' '3*'; do misfits SHOP_MODE "$v"; done
 for v in true false; do fits SHOP_NEWS "$v"; done
 for v in yes 1 '' True; do misfits SHOP_NEWS "$v"; done
 for v in 'QualiSoft Ltd' 'a=b' true 007 'ë 😀' '' "$(printf 'a%.0s' {1..500})"; do fits SHOP_NAME "$v"; done

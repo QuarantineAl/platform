@@ -110,6 +110,10 @@ for f in "$wf"/change-component.yml "$wf"/save-secrets.yml "$wf"/deploy-platform
 done
 change="$wf/change-component.yml"
 assert_contains "$(yq '.jobs.allow.steps[0].run' "$change")" "scripts/install-deps.sh" "a new runner container has no tools yet"
+# The server may still run an older release, which doesn't know --data.
+yq '.jobs.allow.steps[0].run' "$change" | sed 's#bash /opt/[^ ]*#true#; s#/opt/[^ ]*/quarantine#echo#' > "$tmp/allow.sh"
+assert_eq "change allow --version  --asked-at 1 on n8n" "$(VERSION="" ASKED_AT=1 DATA="" ACTION=on APP=n8n bash "$tmp/allow.sh")" "nothing extra for a plain change"
+assert_eq 'change allow --version  --asked-at 1 --data {"a":"b c"} set n8n' "$(VERSION="" ASKED_AT=1 DATA='{"a":"b c"}' ACTION=set APP=n8n bash "$tmp/allow.sh")" "and the data when there is some"
 assert_eq "$either" "$(yq '.jobs.write.runs-on' "$change")" "the manifest is changed on GitHub's machine, or on the server"
 assert_eq "$either" "$(yq '.jobs.save.runs-on' "$wf/save-secrets.yml")" "and so are secrets saved"
 for f in "$change" "$wf/save-secrets.yml"; do
@@ -121,7 +125,7 @@ assert_eq "" "$(yq '.jobs[].steps[].run // "" | select(test("git clone") and (te
 assert_eq "allow" "$(yq '.jobs.write.needs' "$change")" "nothing is written before the server allows it"
 assert_eq "deploy" "$(yq '.jobs.stop.needs' "$change")" "nothing is stopped before it is deployed"
 assert_eq "\${{ inputs.action == 'off' && (inputs.app == 'signoz' || inputs.app == 'vpn') }}" "$(yq '.jobs.stop.if' "$change")" "only what a deploy leaves running"
-assert_eq "\${{ inputs.action == 'secret' }}" "$(yq '[.jobs[].steps[] | select((.with.name // "") == "prepared-*" or .name == "Prepare the secret") | .if] | unique | .[]' "$change")" "a secret is encrypted on the server, and only a secret"
+assert_eq "\${{ inputs.action == 'secret' || inputs.action == 'machine-add' }}" "$(yq '[.jobs[].steps[] | select((.with.name // "") == "prepared-*" or .name == "Prepare what is encrypted") | .if] | unique | .[]' "$change")" "what is secret is encrypted on the server, and only that"
 assert_eq '${{ inputs.data }} ${{ inputs.change_id }}' "$(yq '.jobs.write.env | .DATA + " " + .CHANGE_ID' "$change")" "the writing job gets the request's data"
 assert_eq "write deploy" "$(yq '[.jobs.deploy.needs, .jobs.save.needs] | join(" ")' "$change")" "then deploy, then save"
 assert_eq '${{ needs.write.outputs.commit }}' "$(yq '.jobs.deploy.with.ref' "$change")" "deploys the commit it made"

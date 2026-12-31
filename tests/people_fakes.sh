@@ -8,6 +8,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$root/tests/helpers.sh"
 # shellcheck source=../lib/people.sh
 source "$root/lib/people.sh"
+# shellcheck source=../lib/machines.sh
+source "$root/lib/machines.sh"
 
 calls="$HARNESS_TMP/calls"
 log() { echo "LOG $*" >&2; }
@@ -35,6 +37,9 @@ apps:
   n8n: {zitadel_project_id: 200}
   my-shop: {zitadel_project_id: "300", zitadel_org_id: "2"}
   listmonk: {zitadel_project_id: "400"}
+machines:
+  report-bot: {client_secret: hunter2}
+  empty-bot: {client_secret: CHANGEME}
 YAML
 
 # person <id> <email> <organization> [name] — one of Zitadel's users.
@@ -42,6 +47,8 @@ person() {
   ID="$1" EMAIL="$2" ORG="$3" NAME="${4:-Name $1}" yq -n -o json -I0 '{"userId": strenv(ID), "details": {"resourceOwner": strenv(ORG)}, "state": "USER_STATE_ACTIVE",
     "human": {"profile": {"displayName": strenv(NAME)}, "email": {"email": strenv(EMAIL), "isVerified": true}}}'
 }
+# machine <id> <name> [organization]
+machine() { printf '{"userId":"%s","username":"%s","details":{"resourceOwner":"%s"},"machine":{"name":"%s"}}' "$1" "$2" "${3:-1}" "$2"; }
 # grant <id> <user> <project> <organization> <role...>
 grant() {
   local id="$1" user="$2" project="$3" org="$4" keys
@@ -54,18 +61,23 @@ list() { local IFS=,; printf '%s' "$*"; }
 
 reset() {
   : > "$calls"
-  PEOPLE="$(person 11 ana@example.com 1)" SAME="" TOTAL="" GRANTS="" ADMINS="" SMTP='{"id":"s"}' BROKEN="" INVITE=ok
+  PEOPLE="$(person 11 ana@example.com 1)" SAME="" TOTAL="" GRANTS="" ADMINS="" SMTP='{"id":"s"}' BROKEN="" INVITE=ok MACHINES="" SECRET=0123456789abcdef-XYZ
 }
 _fake_answer() {
   local method="$1" path="$2" body="$3" n
   [[ -z "$BROKEN" || "$path" != *$BROKEN* ]] || { echo '{"message":"broken"}'; return 1; }
   case "$method $path" in
     "POST /v2/users")
+      if [[ "$body" == *TYPE_MACHINE* ]]; then
+        # shellcheck disable=SC2016
+        ONLY="$(yq -p json '.queries[1].userNameQuery.userName // ""' <<<"$body")" yq -p json -o json -I0 '{"result": map(select(strenv(ONLY) == "" or .username == strenv(ONLY)))}' <<<"[$MACHINES]"
+        return
+      fi
       if [[ "$body" == *EQUALS_IGNORE_CASE* && -n "$SAME" ]]; then PEOPLE="$SAME"; fi
       n="$(yq -p json length <<<"[$PEOPLE]")"
       printf '{"details":{"totalResult":"%s"},"result":[%s]}\n' "${TOTAL:-$n}" "$PEOPLE" ;;
     *ListAuthorizations) printf '{"authorizations":[%s]}\n' "$GRANTS" ;;
-    *ListAdministrators) printf '{"administrators":[%s]}\n' "$ADMINS" ;;
+    *ListAdministrators) IDS="$body" yq -p json -o json -I0 '((strenv(IDS) | @jsond) | .filters[0].inUserIdsFilter.ids) as $ids | {"administrators": map(select(.user.id as $id | $ids | contains([$id])))}' <<<"[$ADMINS]" ;;
     *ListProjectRoles)
       case "$body" in
         *'"100"'*) echo '{"projectRoles":[{"key":"panel:admin","displayName":"panel:admin"}]}' ;;
@@ -75,6 +87,8 @@ _fake_answer() {
       esac ;;
     "POST /admin/v1/smtp/_search") printf '{"result":[%s]}\n' "$SMTP" ;;
     "POST /v2/users/human") echo '{"userId":"99","emailCode":"ABC123"}' ;;
+    "POST /v2/users/new") echo '{"id":"77"}' ;;
+    */secret) printf '{"clientSecret":"%s"}\n' "$SECRET" ;;
     */invite_code)
       case "$INVITE" in
         ok) echo '{}' ;;
@@ -98,4 +112,4 @@ errors="$HARNESS_TMP/errors"
 ask() { ( set -euo pipefail; "$@" ) 2>"$errors"; }
 field() { yq -p json "$2" <<<"$1"; }
 # The requests that change something.
-changes() { grep -E '^(PUT|DELETE) |^POST (/v2/users/human|/v2/users/[0-9]|/management)' "$calls" || true; }
+changes() { grep -E '^(PUT|DELETE) |^POST (/v2/users/human|/v2/users/new|/v2/users/[0-9]|/management)' "$calls" || true; }

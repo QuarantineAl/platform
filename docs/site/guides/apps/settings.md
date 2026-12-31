@@ -42,7 +42,7 @@ apps:
 |---|---|
 | `env` | The variable. Start it with your app's name: all apps share one file. |
 | `title`, `help` | What the page calls it, and one sentence more. `help` is optional. |
-| `type` | `text`, `number`, `size` (`512MB`, `2GB`), `choice`, `switch` (`true` or `false`), or [`secret`](#secrets) |
+| `type` | `text`, `number` (whole numbers), `size` (`512MB`, `2GB`), `choice`, `switch` (`true` or `false`), or [`secret`](#secrets) |
 | `default` | What the app uses without it. Write the same value as in the compose file. |
 | `min`, `max` | For `number` and `size`. |
 | `options` | For `choice`: values, or `{value: 30s, title: 30 seconds}`. |

@@ -224,8 +224,8 @@ panel_list() {
 
 PANEL_API_MAX=65536
 # What this server can do for a panel; `quarantine status --json` reports it.
-PANEL_READS="status people.list people.apps signup.get deploy.pending settings.get"
-PANEL_CHANGES="person.add person.invite person.grant person.revoke person.remove signup.set"
+PANEL_READS="status people.list people.apps signup.get deploy.pending settings.get machine.list"
+PANEL_CHANGES="person.add person.invite person.grant person.revoke person.remove signup.set machine.grant machine.revoke machine.remove"
 
 panel_operations() {
   LIST="${PANEL_READS} ${PANEL_CHANGES}" yq -n -o json -I0 'strenv(LIST) | split(" ")'
@@ -242,10 +242,11 @@ _panel_args_ok() {
   local email='(.email | (type == "!!str" and test("^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\.[A-Za-z]{2,}$")))'
   local person="(.user_id | (type == \"!!str\" and test(\"^[0-9]{1,30}\$\"))) and ${email}"
   local role='((.app | (type == "!!str" and test("^[a-z][a-z0-9-]{0,62}$"))) and (.role | (type == "!!str" and test("^[A-Za-z0-9._:-]{1,100}$"))))'
+  local machine='(.user_id | (type == "!!str" and test("^[0-9]{1,30}$"))) and (.name | (type == "!!str" and test("^[A-Za-z0-9._-]{1,200}$")))'
   local text='type == "!!str" and (test("[[:cntrl:]]") | not)'
   local expr
   case "$1" in
-    people.apps|signup.get|deploy.pending) return 0 ;;
+    people.apps|signup.get|deploy.pending|machine.list) return 0 ;;
     settings.get) expr='.app | (type == "!!str" and test("^[a-z][a-z0-9-]{0,62}$"))' ;;
     people.list) expr="(.group == \"team\" or .group == \"apps\") and (.search | (${text} and test(\"^.{0,100}\$\")))
       and (.offset | (type == \"!!int\" and . >= 0 and . <= 1000000)) and (.limit | (type == \"!!int\" and . >= 1 and . <= 50))" ;;
@@ -253,6 +254,8 @@ _panel_args_ok() {
       and (.roles | (type == \"!!seq\" and length <= 10 and all_c(${role})))" ;;
     person.invite|person.remove) expr="$person" ;;
     person.grant|person.revoke) expr="${person} and ${role}" ;;
+    machine.remove) expr="$machine" ;;
+    machine.grant|machine.revoke) expr="${machine} and ${role}" ;;
     signup.set) expr='(.open | type) == "!!bool"' ;;
     *) return 1 ;;
   esac
@@ -282,6 +285,7 @@ _panel_read() {
       _panel_ask people-list "$(yq -p json '.args.search' <<<"$req")" "${page[@]}" ;;
     people.apps) _panel_ask people-apps "" ;;
     signup.get) _panel_ask people-signup "" ;;
+    machine.list) _panel_machines ;;
     settings.get)
       if reply="$(_panel_settings "$(yq -p json '.args.app' <<<"$req")")" && [[ -n "$reply" ]]; then printf '{"ok":true,"result":%s}' "$reply"
       else _panel_api_error internal "could not read the settings"; fi ;;
@@ -330,6 +334,8 @@ _panel_change() {
   level="$(panel_level)" || level=view
   [[ "$level" == people || "$level" == manage ]] \
     || { _panel_api_error not_allowed "this server lets panels only look"; return; }
+  [[ "$op" != machine.* || "$level" == manage ]] \
+    || { _panel_api_error not_allowed "this server doesn't let panels change machine users"; return; }
 
   ( umask 077; mkdir -p "$dir" ) || { _panel_api_error internal "could not write to ${dir}"; return; }
   find "$dir" -type f -mmin +1440 -delete
@@ -352,6 +358,8 @@ _panel_change() {
   case "$op" in
     person.*) reply="$(_panel_ask "person-${op#person.}" "$(yq -p json -o json -I0 '.args' <<<"$req")")" ;;
     signup.set) reply="$(_panel_signup_set "$req")" ;;
+    machine.*) reply="$(_panel_ask "$(case "$op" in *.grant) echo machine-role-add ;; *.revoke) echo machine-role-take ;; *) echo machine-drop ;; esac)" \
+      "$(yq -p json -o json -I0 '.args' <<<"$req")")" ;;
   esac
   # It broke off, maybe after Zitadel did it: nobody can say "not done".
   if [[ -z "$reply" || "$reply" == *'"code":"internal"'* ]]; then
@@ -366,10 +374,20 @@ _panel_change() {
 # change starts and one with how it ended, also for a refused one. The server can't check who asked for it.
 _panel_log_change() {
   local line
-  line="$(OP="$1" REPLY="$3" yq -p json '"panel change: " + strenv(OP) + " " + ([.args.email, .args.app, .args.role, .args.open, ((.args.roles // [])[] | .role)] | map(select(. != null) | tostring) | join(" "))
+  line="$(OP="$1" REPLY="$3" yq -p json '"panel change: " + strenv(OP) + " " + ([.args.email, .args.name, .args.app, .args.role, .args.open, ((.args.roles // [])[] | .role)] | map(select(. != null) | tostring) | join(" "))
     + ": " + ((strenv(REPLY) | @jsond) as $r | ({"true": "done", "false": ($r.code // "?")} | .[$r.ok | tostring]))
     + " (asked by " + (.actor | tostring) + ", as the panel says)"' <<<"$2" 2>/dev/null)" || line="panel change: ${1}: could not be described"
   log "$(printf '%s' "$line" | tr -d '[:cntrl:]' | cut -c1-1000)"
+}
+
+# The machine users, and the apps that can get a new one's password: those
+# that are on here and load their own secrets file.
+_panel_machines() {
+  local reply users
+  reply="$(_panel_ask machine-people "")"
+  [[ "$reply" == '{"ok":true'* ]] || { printf '%s' "$reply"; return; }
+  users="$(change_machine_users)" || { _panel_api_error internal "could not read the apps"; return; }
+  USERS="$users" yq -p json -o json -I0 '.result.users = (strenv(USERS) | split(" ") | map(select(. != "")))' <<<"$reply"
 }
 
 # _panel_settings <app> — what can be set, and which secrets have a value.
