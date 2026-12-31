@@ -1,6 +1,6 @@
 # Panel stage 5: setting up a new organization
 
-Date: 2026-12-31. Status: waiting for the owner's approval.
+Date: 2026-12-31. Status: approved by the owner on 2026-12-31.
 Part of [the panel's design](2026-12-30-panel-design.md). The rules of
 [stage 3](2026-12-30-panel-stage-3-components-design.md) and
 [stage 4](2026-12-31-panel-stage-4-settings-design.md) apply here too.
