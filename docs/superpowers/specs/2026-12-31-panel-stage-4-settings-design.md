@@ -1,6 +1,6 @@
 # Panel stage 4: settings, secrets, machine users, SigNoz and the VPN
 
-Date: 2026-12-31. Status: waiting for the owner's approval; nothing is built.
+Date: 2026-12-31. Status: approved by the owner on 2026-12-31.
 Part of [the panel's design](2026-12-30-panel-design.md). It uses the way into
 git from [stage 3](2026-12-30-panel-stage-3-components-design.md), and all of
 that stage's rules apply here too.
