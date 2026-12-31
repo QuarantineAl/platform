@@ -5,6 +5,31 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.32.0
+
+### Added
+
+- `writes-on-server: true` for `change-component.yml` and `save-secrets.yml`:
+  the jobs that write to your repository then run on your own servers and use
+  no GitHub minutes. It is off by default, because it lets a server hold a
+  token that can write there. See
+  [Write to git from your own servers](docs/site/guides/panel.md#write-to-git-from-your-own-servers)
+  (#129).
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+- Changing an app from the panel and saving generated secrets failed when
+  `quarantine.yaml` has no `core.source`, which is the usual case (#129).
+
+### Do this by hand
+
+- If you use `change.yml` or the `secrets` job, move their `uses:` lines to
+  this release. With 1.31.0 they can't work.
+
 ## 1.31.0
 
 ### Added

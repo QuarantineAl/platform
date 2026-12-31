@@ -23,7 +23,8 @@ for f in "$wf"/*.yml "$wf"/*.yaml; do
   assert_eq "" "$hits" "$name runs no git command that moves a checkout"
 
   # Generic: no organization of ours in a core file.
-  if grep -qi 'quarantineal' "$f"; then
+  # The one address that is right for everyone: where the platform comes from.
+  if grep -vF "github.com/QuarantineAl/platform.git" "$f" | grep -qi 'quarantineal'; then
     fail "$name names a specific organization"
   fi
 
@@ -97,20 +98,52 @@ for name in deploy-app pr-sandbox-up; do
 done
 
 # change-component and save-secrets hold a token that can write to the
-# repository. Only GitHub's own machines may get it: a server can register
-# runners under any name.
+# repository. Only GitHub's own machines get it, unless an organization chose
+# its servers.
+either="\${{ inputs.writes-on-server && fromJSON(format('[\"self-hosted\",\"quarantine-{0}\"]', inputs.environment)) || 'ubuntu-latest' }}"
 for f in "$wf"/change-component.yml "$wf"/save-secrets.yml "$wf"/deploy-platform.yml; do
   name="$(basename "$f")"
-  assert_eq "" "$(yq '.jobs[] | select(.runs-on != null and .runs-on != "ubuntu-latest" and .permissions.contents == "write") | key' "$f")" "$name: no server job may write to the repository"
+  assert_eq "" "$(EITHER="$either" yq '.jobs[] | select(.runs-on != null and .runs-on != strenv(EITHER) and .permissions.contents == "write") | key' "$f")" "$name: no server job may write to the repository"
   assert_eq "" "$(yq '.jobs[].steps[].run // "" | select(test("\\$\\{\\{ *(inputs|github|needs)"))' "$f")" "$name: values reach a script through env, never pasted into it"
   [[ "$(yq '.permissions // {} | .contents' "$f")" =~ ^(read|null)$ ]] || fail "$name: may write by default"
 done
 change="$wf/change-component.yml"
 assert_contains "$(yq '.jobs.allow.steps[0].run' "$change")" "scripts/install-deps.sh" "a new runner container has no tools yet"
-assert_eq "ubuntu-latest" "$(yq '.jobs.write.runs-on' "$change")" "the manifest is changed on GitHub's machine"
-assert_eq "ubuntu-latest" "$(yq '.jobs.save.runs-on' "$wf/save-secrets.yml")" "secrets are saved on GitHub's machine"
+assert_eq "$either" "$(yq '.jobs.write.runs-on' "$change")" "the manifest is changed on GitHub's machine, or on the server"
+assert_eq "$either" "$(yq '.jobs.save.runs-on' "$wf/save-secrets.yml")" "and so are secrets saved"
+for f in "$change" "$wf/save-secrets.yml"; do
+  assert_eq "false" "$(yq '.on.workflow_call.inputs.writes-on-server.default' "$f")" "$(basename "$f"): GitHub's machine is the default"
+done
+assert_eq '${{ inputs.writes-on-server }}' "$(yq '.jobs.save.with.writes-on-server' "$change")" "both jobs run in the same place"
+# A server's work folder stays from job to job; only RUNNER_TEMP is emptied.
+assert_eq "" "$(yq '.jobs[].steps[].run // "" | select(test("git clone") and (test("RUNNER_TEMP") | not))' "$change" "$wf/save-secrets.yml")" "nothing is cloned next to an old clone"
 assert_eq "allow" "$(yq '.jobs.write.needs' "$change")" "nothing is written before the server allows it"
 assert_eq "write deploy" "$(yq '[.jobs.deploy.needs, .jobs.save.needs] | join(" ")' "$change")" "then deploy, then save"
 assert_eq '${{ needs.write.outputs.commit }}' "$(yq '.jobs.deploy.with.ref' "$change")" "deploys the commit it made"
 # The panel shows the jobs as steps by these names.
 assert_eq "allow write deploy save" "$(yq '[.jobs[].name] | join(" ")' "$change")" "the names of the steps"
+
+# get_release <quarantine.yaml>: runs that step of a workflow, with a
+# stand-in for git. Prints where it clones from.
+source "$root/lib/orgfile.sh"
+sha=0123456789abcdef0123456789abcdef01234567
+cat > "$tmp/bin/git" <<FAKE
+#!/usr/bin/env bash
+case "\$1" in
+  clone) mkdir -p "\${@: -1}/scripts"; echo "echo tools" > "\${@: -1}/scripts/install-deps.sh"; echo "\${@: -2:1} \${@: -3:1}" ;;
+  -C) echo $sha ;;
+esac
+FAKE
+chmod +x "$tmp/bin/git"
+get_release() {
+  rm -rf "$tmp/run"; mkdir -p "$tmp/run/org" "$tmp/run/temp"
+  printf '%s\n' "$2" > "$tmp/run/org/quarantine.yaml"
+  yq '.jobs[].steps[] | select(.name == "Get the platform release that quarantine.yaml pins") | .run' "$1" > "$tmp/get.sh"
+  ( cd "$tmp/run" && PATH="$tmp/bin:$PATH" RUNNER_TEMP="$tmp/run/temp" bash "$tmp/get.sh" 2>&1 )
+}
+for f in "$change" "$wf/save-secrets.yml"; do
+  name="$(basename "$f")"
+  assert_eq "$ORG_CORE_DEFAULT_SOURCE v1.2.3"$'\n'tools "$(get_release "$f" $'core:\n  version: 1.2.3\n  commit: '"$sha")" "$name: without core.source, the platform's own address"
+  assert_contains "$(get_release "$f" $'core:\n  version: 1.2.3\n  source: https://example.test/x.git\n  commit: '"$sha")" "https://example.test/x.git v1.2.3" "$name: core.source wins"
+  assert_contains "$(get_release "$f" $'core:\n  version: 1.2.3\n  commit: other' || true)" "not the commit" "$name: another commit is refused"
+done

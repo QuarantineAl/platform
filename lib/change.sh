@@ -20,8 +20,8 @@
 #
 # <action> is on, off or version. An empty version is the platform's default.
 #
-# A server never gets a token that can write to the repository: writing
-# happens in a clone on GitHub's own machines.
+# Writing happens in a clone, on GitHub's own machines unless the
+# organization chose its servers (writes-on-server in the workflows).
 
 CHANGE_VALID_S=900 # how long a request counts
 CHANGE_TRIES=5

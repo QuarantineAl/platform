@@ -5,13 +5,14 @@ name: Change a component (reusable)
 # docs/site/guides/panel.md.
 #
 #   allow   on the server: does it let a panel do this?
-#   write   on GitHub's machine: change the manifest on main
+#   write   on GitHub's machine: change the manifest on main (*)
 #   deploy  on the server: like after any merge
-#   save    on GitHub's machine: commit the secrets the deploy generated
+#   save    on GitHub's machine: commit the secrets the deploy generated (*)
 #
-# Only the jobs on GitHub's machines can write to the repository. Never move
-# them to a server: each server can register runners under any name, so one
-# that was broken into could take such a job, and with it every server.
+# (*) Or on the server, with writes-on-server: true. That costs no GitHub
+# minutes, but these jobs hold a token that can write to the repository.
+# Whoever breaks into one server can then change what runs on all of them.
+# See docs/site/guides/panel.md.
 #
 # The panel shows these jobs as steps, by their names.
 
@@ -44,6 +45,11 @@ on:
         required: false
         default: ""
         type: string
+      writes-on-server:
+        description: Run the jobs that write to the repository on the server too, not on GitHub's machines
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -71,7 +77,7 @@ jobs:
     name: write
     needs: allow
     timeout-minutes: 10
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.writes-on-server && fromJSON(format('["self-hosted","quarantine-{0}"]', inputs.environment)) || 'ubuntu-latest' }}
     permissions:
       contents: write
     outputs:
@@ -90,15 +96,19 @@ jobs:
       - name: Get the platform release that quarantine.yaml pins
         run: |
           set -euo pipefail
+          # GitHub's machines have yq; a new runner container on a server has not.
+          command -v yq >/dev/null || bash /opt/quarantine/core/current/scripts/install-deps.sh
           pin() { yq -e ".core.$1" org/quarantine.yaml; }
-          git clone --quiet --depth 1 --branch "v$(pin version)" "$(pin source)" core
-          [[ "$(git -C core rev-parse HEAD)" == "$(pin commit)" ]] || { echo "::error::the release is not the commit that quarantine.yaml pins"; exit 1; }
-          bash core/scripts/install-deps.sh
+          source="$(yq '.core.source // "https://github.com/QuarantineAl/platform.git"' org/quarantine.yaml)"
+          core="$RUNNER_TEMP/core" # emptied for each job, also on a server
+          git clone --quiet --depth 1 --branch "v$(pin version)" "$source" "$core"
+          [[ "$(git -C "$core" rev-parse HEAD)" == "$(pin commit)" ]] || { echo "::error::the release is not the commit that quarantine.yaml pins"; exit 1; }
+          bash "$core/scripts/install-deps.sh"
       - name: Change the manifest
         id: write
         run: |
           set -euo pipefail
-          commit="$(core/bin/quarantine change write --org org --env "$ENVIRONMENT" --version "$VERSION" --expect "$EXPECT" "$ACTION" "$APP")"
+          commit="$("$RUNNER_TEMP/core/bin/quarantine" change write --org org --env "$ENVIRONMENT" --version "$VERSION" --expect "$EXPECT" "$ACTION" "$APP")"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   deploy:
@@ -122,3 +132,4 @@ jobs:
     uses: ./.github/workflows/save-secrets.yml
     with:
       environment: ${{ inputs.environment }}
+      writes-on-server: ${{ inputs.writes-on-server }}

@@ -95,6 +95,11 @@ A change uses one or two of the 2,000 free minutes a month. When they run
 out, changes from the page wait for the next month or for a paid plan;
 the CLI keeps working.
 
+**Or on our own servers (owner's decision, 31 December).** GitHub's machines
+were blocked by billing, so the workflows got `writes-on-server`, and our
+repository uses it. It is off by default. The cost is the one described above:
+whoever breaks into dev could write to the repository.
+
 **No pull request.** The workflow runs `quarantine check` on the change
 before it commits, and changes only that one entry. A person would have
 nothing to review: they just pressed the button. The commit names the change,
