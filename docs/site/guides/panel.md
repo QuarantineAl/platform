@@ -112,7 +112,7 @@ Set it up once:
      change:
        permissions:
          contents: write
-       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.31.0
+       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.32.0
        with:
          environment: ${{ inputs.environment }}
          action: ${{ inputs.action }}
@@ -142,9 +142,27 @@ because it goes along, and you type `prod` to start.
 These stay on the command line: your own apps, whose own deploys set their
 version; SigNoz, the VPN and the runner; and the panel itself.
 
-Each change uses one or two of your GitHub minutes. If your `main` branch is
+Each change uses one or two of your GitHub minutes, or none if you let
+[your own servers](#write-to-git-from-your-own-servers) do it. If your `main` branch is
 protected, let GitHub Actions push to it. To disconnect, use the **Servers**
 page, then delete the app on GitHub.
+
+### Write to git from your own servers
+
+Two short jobs write to your repository: the one that changes the manifest and
+the one that saves new passwords. They run on GitHub's machines, which cost
+minutes when your repository is private. To run them on the server that
+changes instead, add one line under `with:` in the `change` job of `change.yml`
+and in the `secrets` job of `deploy.yml`:
+
+```yaml
+      writes-on-server: true
+```
+
+Know what you give up. These jobs hold a token that can write to the
+repository for as long as they run. Someone who has broken into one of your
+servers could take it, and then change what your other servers run at their
+next deploy. On GitHub's machines they can't.
 
 ## Move the panel to another server
 
@@ -214,7 +232,7 @@ secrets, invite codes or logs.
 | `connect GitHub` | See [Change components](#change-components) |
 | `Waiting for dev's runner` | The server's CI runner is busy or off. After 15 minutes the change is dropped |
 | `The deploy failed` | The server runs what it ran before, but git has the change. Press **Undo**. If the reason was on the server, such as a full disk, fix it and press **Try again**. If you fixed it with a merge, deploy again instead: **Try again** repeats the old commit |
-| `Not saved in git`, without a log | GitHub did not start its machine. The run on GitHub says why. For a private repository it is often the month's free minutes or a failed payment: see **Billing** in your organization's settings |
+| `Not saved in git`, without a log | GitHub did not start its machine. The run on GitHub says why. For a private repository it is often the month's free minutes or a failed payment: see **Billing** in your organization's settings, or [use your own servers](#write-to-git-from-your-own-servers) |
 | `could not write to the repository` | `main` is protected: let GitHub Actions push to it |
 | `You don't have access` | Grant the role (step 3), then sign in again |
 
