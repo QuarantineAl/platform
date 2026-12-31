@@ -5,6 +5,50 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.31.0
+
+### Added
+
+- The panel can turn apps of the catalog on and off, and change their version.
+  Each change goes through your own git repository. See
+  [Change components](docs/site/guides/panel.md#change-components) (#127).
+- Passwords that a deploy generates are saved in git by themselves,
+  encrypted. Nobody has to copy them off the server any more. It needs one
+  more job in your `deploy.yml` (#127).
+- [`quarantine change`](docs/site/cli/change.md), the commands behind both
+  (#127).
+- `start_note` in a catalog entry: what someone must know before they turn
+  the app on. The panel shows it (#127).
+
+### Changed
+
+- `quarantine deploy` refuses a run that an app started on GitHub, and not a
+  person, unless the server is at the level `manage` and the commit is on
+  `main`. Merges by an app, such as Renovate, deploy as before (#127).
+- A deploy no longer stops when git already has exactly the secrets that the
+  server generated (#127).
+- The `panel` and `panel-agent` apps run 0.4.0 unless your manifest names
+  another version (#127).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+- In `deploy.yml`, add `saves-secrets: true` and the `secrets` job from
+  [Deploy on every merge](docs/site/guides/organizations/start.md#deploy-on-every-merge).
+  Without them everything works as before. That job runs on GitHub's own
+  machines; for a private repository it uses your free minutes.
+- With the panel, the first deploy generates one new secret,
+  `PANEL_ENCRYPTION_KEY`. The `secrets` job commits it. Without that job,
+  commit it as described in
+  [Secrets](docs/site/guides/secrets.md).
+- If your `manifest.yaml` sets a `version` for `panel` or `panel-agent`,
+  change it to `0.4.0` or remove that line.
+- To change apps from the panel, follow
+  [Change components](docs/site/guides/panel.md#change-components).
+
 ## 1.30.0
 
 ### Added

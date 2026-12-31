@@ -83,7 +83,8 @@ Off unless you turn them on:
   app for a web page to make and revoke profiles. See the
   [VPN guide](docs/site/guides/vpn.md).
 - **The panel**, a web page that shows every server of the organization and
-  what runs on it: apps `panel` and `panel-agent`. See
+  what runs on it, and manages its people and apps: apps `panel` and
+  `panel-agent`. See
   [The panel](docs/site/guides/panel.md).
 - **Shared apps** from [`catalog.yaml`](catalog.yaml), each added with
   `quarantine app add <name>`: Uptime Kuma, Vaultwarden, n8n, Listmonk
