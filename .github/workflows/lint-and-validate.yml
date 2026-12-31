@@ -89,6 +89,7 @@ jobs:
             lib/coreinstall.sh
             lib/vpn.sh
             lib/status.sh
+            lib/orgtemplate.sh
             lib/panel.sh
             infra/ci/github-runner/watchdog.sh
             tests/run.sh

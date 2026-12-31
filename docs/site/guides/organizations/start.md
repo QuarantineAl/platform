@@ -452,22 +452,45 @@ permissions:
   contents: read
 
 jobs:
+  # A merge deploys dev, or prod when there is no dev. No server yet: nothing.
+  where:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      environment: ${{ steps.pick.outputs.environment }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ inputs.environment }}
+        run: |
+          files="$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$GITHUB_SHA?recursive=1" --jq '.tree[].path')"
+          environment="$ASKED"
+          for name in dev prod; do
+            if [[ -z "$environment" ]] && grep -qx "environments/$name/manifest.yaml" <<< "$files"; then
+              environment="$name"
+            fi
+          done
+          echo "environment=$environment" >> "$GITHUB_OUTPUT"
+
   deploy:
+    needs: where
+    if: needs.where.outputs.environment != ''
     uses: QuarantineAl/platform/.github/workflows/deploy-platform.yml@v1.37.0
     with:
-      environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
+      environment: ${{ needs.where.outputs.environment }}
       ref: ${{ github.sha }}
       saves-secrets: true
 
   # Commits the passwords the server made for a new app, encrypted.
   secrets:
-    needs: deploy
+    needs: [where, deploy]
     if: ${{ !cancelled() && needs.deploy.outputs.unsaved == 'true' }}
     permissions:
       contents: write
     uses: QuarantineAl/platform/.github/workflows/save-secrets.yml@v1.37.0
     with:
-      environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
+      environment: ${{ needs.where.outputs.environment }}
 ```
 
 Use the same release in the `uses:` line as `core.version` in
