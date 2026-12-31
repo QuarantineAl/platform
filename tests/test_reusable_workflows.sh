@@ -105,6 +105,7 @@ for f in "$wf"/change-component.yml "$wf"/save-secrets.yml "$wf"/deploy-platform
   name="$(basename "$f")"
   assert_eq "" "$(EITHER="$either" yq '.jobs[] | select(.runs-on != null and .runs-on != strenv(EITHER) and .permissions.contents == "write") | key' "$f")" "$name: no server job may write to the repository"
   assert_eq "" "$(yq '.jobs[].steps[].run // "" | select(test("\\$\\{\\{ *(inputs|github|needs)"))' "$f")" "$name: values reach a script through env, never pasted into it"
+  yq '.jobs[].steps[].run // ""' "$f" | bash -n || fail "$name: a script has a syntax error"
   [[ "$(yq '.permissions // {} | .contents' "$f")" =~ ^(read|null)$ ]] || fail "$name: may write by default"
 done
 change="$wf/change-component.yml"
@@ -118,12 +119,15 @@ assert_eq '${{ inputs.writes-on-server }}' "$(yq '.jobs.save.with.writes-on-serv
 # A server's work folder stays from job to job; only RUNNER_TEMP is emptied.
 assert_eq "" "$(yq '.jobs[].steps[].run // "" | select(test("git clone") and (test("RUNNER_TEMP") | not))' "$change" "$wf/save-secrets.yml")" "nothing is cloned next to an old clone"
 assert_eq "allow" "$(yq '.jobs.write.needs' "$change")" "nothing is written before the server allows it"
+assert_eq "deploy" "$(yq '.jobs.stop.needs' "$change")" "nothing is stopped before it is deployed"
+assert_eq "\${{ inputs.action == 'off' && (inputs.app == 'signoz' || inputs.app == 'vpn') }}" "$(yq '.jobs.stop.if' "$change")" "only what a deploy leaves running"
+assert_eq '${{ inputs.data }} ${{ inputs.change_id }}' "$(yq '.jobs.write.env | .DATA + " " + .CHANGE_ID' "$change")" "the writing job gets the request's data"
 assert_eq "write deploy" "$(yq '[.jobs.deploy.needs, .jobs.save.needs] | join(" ")' "$change")" "then deploy, then save"
 assert_eq '${{ needs.write.outputs.commit }}' "$(yq '.jobs.deploy.with.ref' "$change")" "deploys the commit it made"
 assert_eq "\${{ inputs.action != 'off' && inputs.app || '' }}" "$(yq '.jobs.deploy.with.wait-for-app' "$change")" "a change waits for its app, unless it turns it off"
 assert_eq '${{ inputs.wait-for-app }}' "$(yq '.jobs.deploy.steps[] | select(.name == "Deploy") | .env.QUARANTINE_WAIT_FOR_APP' "$wf/deploy-platform.yml")" "the deploy gets that app"
 # The panel shows the jobs as steps by these names.
-assert_eq "allow write deploy save" "$(yq '[.jobs[].name] | join(" ")' "$change")" "the names of the steps"
+assert_eq "allow write deploy stop save" "$(yq '[.jobs[].name] | join(" ")' "$change")" "the names of the steps"
 
 # get_release <quarantine.yaml>: runs that step of a workflow, with a
 # stand-in for git. Prints where it clones from.

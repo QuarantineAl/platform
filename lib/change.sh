@@ -1,13 +1,14 @@
 # shellcheck shell=bash
 # lib/change.sh — `quarantine change`: turn an app from the platform's
-# catalog on or off, or change its version, through git. Workflows run these
+# catalog, SigNoz or the VPN on or off, or change an app's version, through
+# git. Workflows run these
 # (change-component.yml, save-secrets.yml), and the web panel starts them.
 # Needs lib/common.sh, lib/catalog.sh, lib/status.sh, lib/panel.sh and
 # lib/orgfile.sh.
 #
-#   change_allow <action> <app> <version> <asked-at>
+#   change_allow <action> <app> <version> <asked-at> <data>
 #       on the server: may a panel ask for this here? Dies with the reason.
-#   change_write <env> <action> <app> <version> <expected commit>
+#   change_write <env> <action> <app> <version> <expected commit> <data> <id>
 #       in a clone of the organization's repository: changes the one entry in
 #       the manifest, checks it, commits and pushes. Prints the commit.
 #   change_unsaved <folder>
@@ -19,6 +20,9 @@
 #       on the server: what is merged and not deployed here, as JSON.
 #
 # <action> is on, off or version. An empty version is the platform's default.
+# <id> is the panel's own for this change. It goes into the commit, and the
+# server reports the ids it has (lib/status.sh): that is how the panel sees
+# that a change which failed arrived later after all.
 #
 # Writing happens in a clone, on GitHub's own machines unless the
 # organization chose its servers (writes-on-server in the workflows).
@@ -27,6 +31,7 @@ CHANGE_VALID_S=900 # how long a request counts
 CHANGE_TRIES=5
 _CHANGE_NAME_RE='^[a-z][a-z0-9-]{0,62}$'
 _CHANGE_VERSION_RE='^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$'
+_CHANGE_ID_RE='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
 _CHANGE_SECRETS=secrets.sops.yaml
 
 # change_lock <app> — why a panel may not change it: always (the platform
@@ -41,13 +46,20 @@ change_lock() {
   NAME="$1" yq -p json '.[] | select(.name == strenv(NAME)) | .lock' <<<"$components"
 }
 
-# _change_valid <action> <app> <version> — what may be asked at all.
+# _change_switch <name> — the manifest key that turns this part of the
+# platform on (observability, vpn), or nothing for an app.
+_change_switch() {
+  NAME="$1" yq '.components[] | select(.name == strenv(NAME)) | .wanted' "${QUARANTINE_CORE}/components.yaml"
+}
+
+# _change_valid <action> <app> <version> <data> — what may be asked at all.
 _change_valid() {
   local lock
   [[ "$1" == on || "$1" == off || "$1" == version ]] || die "unknown change '$1' (on, off or version)"
   [[ "$2" =~ $_CHANGE_NAME_RE ]] || die "'$2' is not an app's name"
   [[ -z "$3" || "$3" =~ $_CHANGE_VERSION_RE ]] || die "'$3' is not a version"
   [[ "$1" != off || -z "$3" ]] || die "turning off takes no version"
+  [[ -z "$4" ]] || die "'$1' takes no data"
   lock="$(change_lock "$2")" || exit 1
   case "$lock" in
     "") ;;
@@ -55,11 +67,12 @@ _change_valid() {
     own) die "'$2' is your own app: its own deploys turn it on and set its version" ;;
     *) die "'$2' is part of the platform and can't be changed from a panel" ;;
   esac
+  [[ -z "$(_change_switch "$2")" || ( "$1" != version && -z "$3" ) ]] || die "'$2' has no version of its own"
 }
 
 change_allow() {
   local now level
-  _change_valid "$1" "$2" "$3"
+  _change_valid "$1" "$2" "$3" "$5"
   level="$(panel_level)" || exit 1
   [[ "$level" == manage ]] \
     || die "this server doesn't let panels change components. To allow it, on the server: quarantine panel access manage"
@@ -67,6 +80,8 @@ change_allow() {
   [[ "$4" =~ ^[0-9]{10}$ ]] || die "the time of the request is missing"
   (( now - $4 <= CHANGE_VALID_S && $4 - now <= 300 )) \
     || die "this request is older than 15 minutes, so nothing was changed. Ask again"
+  [[ "$1 $2" != "on vpn" || -f "${VPN_DIR}/server.key" ]] \
+    || die "the VPN was never installed on this server. Do that once, as root: quarantine vpn install"
   log "allowed: $1 $2${3:+ }$3"
 }
 
@@ -79,6 +94,13 @@ _change_is_on() {
 
 # _change_edit <action> <app> <version> <manifest>
 _change_edit() {
+  local key; key="$(_change_switch "$2")"
+  if [[ -n "$key" ]]; then
+    # Never on and to be turned off: nothing to write.
+    [[ "$1" == on || "$(KEY="$key" yq '.[strenv(KEY)]' "$4")" != null ]] || return 0
+    KEY="$key" ON="$([[ "$1" == on ]] && echo true || echo false)" yq -i '.[strenv(KEY)] = env(ON)' "$4"
+    return
+  fi
   case "$1" in
     off) NAME="$2" yq -i 'del(.apps[] | select(.name == strenv(NAME)))' "$4" ;;
     *)
@@ -106,12 +128,14 @@ _change_image() {
 
 _change_git() { git -C "$QUARANTINE_REPO" "$@"; }
 
-# _change_push <subject> <file> — commits that file. Fails when someone else
-# pushed in the meantime.
+# _change_push <subject> <file> [id] — commits that file. Fails when someone
+# else pushed in the meantime.
 _change_push() {
+  local -a message=(-m "$1")
+  [[ -z "${3:-}" ]] || message+=(-m "Change-Id: $3")
   _change_git add -- "$2" || die "could not commit"
   _change_git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-    commit --quiet -m "$1" || die "could not commit"
+    commit --quiet "${message[@]}" || die "could not commit"
   _change_git push --quiet origin HEAD:main
 }
 
@@ -122,7 +146,8 @@ _change_newest() {
 }
 
 change_write() {
-  local env="$1" action="$2" app="$3" version="$4" expect="$5" file="environments/$1/manifest.yaml" subject try head needs compose image
+  local env="$1" action="$2" app="$3" version="$4" expect="$5" data="$6" id="$7" file="environments/$1/manifest.yaml" subject try head needs compose image
+  [[ -z "$id" || "$id" =~ $_CHANGE_ID_RE ]] || die "that is not the id of the change"
   QUARANTINE_ENV="$env"
   for ((try = 1; try <= CHANGE_TRIES; try++)); do
     _change_newest
@@ -132,8 +157,8 @@ change_write() {
     [[ -f "${QUARANTINE_REPO}/${file}" ]] || die "there is no ${file}"
     unset QUARANTINE_CATALOG_FILE # read again: it is another commit now
     catalog_init "$QUARANTINE_CORE" "$QUARANTINE_REPO"
-    _change_valid "$action" "$app" "$version"
-    if [[ "$action" != off ]]; then
+    _change_valid "$action" "$app" "$version" "$data"
+    if [[ "$action" != off && -z "$(_change_switch "$app")" ]]; then
       needs="$(APP="$app" yq '.apps[] | select(.name == strenv(APP)) | .needs_bucket // false' "$(catalog_file "$QUARANTINE_CORE" "$QUARANTINE_REPO")")"
       [[ "$needs" != true ]] || _change_is_on garage "${QUARANTINE_REPO}/${file}" \
         || die "'${app}' keeps files, so it needs Garage: turn that on first"
@@ -161,7 +186,7 @@ change_write() {
       fi
     fi
     check_org "$QUARANTINE_CORE" "$QUARANTINE_REPO" "$env" >&2 || die "the platform can't run this, so nothing was changed"
-    if _change_push "$subject" "$file"; then
+    if _change_push "$subject" "$file" "$id"; then
       log "$subject"
       _change_git rev-parse HEAD
       return 0

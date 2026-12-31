@@ -5,6 +5,32 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.34.0
+
+### Added
+
+- The panel can turn SigNoz and the VPN on and off (#133).
+- `quarantine component stop signoz|vpn` stops one of them after the manifest
+  says `false`. `quarantine start` still never does (#133).
+
+### Changed
+
+- `quarantine status --json` lists the panel's changes this server has, and
+  says when the VPN was never installed (#133).
+- The `panel` and `panel-agent` apps run 0.5.0 unless your manifest names
+  another version (#133).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+- If the panel changes components: in your `change.yml`, add the input `data`
+  (`{ type: string, default: "" }`), and pass `data` and `change_id` on under
+  `with:`. The guide [The panel](docs/site/guides/panel.md#change-components)
+  has the whole file.
+
 ## 1.33.1
 
 ### Added
