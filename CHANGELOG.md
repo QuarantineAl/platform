@@ -18,7 +18,7 @@ Maintainers: [docs/releasing.md](docs/releasing.md).
 
 ### Changed
 
-- The `panel` and `panel-agent` apps run 0.8.0 unless your manifest names
+- The `panel` and `panel-agent` apps run 0.8.1 unless your manifest names
   another version.
 - A setting of type `number` takes only whole numbers.
 
