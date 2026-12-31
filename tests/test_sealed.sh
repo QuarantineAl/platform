@@ -61,6 +61,8 @@ test_allow() {
   local out
   fresh
   out="$(allow "$(data SHOP_KEY "$(seal SHOP_KEY 's3cr3t $x')")")" || fail "allowed: $out"
+  push sed -i.bak 's/shop\.env/shop${QUARANTINE_PREVIEW:+-preview}.env/' "$l/shop.yaml"; g -C "$w/org" pull
+  out="$(allow "$(data SHOP_KEY "$(seal SHOP_KEY x)")")" || fail "an app with previews loads it too: $out"
   no() { # <why> <expected words> <data>
     out="$(allow "$3")" && fail "$1 must be refused"
     assert_contains "$out" "$2" "$1"

@@ -58,5 +58,5 @@ secrets_loaded() {
   path="$(catalog_field "$1" compose_path)" || return 1
   [[ -n "$path" ]] || return 1
   [[ "$path" == /* ]] || { [[ -f "${QUARANTINE_REPO}/${path}" ]] && path="${QUARANTINE_REPO}/${path}" || path="${QUARANTINE_CORE}/${path}"; }
-  grep -vE '^[[:space:]]*#' "$path" | grep -F "apps/$1.env" >/dev/null
+  grep -vE '^[[:space:]]*#' "$path" | grep -E "apps/$1(\\$\{QUARANTINE_PREVIEW[^}]*\})?\.env" >/dev/null
 }
