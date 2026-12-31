@@ -9,8 +9,9 @@
 #   change_allow <action> <app> <version> <asked-at> <data>
 #       on the server: may a panel ask for this here? Dies with the reason.
 #   change_prepare <action> <app> <folder> <data>
-#       on the server, for a secret: opens it, and puts main's copy of the
-#       app's secrets file with the new value into the folder.
+#       on the server. For a secret: opens it, and puts main's copy of the
+#       app's secrets file with the new value into the folder. For a machine
+#       user: creates it in Zitadel, and does the same with its password.
 #   change_write <env> <action> <app> <version> <expected commit> <data> <id> <folder>
 #       in a clone of the organization's repository: changes the one entry in
 #       the manifest, checks it, commits and pushes. Prints the commit.
@@ -23,12 +24,16 @@
 #   change_pending
 #       on the server: what is merged and not deployed here, as JSON.
 #
-# <action> is on, off, version, set, secret or secret-undo. An empty version is the platform's
-# default. <data> is JSON, and empty for the first three:
+# <action> is on, off, version, set, secret, secret-undo or machine-add. An
+# empty version is the platform's default. <data> is JSON, and empty for the
+# first three:
 #   set   {"values": {"POSTGRES_MAX_CONNECTIONS": "200", "OTHER": null}}
 #         null takes the setting back to its default (lib/settings.sh).
 #   secret       {"key": "SHOP_API_KEY", "sealed": "..."} (lib/sealed.sh)
 #   secret-undo  {"key": "SHOP_API_KEY", "change": "<id of that change>"}
+#   machine-add  {"name": "report-bot", "app": "shop", "role": "shop:read"}
+#         The <app> of the change is the one that uses it and gets its
+#         password, or "zitadel" for a program that runs somewhere else.
 # <id> is the panel's own for this change. It goes into the commit, and the
 # server reports the ids it has (lib/status.sh): that is how the panel sees
 # that a change which failed arrived later after all.
@@ -43,6 +48,7 @@ _CHANGE_VERSION_RE='^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$'
 _CHANGE_ID_RE='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
 _CHANGE_SECRETS=secrets.sops.yaml
 _CHANGE_NEW=app.sops.env
+_CHANGE_MACHINE_RE='^[a-z][a-z0-9-]{0,62}$'
 
 # change_lock <app> — why a panel may not change it: always (the platform
 # needs it), platform (part of it), own (the organization's own app, which
@@ -65,7 +71,7 @@ _change_switch() {
 # _change_valid <action> <app> <version> <data> — what may be asked at all.
 _change_valid() {
   local lock
-  [[ "$1" =~ ^(on|off|version|set|secret|secret-undo)$ ]] || die "unknown change '$1' (on, off, version, set, secret or secret-undo)"
+  [[ "$1" =~ ^(on|off|version|set|secret|secret-undo|machine-add)$ ]] || die "unknown change '$1' (on, off, version, set, secret, secret-undo or machine-add)"
   [[ "$2" =~ $_CHANGE_NAME_RE ]] || die "'$2' is not an app's name"
   if [[ "$1" == set ]]; then
     [[ -z "$3" ]] || die "settings take no version"
@@ -75,6 +81,11 @@ _change_valid() {
   if [[ "$1" == secret* ]]; then
     [[ -z "$3" ]] || die "a secret takes no version"
     _change_secret_valid "$@"
+    return
+  fi
+  if [[ "$1" == machine-add ]]; then
+    [[ -z "$3" ]] || die "a machine user takes no version"
+    _change_machine_valid "$2" "$4"
     return
   fi
   [[ -z "$3" || "$3" =~ $_CHANGE_VERSION_RE ]] || die "'$3' is not a version"
@@ -125,6 +136,32 @@ _change_secret_valid() {
   [[ "$(KEY="$key" yq -p json '.[] | select(.key == strenv(KEY)) | .type' <<<"$declared")" == secret ]] || die "'${key}' is not a secret"
 }
 
+# change_machine_users — the apps here that a machine user can be for.
+change_machine_users() {
+  local app list=""
+  while read -r app; do
+    [[ -z "$app" ]] || ! _change_machine_user "$app" || list+="${app} "
+  done < <(yq '(.apps // [])[].name' "${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml")
+  printf '%s\n' "$list"
+}
+_change_machine_user() {
+  [[ "$(NAME="$1" yq '[.components[] | select(.name == strenv(NAME))] | length' "${QUARANTINE_CORE}/components.yaml")" == 0 ]] \
+    && _change_is_on "$1" "${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml" && secrets_loaded "$1" 2>/dev/null
+}
+
+# _change_machine_valid <app that uses it> <data>
+_change_machine_valid() {
+  (( ${#2} <= 1000 )) && yq -p json -e '(type == "!!map") and (length == 3) and ([.name, .app, .role] | all_c((. | type) == "!!str"))' <<<"$2" >/dev/null 2>&1 || die "this machine user can't be read"
+  [[ "$(yq -p json '.name' <<<"$2")" =~ $_CHANGE_MACHINE_RE ]] || die "a machine user's name has only small letters, digits and hyphens"
+  [[ "$(yq -p json '.app' <<<"$2")" =~ $_CHANGE_NAME_RE && "$(yq -p json '.role' <<<"$2")" =~ ^[A-Za-z0-9._:-]{1,100}$ ]] || die "that is not a role"
+  [[ "$(yq -p json '.role' <<<"$2")" != panel:admin ]] || die "a program can't be an admin of the panel"
+  # shellcheck disable=SC2016 # these are lines for a compose file
+  [[ "$1" == zitadel ]] || _change_machine_user "$1" || die "'$1' would not get the password: it must be on, and its compose file must load, under the service,
+    env_file:
+      - path: ../../../environments/\${QUARANTINE_ENV}/apps/$1.env
+        required: false"
+}
+
 change_allow() {
   local now level
   _change_valid "$1" "$2" "$3" "$5"
@@ -156,30 +193,91 @@ _change_fetch_main() {
   echo "refs/quarantine/$1"
 }
 
+# _change_copy <ref> <file> <KEY> <to> — that file as it is in git. A secrets
+# file of an app that doesn't exist yet is made, with an empty KEY: sops can
+# only change a value in a file.
+_change_copy() {
+  local git=(git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO") rules
+  if "${git[@]}" cat-file -e "$1:$2" 2>/dev/null; then
+    "${git[@]}" show "$1:$2" > "$4" || die "could not read $2"
+    return
+  fi
+  [[ "$2" == *.sops.env ]] || die "there is no $2"
+  rules="$(dirname "$4")/.sops.yaml"
+  "${git[@]}" show "$1:.sops.yaml" > "$rules" || die "there is no .sops.yaml"
+  printf '%s=\n' "$3" | sops --config "$rules" -e --input-type dotenv --output-type dotenv --filename-override "$2" /dev/stdin > "$4" 2>/dev/null \
+    || die "could not make $2 (does .sops.yaml have a rule for environments/${QUARANTINE_ENV}?)"
+  rm -f "${rules:?}"
+}
+
+# _change_put <file> <where> — the value, as JSON, comes in on stdin, and
+# sops's errors are dropped: neither a process list nor a log may show it.
+_change_put() {
+  local -a type=()
+  [[ "$1" != *.env ]] || type=(--input-type dotenv --output-type dotenv)
+  SOPS_AGE_KEY_FILE="$(age_key_path "$QUARANTINE_ENV")" sops set --value-stdin "${type[@]}" "$1" "$2" >/dev/null 2>&1
+}
+
+# _change_unprepare <folder> — nothing half done stays there.
+_change_unprepare() { rm -f "${1:?}/${_CHANGE_NEW:?}" "${1:?}/${_CHANGE_SECRETS:?}"; }
+
 change_prepare() {
-  local action="$1" app="$2" folder="$3" data="$4" key value ref file new
-  [[ "$action" == secret ]] || die "'${action}' needs no preparing"
+  local action="$1" app="$2" folder="$3" data="$4" key value ref file
+  [[ "$action" == secret || "$action" == machine-add ]] || die "'${action}' needs no preparing"
   _change_valid "$action" "$app" "" "$data"
+  mkdir -p "$folder" && _change_unprepare "$folder" || die "could not write to ${folder}"
+  ref="$(_change_fetch_main prepare)" || exit 1
+  file="environments/${QUARANTINE_ENV}/apps/${app}.sops.env"
+  if [[ "$action" == machine-add ]]; then _change_prepare_machine "$app" "$folder" "$data" "$ref" "$file"; return; fi
   key="$(yq -p json '.key' <<<"$data")"
   value="$(sealed_open "$app" "$key" "$(yq -p json '.sealed' <<<"$data")")" || exit 1
-  ref="$(_change_fetch_main prepare)" || exit 1
-  file="environments/${QUARANTINE_ENV}/apps/${app}.sops.env" new="${folder}/${_CHANGE_NEW}"
-  mkdir -p "$folder" && rm -f "$new" || die "could not write to ${folder}"
-  if git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" cat-file -e "${ref}:${file}" 2>/dev/null; then
-    git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" show "${ref}:${file}" > "$new" || die "could not read ${file}"
-  else
-    # An empty one first. sops can only change a value in a file.
-    git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" show "${ref}:.sops.yaml" > "${folder}/.sops.yaml" || die "there is no .sops.yaml"
-    printf '%s=\n' "$key" | sops --config "${folder}/.sops.yaml" -e --input-type dotenv --output-type dotenv --filename-override "$file" /dev/stdin > "$new" 2>/dev/null \
-      || die "could not make ${file} (does .sops.yaml have a rule for environments/${QUARANTINE_ENV}?)"
-    rm -f "${folder}/.sops.yaml"
-  fi
-  # The value goes in on stdin, and stderr is dropped: neither a process list
-  # nor an error may show it.
-  if ! SOPS_AGE_KEY_FILE="$(age_key_path "$QUARANTINE_ENV")" sops set --value-stdin --input-type dotenv --output-type dotenv "$new" "[\"${key}\"]" <<<"$value" >/dev/null 2>&1; then
-    rm -f "$new"; die "could not put the secret into ${file}"
-  fi
+  _change_copy "$ref" "$file" "$key" "${folder}/${_CHANGE_NEW}"
+  _change_put "${folder}/${_CHANGE_NEW}" "[\"${key}\"]" <<<"$value" || { _change_unprepare "$folder"; die "could not put the secret into ${file}"; }
   log "prepared ${file}"
+}
+
+# The two lines in the app's file, as `quarantine machine onboard
+# --deliver-to` names them.
+_change_machine_keys() { local var; var="$(tr '[:lower:]-' '[:upper:]_' <<<"$1")"; echo "MACHINE_CLIENT_ID_${var} MACHINE_CLIENT_SECRET_${var}"; }
+
+# _change_prepare_machine <app> <folder> <data> <ref> <app's file> — first
+# everything that can go wrong, then the account.
+_change_prepare_machine() {
+  local app="$1" folder="$2" data="$3" name id_key secret_key made code user_id now
+  name="$(yq -p json '.name' <<<"$data")"
+  read -r id_key secret_key <<<"$(_change_machine_keys "$name")"
+  _change_copy "$4" "environments/${QUARANTINE_ENV}/${_CHANGE_SECRETS}" "" "${folder}/${_CHANGE_SECRETS}"
+  if [[ "$app" != zitadel ]]; then
+    _change_copy "$4" "$5" "$id_key" "${folder}/${_CHANGE_NEW}"
+    now="$(SOPS_AGE_KEY_FILE="$(age_key_path "$QUARANTINE_ENV")" sops -d --input-type dotenv --output-type dotenv "${folder}/${_CHANGE_NEW}" 2>/dev/null)" || die "could not open $5"
+    now="$(sed -n "s/^${id_key}=//p" <<<"$now")"
+    # a.b and a-b share one variable: never replace another's password.
+    [[ -z "$now" || "$now" == "$name" ]] || { _change_unprepare "$folder"; die "${app} already uses the machine user '${now}', whose variable has the same name. Choose another name"; }
+  fi
+  if ! made="$(_zitadel machine-make <<<"$data")"; then
+    _change_unprepare "$folder"
+    code="$(yq -p json '.code // ""' <<<"$made" 2>/dev/null)" || code=""
+    case "$code" in
+      exists) die "there is a machine user named '${name}' already. Remove it first, or choose another name" ;;
+      unknown_role) die "$(yq -p json '.app' <<<"$data") has no role $(yq -p json '.role' <<<"$data") any more" ;;
+      *) die "the machine user was not made" ;;
+    esac
+  fi
+  user_id="$(yq -p json '.user_id' <<<"$made")"
+  if ! _change_machine_put "$app" "$folder" "$name" "$made"; then
+    _change_unprepare "$folder"
+    printf '{"user_id":"%s","name":"%s"}' "$user_id" "$name" | _zitadel machine-drop >/dev/null || die "could not save the password of '${name}', nor delete it again. Remove it first"
+    die "could not save the password of '${name}', so it was deleted again"
+  fi
+  log "made the machine user ${name}"
+}
+_change_machine_put() {
+  local id_key secret_key secret
+  read -r id_key secret_key <<<"$(_change_machine_keys "$3")"
+  secret="$(yq -p json -o json -I0 -e '.secret | select(type == "!!str" and length >= 16)' <<<"$4" 2>/dev/null)" || return 1
+  _change_put "$2/${_CHANGE_SECRETS}" "[\"machines\"][\"$3\"][\"client_secret\"]" <<<"$secret" || return 1
+  [[ "$1" != zitadel ]] || return 0
+  _change_put "$2/${_CHANGE_NEW}" "[\"${id_key}\"]" <<<"\"$3\"" && _change_put "$2/${_CHANGE_NEW}" "[\"${secret_key}\"]" <<<"$secret"
 }
 
 # --- in a clone of the organization's repository -----------------------------
@@ -315,7 +413,7 @@ _change_newest() {
 change_write() {
   local env="$1" action="$2" app="$3" version="$4" expect="$5" data="$6" id="$7" prepared="$8" file="environments/$1/manifest.yaml" subject try head needs compose image
   local -a files=("$file")
-  local key="" secrets="environments/$1/apps/$3.sops.env"
+  local key="" keys="" secrets="environments/$1/apps/$3.sops.env"
   [[ -z "$id" || "$id" =~ $_CHANGE_ID_RE ]] || die "that is not the id of the change"
   QUARANTINE_ENV="$env"
   for ((try = 1; try <= CHANGE_TRIES; try++)); do
@@ -341,6 +439,7 @@ change_write() {
       off) subject="Turn off ${app} on ${env}" ;;
       version) if [[ -n "$version" ]]; then subject="Run ${app} ${version} on ${env}"; else subject="Run the default version of ${app} on ${env}"; fi ;;
       set) subject="Change the settings of ${app} on ${env}" ;;
+      machine-add) key="$(yq -p json '.name' <<<"$data")"; keys="$(_change_machine_keys "$key")"; subject="Add the machine user ${key} on ${env}" ;;
       secret*) key="$(yq -p json '.key' <<<"$data")"; files=("$secrets")
         if [[ "$action" == secret ]]; then subject="Set the secret ${key} of ${app} on ${env}"; else subject="Put back the secret ${key} of ${app} on ${env}"; fi ;;
     esac
@@ -351,6 +450,16 @@ change_write() {
     elif [[ "$action" == secret ]]; then
       _change_env_new "${prepared}/${_CHANGE_NEW}" "${QUARANTINE_REPO}/${secrets}" "${QUARANTINE_REPO}/environments/${env}/${_CHANGE_SECRETS}" "$key"
       mkdir -p "$(dirname "${QUARANTINE_REPO}/${secrets}")" && cat "${prepared}/${_CHANGE_NEW}" > "${QUARANTINE_REPO}/${secrets}" || die "could not write ${secrets}"
+    elif [[ "$action" == machine-add ]]; then
+      files=("environments/${env}/${_CHANGE_SECRETS}")
+      _change_secrets_one "${prepared}/${_CHANGE_SECRETS}" "${QUARANTINE_REPO}/${files[0]}" "[\"machines\",\"${key}\",\"client_secret\"]"
+      cat "${prepared}/${_CHANGE_SECRETS}" > "${QUARANTINE_REPO}/${files[0]}" || die "could not write ${files[0]}"
+      if [[ "$app" != zitadel ]]; then
+        files+=("$secrets")
+        # shellcheck disable=SC2086 # two words on purpose
+        _change_env_new "${prepared}/${_CHANGE_NEW}" "${QUARANTINE_REPO}/${secrets}" "${QUARANTINE_REPO}/${files[0]}" $keys
+        mkdir -p "$(dirname "${QUARANTINE_REPO}/${secrets}")" && cat "${prepared}/${_CHANGE_NEW}" > "${QUARANTINE_REPO}/${secrets}" || die "could not write ${secrets}"
+      fi
     elif [[ "$action" == secret-undo ]]; then
       _change_undo_file "$secrets" "$(yq -p json '.change' <<<"$data")"
     else
@@ -425,6 +534,20 @@ _change_secrets_new() {
   grep -c '^new' <<<"$wrong" >/dev/null || return 1
   now="$(awk -F'\t' '$1 == "lacks" { print $2; exit }' <<<"$wrong")"
   [[ -z "$now" ]] || die "the server's secrets file lacks ${now}, which git has. Bring them together through a pull request"
+}
+
+# _change_secrets_one <new> <now> <path as JSON> — may the file that a server
+# prepared (new) replace the one in git (now)? Only this one value may differ,
+# and it must be encrypted. Dies if not.
+_change_secrets_one() {
+  local new now
+  [[ -f "$1" ]] || die "there is no new secrets file"
+  (( $(wc -c < "$1") <= 1000000 )) || die "the secrets file is too big"
+  new="$(_change_values "$1")" && now="$(_change_values "$2")" || die "the secrets file can't be read"
+  [[ "$(WHERE="$3" awk -F'\t' '$1 == ENVIRON["WHERE"] { print $2 }' <<<"$new")" =~ ^ENC\[AES256_GCM,data:[^]]+\]$ ]] || die "the new password is not encrypted"
+  [[ "$(WHERE="$3" awk -F'\t' '$1 != ENVIRON["WHERE"]' <<<"$new")" == "$(WHERE="$3" awk -F'\t' '$1 != ENVIRON["WHERE"]' <<<"$now")" ]] \
+    || die "something else in the secrets file is not as in git. If someone just changed it, try again"
+  [[ "$(_change_keys "$1")" == "$(_change_keys "$2")" ]] || die "the secrets file is encrypted for someone else than the one in git"
 }
 
 change_save() {

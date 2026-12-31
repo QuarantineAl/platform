@@ -216,6 +216,8 @@ source "${CORE_ROOT}/lib/common.sh"
 source "${CORE_ROOT}/lib/catalog.sh"
 # shellcheck source=../lib/people.sh
 source "${CORE_ROOT}/lib/people.sh"
+# shellcheck source=../lib/machines.sh
+source "${CORE_ROOT}/lib/machines.sh"
 
 require_bash4
 require_cmd docker sops yq flock
@@ -227,6 +229,7 @@ case "${1:-}" in
   user-add|user-list|user-show|user-remove|user-invite|user-grant|user-revoke| \
   app-add-role|app-list-roles| \
   people-list|people-apps|people-signup|person-add|person-invite|person-grant|person-revoke|person-remove| \
+  machine-people|machine-make|machine-drop|machine-role-add|machine-role-take| \
   machine-add|machine-list|machine-show|machine-remove|machine-grant|machine-revoke)
     MODE="$1"; shift ;;
 esac
@@ -323,7 +326,7 @@ case "$MODE" in
     [[ $# -eq 3 && "$1" =~ ^(team|apps)$ && "$2" =~ ^[0-9]{1,7}$ && "$3" =~ ^[0-9]{1,3}$ ]] \
       || die "usage: provisioners/zitadel.sh people-list <org_root> <env> <plaintext_secrets_file> <team|apps> <offset> <limit>, the search text on stdin"
     people_args=("$@") ;;
-  people-apps|people-signup|person-*)
+  people-apps|people-signup|person-*|machine-people|machine-make|machine-drop|machine-role-*)
     _take_common "$@"
     [[ $# -eq 3 ]] || die "usage: provisioners/zitadel.sh ${MODE} <org_root> <env> <plaintext_secrets_file>, a change's arguments as JSON on stdin" ;;
   user-list)
@@ -626,6 +629,11 @@ case "$MODE" in
   person-grant) person_role add; exit 0 ;;
   person-revoke) person_role take; exit 0 ;;
   person-remove) person_remove; exit 0 ;;
+  machine-people) machine_list; exit 0 ;;
+  machine-make) machine_make; exit 0 ;;
+  machine-drop) machine_drop; exit 0 ;;
+  machine-role-add) machine_role add; exit 0 ;;
+  machine-role-take) machine_role take; exit 0 ;;
 esac
 
 if [[ -n "$APP_ORG_NAME" ]]; then

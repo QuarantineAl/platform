@@ -42,6 +42,32 @@ $(change person.grant "{$PERSON,\"app\":\"n8n\",\"role\":\"n8n:access\"}")
 $(change person.revoke "{$PERSON,\"app\":\"n8n\",\"role\":\"n8n:access\"}")
 $(change person.remove "{$PERSON}")
 $(change signup.set '{"open":true}')"
+MACHINE='"user_id":"21","name":"report-bot"'
+MACHINE_CHANGES="$(change machine.grant "{$MACHINE,\"app\":\"n8n\",\"role\":\"n8n:access\"}")
+$(change machine.revoke "{$MACHINE,\"app\":\"n8n\",\"role\":\"n8n:access\"}")
+$(change machine.remove "{$MACHINE}")"
+
+test_panel_changes_machines() {
+  local level req out
+  for level in "" view people; do
+    begin "$level"
+    while read -r req; do assert_eq not_allowed "$(code "$(api "$req")")" "'$level': ${req:0:22}"; done <<<"$MACHINE_CHANGES"
+    assert_eq 0 "$(asked)" "'$level': nothing reached Zitadel"
+  done
+  while read -r req; do
+    begin manage
+    assert_eq ok "$(code "$(api "$req")")" "manage: ${req:0:22}"
+  done <<<"$MACHINE_CHANGES"
+  assert_contains "$(cat "$ASKED")" "machine-drop" "the last one"
+  assert_contains "$(cat "$d/journal")" "machine.remove report-bot" "the journal names it"
+  begin manage
+  for req in '{"user_id":"21"}' '{"user_id":"21","name":"a b"}' '{"user_id":21,"name":"x"}'; do
+    assert_eq bad_request "$(code "$(api "$(change machine.remove "$req")")")" "$req"
+  done
+  assert_eq 0 "$(asked)" "nothing reached Zitadel"
+  out="$(FAKE_OUT='{"machines":[]}' api '{"op":"machine.list","args":{}}')"
+  assert_eq '{"ok":true,"result":{"machines":[],"users":[]}}' "$out" "the list, on any level"
+}
 
 test_panel_changes_level() {
   local level req

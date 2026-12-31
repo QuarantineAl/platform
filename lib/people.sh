@@ -166,6 +166,7 @@ _person_arg() { NAME="$1" yq -p json '.[strenv(NAME)] // "" | tostring' <<<"$PER
 # refuses when the id and the email are not one account any more. Sets
 # PERSON_ID, PERSON_EMAIL, PERSON_ORG, PERSON_GRANTS, PERSON_ADMIN (true or
 # false) and PERSON_EXTRA, the answer to the extra request.
+# shellcheck disable=SC2120 # person_role passes one
 _person_find() {
   local answers users found id
   PERSON_ID="$(_person_arg user_id)" PERSON_EMAIL="$(_person_arg email)"
@@ -270,13 +271,14 @@ person_invite() {
   esac
 }
 
+# person_role add|take [what finds the account]
 person_role() {
-  local how="$1" app role grant current new line answer
+  local how="$1" find="${2:-_person_find}" app role grant current new line answer
   _person_args
   app="$(_person_arg app)" role="$(_person_arg role)"
   [[ "$role" != panel:admin ]] || _people_refuse panel_admin
   _project_of "$app"
-  _person_find "$(_roles_request "$PROJECT")"
+  "$find" "$(_roles_request "$PROJECT")"
   _has_role "$PERSON_EXTRA" "$role" || _people_refuse unknown_role
   grant="$(PROJECT="$PROJECT" yq -p json -o json -I0 '[(.authorizations // [])[] | select(.project.id == strenv(PROJECT))][0] // {}' <<<"$PERSON_GRANTS")"
   current="$(yq -p json -o json -I0 '[(.roles // [])[].key] | sort' <<<"$grant")"

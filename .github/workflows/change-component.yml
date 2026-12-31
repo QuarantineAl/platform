@@ -5,7 +5,8 @@ name: Change a component (reusable)
 # docs/site/guides/panel.md.
 #
 #   allow   on the server: does it let a panel do this? For a secret, it also
-#           opens it and encrypts it into the app's file
+#           opens it and encrypts it into the app's file. A machine user (an
+#           account for a program) is made here too, with its password
 #   write   on GitHub's machine: change the file on main (*)
 #   deploy  on the server: like after any merge, and the app must stay up
 #   stop    on the server: SigNoz and the VPN, which a deploy never stops
@@ -26,7 +27,7 @@ on:
         required: true
         type: string
       action:
-        description: on, off, version, set, secret or secret-undo
+        description: on, off, version, set, secret, secret-undo or machine-add
         required: true
         type: string
       app:
@@ -85,11 +86,11 @@ jobs:
           set -euo pipefail
           bash /opt/quarantine/core/current/scripts/install-deps.sh # a new runner container has no tools yet
           /opt/quarantine/core/current/bin/quarantine change allow --version "$VERSION" --asked-at "$ASKED_AT" --data "$DATA" "$ACTION" "$APP"
-      - name: Prepare the secret
-        if: ${{ inputs.action == 'secret' }}
+      - name: Prepare what is encrypted
+        if: ${{ inputs.action == 'secret' || inputs.action == 'machine-add' }}
         run: /opt/quarantine/core/current/bin/quarantine change prepare --data "$DATA" "$ACTION" "$APP" "$RUNNER_TEMP/prepared"
       - uses: actions/upload-artifact@v7
-        if: ${{ inputs.action == 'secret' }}
+        if: ${{ inputs.action == 'secret' || inputs.action == 'machine-add' }}
         with:
           name: prepared-${{ inputs.environment }}
           path: ${{ runner.temp }}/prepared
@@ -131,7 +132,7 @@ jobs:
           [[ "$(git -C "$core" rev-parse HEAD)" == "$(pin commit)" ]] || { echo "::error::the release is not the commit that quarantine.yaml pins"; exit 1; }
           bash "$core/scripts/install-deps.sh"
       - uses: actions/download-artifact@v8
-        if: ${{ inputs.action == 'secret' }}
+        if: ${{ inputs.action == 'secret' || inputs.action == 'machine-add' }}
         with:
           name: prepared-${{ inputs.environment }}
           path: ${{ runner.temp }}/prepared
