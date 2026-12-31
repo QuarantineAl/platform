@@ -6,7 +6,7 @@ name: Change a component (reusable)
 #
 #   allow   on the server: does it let a panel do this?
 #   write   on GitHub's machine: change the manifest on main (*)
-#   deploy  on the server: like after any merge
+#   deploy  on the server: like after any merge, and the app must stay up
 #   save    on GitHub's machine: commit the secrets the deploy generated (*)
 #
 # (*) Or on the server, with writes-on-server: true. That costs no GitHub
@@ -120,6 +120,7 @@ jobs:
     with:
       environment: ${{ inputs.environment }}
       ref: ${{ needs.write.outputs.commit }}
+      wait-for-app: ${{ inputs.action != 'off' && inputs.app || '' }}
       saves-secrets: true
 
   save:

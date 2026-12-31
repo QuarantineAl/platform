@@ -412,6 +412,47 @@ wait_healthy() {
   die "timed out after ${timeout}s waiting for ${container} to be healthy — check: docker logs ${container}"
 }
 
+# wait_app <env> <app> <service...> — waits until these containers of one app
+# are up and stay up: healthy, or without a health check 16 seconds without a
+# restart. Dies after two minutes. Docker starts a crashing container again
+# and again, so "running" at one moment says nothing.
+#
+# An app that is still starting then, without a restart, passes with a
+# warning: it may be updating its data, and going back would stop that.
+wait_app() {
+  local env="$1" app="$2" timeout=120 stable=16 interval=2 waited=0 svc id state health code restart started bad slow
+  shift 2
+  (( $# > 0 )) || { warn "can't tell whether ${app} stays up: it has no services of its own"; return 0; }
+  local -A since=() first=()
+  log "waiting for ${app} to stay up (at most ${timeout}s)..."
+  while :; do
+    bad="" slow=""
+    for svc in "$@"; do
+      id="$(docker ps -aq --filter "label=com.docker.compose.project=quarantine-${env}" \
+        --filter "label=com.docker.compose.oneoff=False" --filter "label=com.docker.compose.service=${svc}" 2>/dev/null | head -n 1)" || id=""
+      state=missing health="" code="" restart="" started=""
+      [[ -z "$id" ]] || read -r state health code restart started < <(docker inspect --format \
+        '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.ExitCode}} {{or .HostConfig.RestartPolicy.Name "no"}} {{.State.StartedAt}}' "$id" 2>/dev/null) || state=missing
+      if [[ "$started" != "${since[$svc]:-}" ]]; then
+        since[$svc]="$started" first[$svc]="$waited"
+      fi
+      case "${state}/${health}" in
+        running/healthy) ;;
+        running/none) (( waited - first[$svc] >= stable )) || bad="$svc" ;;
+        running/starting) if (( first[$svc] == 0 )); then slow="$svc"; else bad="$svc"; fi ;;
+        exited/*) [[ "$code" == 0 && "$restart" != always && "$restart" != unless-stopped ]] || bad="$svc" ;; # a job that ended well
+        *) bad="$svc" ;;
+      esac
+    done
+    [[ -n "$bad$slow" ]] || { log "${app} is up"; return 0; }
+    (( waited < timeout )) || break
+    sleep "$interval"
+    waited=$(( waited + interval ))
+  done
+  [[ -z "$bad" ]] || die "${app} does not stay up — check: docker logs ${bad}"
+  warn "${app} is still starting (${slow}); look at it again in a moment"
+}
+
 # ---------------------------------------------------------------------------
 # DNS verification (advisory only — never blocks `quarantine init`/`start`)
 # ---------------------------------------------------------------------------

@@ -5,6 +5,27 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.33.0
+
+### Added
+
+- `wait-for-app` for `deploy-platform.yml`: the deploy fails, and the server
+  goes back to what it ran before, when that app does not stay up. Deploys
+  after a merge don't use it (#130).
+
+### Changed
+
+Nothing.
+
+### Fixed
+
+- A change from the panel counted as done when the app crashed again and
+  again after it. Now it fails, and the page offers **Undo** (#130).
+
+### Do this by hand
+
+- If you use `change.yml`, move its `uses:` line to this release.
+
 ## 1.32.0
 
 ### Added

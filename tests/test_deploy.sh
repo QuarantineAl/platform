@@ -149,6 +149,19 @@ assert_eq $'1.0.0 check '"$new"$'\n1.0.0 start '"$new"$'\n1.0.0 start '"$old" "$
 assert_contains "$out" "started again with core 1.0.0 on org $old" "same core says the old org was started again"
 assert_eq 1.0.0 "$(current)" "same core leaves current alone"
 
+# waits_for_the_changed_app: only the first start does. Going back must also
+# work when that app was down before.
+new_server
+deploy >/dev/null || fail "first deploy fails"
+printf 'x\n' > "$laptop/note.txt"
+g -C "$laptop" add -A
+g -C "$laptop" commit -m "an org change"
+g -C "$laptop" push origin main
+: > "$STUB_LOG"
+touch "$STUB_FAIL_DIR/1.0.0-start-once"
+out="$(QUARANTINE_WAIT_FOR_APP=kuma deploy)" && fail "an app that does not stay up must fail the deploy"
+assert_eq $'1.0.0 check\n1.0.0 start\n1.0.0 waits for kuma\n1.0.0 start' "$(cat "$STUB_LOG")" "going back does not wait for the app"
+
 # same_core_second_start_fails_too
 new_server
 deploy >/dev/null || fail "first deploy fails"

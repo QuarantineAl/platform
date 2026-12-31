@@ -45,7 +45,9 @@ layout. In order:
    them from the release in use, which is older during a pin bump. Tools
    already at the right version are left alone.
 7. Runs that release's `quarantine check --org /opt/quarantine/org --env <env>`.
-8. Runs that release's `quarantine start`.
+8. Runs that release's `quarantine start`. After a change from
+   [the panel](../guides/panel.md) this also waits up to two minutes for the
+   app that changed, and fails if it does not stay up.
 9. Points `/opt/quarantine/core/current` at the release, then removes
    older releases, keeping the one it switched from.
 

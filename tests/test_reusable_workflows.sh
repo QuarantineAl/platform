@@ -120,6 +120,8 @@ assert_eq "" "$(yq '.jobs[].steps[].run // "" | select(test("git clone") and (te
 assert_eq "allow" "$(yq '.jobs.write.needs' "$change")" "nothing is written before the server allows it"
 assert_eq "write deploy" "$(yq '[.jobs.deploy.needs, .jobs.save.needs] | join(" ")' "$change")" "then deploy, then save"
 assert_eq '${{ needs.write.outputs.commit }}' "$(yq '.jobs.deploy.with.ref' "$change")" "deploys the commit it made"
+assert_eq "\${{ inputs.action != 'off' && inputs.app || '' }}" "$(yq '.jobs.deploy.with.wait-for-app' "$change")" "a change waits for its app, unless it turns it off"
+assert_eq '${{ inputs.wait-for-app }}' "$(yq '.jobs.deploy.steps[] | select(.name == "Deploy") | .env.QUARANTINE_WAIT_FOR_APP' "$wf/deploy-platform.yml")" "the deploy gets that app"
 # The panel shows the jobs as steps by these names.
 assert_eq "allow write deploy save" "$(yq '[.jobs[].name] | join(" ")' "$change")" "the names of the steps"
 

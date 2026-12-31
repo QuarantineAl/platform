@@ -36,6 +36,8 @@ echo "$v \$1" >> "\$STUB_LOG.order"
 echo "$v \$1 \$(git -C "\$QUARANTINE_ROOT/org" rev-parse HEAD)" >> "\$STUB_LOG.heads"
 # <file>-dirty names an org file to change, so putting the org back fails.
 [[ -e "\$STUB_FAIL_DIR/$v-\$1-dirty" ]] && echo local >> "\$QUARANTINE_ROOT/org/\$(cat "\$STUB_FAIL_DIR/$v-\$1-dirty")"
+# The app this start waits for (see test_wait_app.sh).
+[[ "\$1" == start && -n "\${QUARANTINE_WAIT_FOR_APP:-}" ]] && echo "$v waits for \$QUARANTINE_WAIT_FOR_APP" >> "\$STUB_LOG"
 [[ -e "\$STUB_FAIL_DIR/$v-\$1" ]] && exit 1
 # <file>-once fails one time only.
 [[ -e "\$STUB_FAIL_DIR/$v-\$1-once" ]] && { rm -f "\$STUB_FAIL_DIR/$v-\$1-once"; exit 1; }

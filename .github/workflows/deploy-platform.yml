@@ -36,6 +36,11 @@ on:
         required: false
         default: false
         type: boolean
+      wait-for-app:
+        description: An app that must stay up after the deploy. If it does not, the deploy fails and the server goes back.
+        required: false
+        default: ""
+        type: string
     outputs:
       unsaved:
         description: "'true' when the server has secrets that git does not have"
@@ -101,6 +106,7 @@ jobs:
       - name: Deploy
         env:
           REF: ${{ inputs.ref }}
+          QUARANTINE_WAIT_FOR_APP: ${{ inputs.wait-for-app }}
         run: |
           set -euo pipefail
           args=()
