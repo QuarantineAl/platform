@@ -750,6 +750,13 @@ cmd_start() {
 
   _start_hook post-start "$org_root" "$env" "$plaintext"
 
+  # Set by a change from the panel: one app was turned on or got a version.
+  if [[ -n "${QUARANTINE_WAIT_FOR_APP:-}" ]]; then
+    local -a app_services
+    mapfile -t app_services < <(profile_services "$env" "$QUARANTINE_WAIT_FOR_APP")
+    wait_app "$env" "$QUARANTINE_WAIT_FOR_APP" "${app_services[@]}"
+  fi
+
   log "quarantine start complete for environment '${env}'"
 }
 
@@ -2375,6 +2382,7 @@ cmd_deploy() {
     || _deploy_fail "core ${version} check failed; nothing was started and core/current is unchanged"
   log "starting with core ${version}"
   if ! core_run_unlocked "${dir}/bin/quarantine" start; then
+    unset QUARANTINE_WAIT_FOR_APP # it may have been down before, too
     if ! _deploy_restore_org; then
       if [[ -n "$prev" ]]; then
         die "start with core ${version} failed; ${_DEPLOY_RESTORE_ERR}. That start already ran, so services may be half-started; nothing else was started. $(_deploy_fix_org), then run 'quarantine start': it uses core ${prev}, which core/current still points at"

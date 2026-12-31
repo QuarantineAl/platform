@@ -72,7 +72,8 @@ server: otherwise a break-in on another server could reach prod.
 
 Choose an app on the map to turn it on or off, or to change its version. The
 page follows the change step by step, and when it fails it shows why, with
-**Undo** and **Try again**. Turning off keeps an app's data.
+**Undo** and **Try again**. A change also fails when the app does not stay up.
+Turning off keeps an app's data.
 
 The panel can't write to your repository. It starts a workflow there:
 
@@ -112,7 +113,7 @@ Set it up once:
      change:
        permissions:
          contents: write
-       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.32.0
+       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.33.0
        with:
          environment: ${{ inputs.environment }}
          action: ${{ inputs.action }}
@@ -231,7 +232,7 @@ secrets, invite codes or logs.
 | `no email went out` | The server has no mail server set up, or it refused. The account exists. Run the command the page shows |
 | `connect GitHub` | See [Change components](#change-components) |
 | `Waiting for dev's runner` | The server's CI runner is busy or off. After 15 minutes the change is dropped |
-| `The deploy failed` | The server runs what it ran before, but git has the change. Press **Undo**. If the reason was on the server, such as a full disk, fix it and press **Try again**. If you fixed it with a merge, deploy again instead: **Try again** repeats the old commit |
+| `The deploy failed` | For example, the app does not stay up. The server runs what it ran before, but git has the change. Press **Undo**. If the reason was on the server, such as a full disk, fix it and press **Try again**. If you fixed it with a merge, deploy again instead: **Try again** repeats the old commit |
 | `Not saved in git`, without a log | GitHub did not start its machine. The run on GitHub says why. For a private repository it is often the month's free minutes or a failed payment: see **Billing** in your organization's settings, or [use your own servers](#write-to-git-from-your-own-servers) |
 | `could not write to the repository` | `main` is protected: let GitHub Actions push to it |
 | `You don't have access` | Grant the role (step 3), then sign in again |
