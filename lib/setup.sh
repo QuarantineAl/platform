@@ -56,7 +56,7 @@ setup_report() {
     # Only owner/name: the address can hold a password too.
     if [[ "$repository" =~ [:/]([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)$ ]]; then repository="${BASH_REMATCH[1]%.git}"; else repository=""; fi
   fi
-  [[ "$(_zitadel mail-get </dev/null)" != '{"on":true}' ]] || email=true
+  [[ "$fresh" != true || "$(_zitadel mail-get </dev/null)" != '{"on":true}' ]] || email=true # it takes a moment, and only a new server's list shows it
   if [[ -n "$(yq '.backup.repository // ""' "$QUARANTINE_CONFIG_FILE")" ]]; then
     backup=on
     last="$(cat "${QUARANTINE_BACKUP_DIR:-/opt/quarantine/backups}/last-success" 2>/dev/null)" || last=""
@@ -70,8 +70,7 @@ setup_report() {
 
 _setup_open_terminal() {
   local in="${QUARANTINE_SETUP_IN:-/dev/tty}" to="${QUARANTINE_SETUP_OUT:-/dev/tty}"
-  { : < "$in"; } 2>/dev/null || die "setup asks questions, so it needs a terminal (with ssh and a command: ssh -t)"
-  exec {SETUP_IN}< "$in" {SETUP_OUT}>> "$to" || die "could not open the terminal"
+  { exec {SETUP_IN}< "$in" {SETUP_OUT}>> "$to"; } 2>/dev/null || die "setup asks questions, so it needs a terminal (with ssh and a command: ssh -t)"
 }
 
 _say() { printf '%s\n' "$*" >&"$SETUP_OUT"; }
@@ -289,7 +288,7 @@ _step_join() {
 _setup_join() {
   local code
   ! _q panel list 2>/dev/null | grep -qxF "$1" || return 0
-  code="$(docker exec quarantine-panel node join-code.js)" || return
+  code="$(docker exec quarantine-panel node join-code.ts)" || return
   _q panel join "$1" --code-stdin <<< "$code"
 }
 _setup_certificate() {

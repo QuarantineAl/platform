@@ -35,6 +35,16 @@ the internet.
 5. **It starts the platform** and prints the panel's address, the name `admin`
    and a first password. You choose your own when you sign in.
 
+## After setup
+
+The panel shows what is left to do. Connecting GitHub from that page comes with
+the next release. Until then this server holds the only copy of its settings, so
+keep one somewhere else too. The passwords in it are encrypted:
+
+```bash title="Your laptop"
+ssh root@qualisoft.example tar -C /opt/quarantine -cz org > qualisoft-platform.tar.gz
+```
+
 ## Options
 
 | | |
@@ -58,4 +68,3 @@ What the commands printed is in `/opt/quarantine/setup.log`.
 
 - The panel may change this server (`manage`), since you set it up from there.
   To let it only look: `sudo quarantine panel access view`.
-- Until you connect GitHub, the server holds the only copy of its settings.

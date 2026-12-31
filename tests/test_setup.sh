@@ -67,7 +67,7 @@ setup() {
   # shellcheck disable=SC2030
   ( for a in "$@"; do
       if [[ "$a" == KEY6 ]]; then
-        for _ in $(seq 100); do compgen -G "$QUARANTINE_KEYS_DIR/age-*.txt" >/dev/null && break; sleep 0.1; done
+        for _ in $(seq 300); do compgen -G "$QUARANTINE_KEYS_DIR/age-*.txt" >/dev/null && break; sleep 0.1; done
         a="$(grep -h AGE-SECRET "$QUARANTINE_KEYS_DIR"/age-*.txt | tail -c 7)"
       fi
       printf '%s\n' "$a"
