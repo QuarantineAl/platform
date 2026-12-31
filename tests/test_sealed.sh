@@ -250,8 +250,10 @@ test_machine_refused() {
   }
   f="$w/new/secrets.sops.yaml"
   sed -i.bak 's/client_secret: .*/client_secret: hunter2/' "$f"; bad "a plain password" "not encrypted"
-  sed -i.bak 's/^a: .*/a: ENC[AES256_GCM,data:x]/' "$f"; bad "another secret" "something else"
-  echo 'b: ENC[AES256_GCM,data:x]' >> "$f"; bad "one more" "something else"
+  # In two pieces: check-core-tree.sh takes the whole for a real one.
+  local other="ENC"'[AES256_GCM,data:x]'
+  sed -i.bak "s/^a: .*/a: $other/" "$f"; bad "another secret" "something else"
+  echo "b: $other" >> "$f"; bad "one more" "something else"
   sed -i.bak "s/$pub/$thief/" "$f"; bad "another recipient" "someone else"
   f="$w/new/app.sops.env"
   sed -i.bak '/^OTHER=/d' "$f"; bad "the app's file" "something else"
