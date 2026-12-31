@@ -113,7 +113,7 @@ Set it up once:
      change:
        permissions:
          contents: write
-       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.33.0
+       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.33.1
        with:
          environment: ${{ inputs.environment }}
          action: ${{ inputs.action }}
