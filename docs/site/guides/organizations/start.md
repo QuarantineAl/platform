@@ -95,7 +95,7 @@ files now, and later for its scripts (step 8):
 
 ```bash title="Laptop"
 gh repo create QualiSoft/platform --private
-git clone --branch v1.37.0 https://github.com/QuarantineAl/platform.git platform-core
+git clone --branch v1.38.0 https://github.com/QuarantineAl/platform.git platform-core
 ```
 
 Leave `platform-core` as it is and never commit it into your repository.
@@ -161,14 +161,20 @@ cat /opt/quarantine/keys/repo_deploy_key.pub
 ```
 
 The last line prints the public half of the key, one line starting with
-`ssh-ed25519`. Add it to your repository: on GitHub, **QualiSoft/platform →
+`ssh-ed25519`.
+
+A new organization on GitHub doesn't allow deploy keys. Allow them first: in
+the organization, **Settings → Member privileges → Deploy keys → Enabled**, then
+**Save**.
+
+Add the key to your repository: on GitHub, **QualiSoft/platform →
 Settings → Deploy keys → Add deploy key**, title `dev server`, paste the
 line, and leave **Allow write access** off.
 
 Then install, still as root on the dev server:
 
 ```bash title="Dev server, as root"
-curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/v1.37.0/install.sh \
+curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/v1.38.0/install.sh \
   | QUARANTINE_DEPLOY_KEY=/opt/quarantine/keys/repo_deploy_key \
     bash -s -- --org git@github.com:QualiSoft/platform.git
 ```
@@ -452,22 +458,45 @@ permissions:
   contents: read
 
 jobs:
+  # A merge deploys dev, or prod when there is no dev. No server yet: nothing.
+  where:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      environment: ${{ steps.pick.outputs.environment }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ inputs.environment }}
+        run: |
+          files="$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$GITHUB_SHA?recursive=1" --jq '.tree[].path')"
+          environment="$ASKED"
+          for name in dev prod; do
+            if [[ -z "$environment" ]] && grep -qx "environments/$name/manifest.yaml" <<< "$files"; then
+              environment="$name"
+            fi
+          done
+          echo "environment=$environment" >> "$GITHUB_OUTPUT"
+
   deploy:
-    uses: QuarantineAl/platform/.github/workflows/deploy-platform.yml@v1.37.0
+    needs: where
+    if: needs.where.outputs.environment != ''
+    uses: QuarantineAl/platform/.github/workflows/deploy-platform.yml@v1.38.0
     with:
-      environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
+      environment: ${{ needs.where.outputs.environment }}
       ref: ${{ github.sha }}
       saves-secrets: true
 
   # Commits the passwords the server made for a new app, encrypted.
   secrets:
-    needs: deploy
+    needs: [where, deploy]
     if: ${{ !cancelled() && needs.deploy.outputs.unsaved == 'true' }}
     permissions:
       contents: write
-    uses: QuarantineAl/platform/.github/workflows/save-secrets.yml@v1.37.0
+    uses: QuarantineAl/platform/.github/workflows/save-secrets.yml@v1.38.0
     with:
-      environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
+      environment: ${{ needs.where.outputs.environment }}
 ```
 
 Use the same release in the `uses:` line as `core.version` in

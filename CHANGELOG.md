@@ -5,6 +5,34 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.38.0
+
+### Added
+
+- `install.sh --setup` turns an empty server into a running platform with a
+  web panel. It asks for your domain, email and Cloudflare token, adds the DNS
+  records when you say yes, shows your recovery key and prints a link. When it
+  stops, it goes on from there. See [quarantine setup](docs/site/cli/setup.md).
+- The panel shows what is left to do on such a server.
+- `quarantine user password <email|admin>` sets a new first password, which
+  the person changes when they sign in.
+- `quarantine init --cf-token-stdin` reads the Cloudflare token from standard
+  input.
+
+### Changed
+
+- The `panel` and `panel-agent` apps run 0.9.0 unless your manifest names
+  another version.
+
+### Fixed
+
+- The guide for a new organization says where to allow deploy keys. GitHub
+  switches them off in new organizations.
+
+### Do this by hand
+
+Nothing. Servers that already run stay as they are.
+
 ## 1.37.0
 
 ### Added

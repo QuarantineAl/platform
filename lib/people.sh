@@ -198,13 +198,20 @@ _project_of() {
 _roles_request() { printf 'POST\t%s\t{"projectId":"%s","pagination":{"limit":1000}}' "$_ZITADEL_ROLES" "$1"; }
 _has_role() { ROLE="$2" yq -p json -e '[(.projectRoles // [])[] | select(.key == strenv(ROLE))] | length > 0' <<<"$1" >/dev/null 2>&1; }
 
+# people_mail — can this Zitadel send email? {"on"}
+people_mail() {
+  local answer
+  answer="$(printf 'POST\t/admin/v1/smtp/_search\t{"query":{"limit":1}}\n' | zitadel_calls)" || return 1
+  yq -p json -o json -I0 '{"on": (.result // [] | length > 0)}' <<<"$answer"
+}
+
 # send_invite <user_id> — asks Zitadel to email a link for setting a
 # password. 0: Zitadel took it. 4: the person has a password. 1: no email.
 # Never asks for the code itself, so it can't end up anywhere.
 send_invite() {
   local answer
-  answer="$(printf 'POST\t/admin/v1/smtp/_search\t{"query":{"limit":1}}\n' | zitadel_calls)" || return 1
-  [[ "$(yq -p json '(.result // []) | length' <<<"$answer")" -gt 0 ]] || { warn "this Zitadel has no mail server set up"; return 1; }
+  answer="$(people_mail)" || return 1
+  [[ "$answer" == '{"on":true}' ]] || { warn "this Zitadel has no mail server set up"; return 1; }
   answer="$(printf 'POST\t/v2/users/%s/invite_code\t{"sendCode":{}}\n' "$1" | zitadel_calls)" && return 0
   # Zitadel's own id for "already initialised".
   [[ "$answer" != *COMMAND-EF34g* ]] || return 4

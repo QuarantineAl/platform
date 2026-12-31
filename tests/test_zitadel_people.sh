@@ -76,6 +76,11 @@ assert_eq '{"open":true,"switchable":false}' "$(policy)" "the organization's own
 ALL='{"allowRegister":true}' OWN='{}'
 assert_eq '{"open":false,"switchable":false}' "$(policy)" "the organization's own policy counts: off"
 
+# --- email -------------------------------------------------------------------
+_fake_answer() { printf '%s\n' "$MAIL"; }
+MAIL='{"result":[{"id":"1"}]}'; assert_eq '{"on":true}' "$(ask people_mail)" "a mail server"
+MAIL='{}'; assert_eq '{"on":false}' "$(ask people_mail)" "none"
+
 test_zitadel_calls_errors() {
   # The real function, with a curl that fails at the second request.
   local out

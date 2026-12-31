@@ -80,6 +80,8 @@ jobs:
             lib/catalog.sh
             lib/envfile.sh
             lib/appenv.sh
+            lib/setup.sh
+            lib/cloudflare.sh
             lib/extensions.sh
             lib/versions.sh
             lib/repoaccess.sh
@@ -89,6 +91,7 @@ jobs:
             lib/coreinstall.sh
             lib/vpn.sh
             lib/status.sh
+            lib/orgtemplate.sh
             lib/panel.sh
             infra/ci/github-runner/watchdog.sh
             tests/run.sh
@@ -134,6 +137,7 @@ jobs:
             tests/test_zitadel_user_email.sh
             tests/panel_fakes.sh
             tests/test_panel_api.sh
+            tests/test_panel_setup.sh
             tests/test_panel_compose.sh
             tests/test_panel_install.sh
             tests/test_panel_join.sh

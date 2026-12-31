@@ -26,6 +26,8 @@ check() {
 check "the word repo_root or REPO_ROOT_SELF is back" -wE 'repo_root|REPO_ROOT_SELF'
 core_from_org='(QUARANTINE_REPO|org_root)}?/(provisioners|lib|catalog\.yaml|VERSION|environments/_template)'
 check "a core file is read from the org root" -E "$core_from_org"
+# lib/orgtemplate.sh makes a new organization's first files from the core's own.
+for i in "${!files[@]}"; do [[ "${files[$i]}" != lib/orgtemplate.sh ]] || unset "files[$i]"; done
 check "an org file is read from the core root" \
   -E '(QUARANTINE_HOME|QUARANTINE_CORE|CORE_ROOT)}?/(environments/[^_]|extensions/|\.sops\.yaml|catalog\.org\.yaml|\.quarantine-locks)'
 

@@ -23,6 +23,9 @@ There are two apps:
   panel's own included. It sends the server's state to the panel, and opens
   no port.
 
+A server made with [`quarantine setup`](../cli/setup.md) has both already. Its
+page also lists what is left to do: GitHub, email, backups and a second server.
+
 ## Turn it on
 
 1. On the server, let the agent ask for its state. Once per server, as root:
@@ -144,7 +147,7 @@ The panel can't write to your repository. It starts a workflow there:
      change:
        permissions:
          contents: write
-       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.37.0
+       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.38.0
        with:
          environment: ${{ inputs.environment }}
          action: ${{ inputs.action }}

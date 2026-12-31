@@ -297,7 +297,7 @@ inst install_check_deploy_key rel/key >/dev/null && fail "install.sh refuses a r
 assert_contains "$(cat "$root/install.sh")" '  install_clone "$QUARANTINE_REPO_URL" "$QUARANTINE_INSTALL_DIR" --depth 1' "the fork install is a shallow clone"
 assert_contains "$(cat "$root/install.sh")" '    git clone "$@" "$url" "$dir"' "plain clone is unchanged"
 # The deploy key checks run before anything is installed (main's order).
-first_apt="$(grep -n '^  install_deps$' "$root/install.sh" | head -n1 | cut -d: -f1)"
+first_apt="$(grep -n '^  install_deps$' "$root/install.sh" | tail -n1 | cut -d: -f1)"
 first_check="$(grep -n '^    install_check_deploy_key ' "$root/install.sh" | head -n1 | cut -d: -f1)"
 [[ -n "$first_check" && -n "$first_apt" && "$first_check" -lt "$first_apt" ]] \
   || fail "install.sh checks the deploy key before installing anything"

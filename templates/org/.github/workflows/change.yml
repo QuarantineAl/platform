@@ -1,0 +1,33 @@
+name: Change a component
+run-name: ${{ inputs.action }} ${{ inputs.app }} on ${{ inputs.environment }} (${{ inputs.change_id }})
+
+# The web panel starts this. By hand, change manifest.yaml instead.
+on:
+  workflow_dispatch:
+    inputs:
+      environment: { type: string, required: true }
+      action: { type: string, required: true }
+      app: { type: string, required: true }
+      version: { type: string, default: "" }
+      expect: { type: string, default: "" }
+      asked_at: { type: string, required: true }
+      change_id: { type: string, required: true }
+      data: { type: string, default: "" }
+
+permissions:
+  contents: read
+
+jobs:
+  change:
+    permissions:
+      contents: write
+    uses: QuarantineAl/platform/.github/workflows/change-component.yml@v__VERSION__
+    with:
+      environment: ${{ inputs.environment }}
+      action: ${{ inputs.action }}
+      app: ${{ inputs.app }}
+      version: ${{ inputs.version }}
+      expect: ${{ inputs.expect }}
+      asked_at: ${{ inputs.asked_at }}
+      change_id: ${{ inputs.change_id }}
+      data: ${{ inputs.data }}
