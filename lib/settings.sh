@@ -42,9 +42,9 @@ settings_now() {
   switches="$(yq -o json -I0 'with_entries(select(.value | type == "!!bool"))' "${dir}/manifest.yaml")" || return 1
   LINES_NOW="$lines" SWITCHES="$switches" yq -p json -o json -I0 '
     (strenv(LINES_NOW) | split("\n")) as $lines | (strenv(SWITCHES) | @jsond) as $switches
-    | [.[] | select(.type != "secret") | . as $s | . + {"value": ([
+    | map(select(.type != "secret")) | map(. as $s | . + {"value": ([
         ([$s | select(.manifest) | $switches | to_entries | .[] | select(.key == $s.key) | .value | tostring]),
-        ([$s | select(.manifest | not) | $lines[] | select(sub("=.*", "") == $s.key) | sub("^[^=]*=", "")])] | map(.[]) | .[0])}]' <<<"$list"
+        ([$s | select(.manifest | not) | $lines[] | select(sub("=.*", "") == $s.key) | sub("^[^=]*=", "")])] | map(.[]) | .[0])})' <<<"$list"
 }
 
 # _setting_bytes <512MB> — as a number, in MB. Fails on anything else.

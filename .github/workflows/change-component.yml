@@ -4,8 +4,9 @@ name: Change a component (reusable)
 # changes an app's version, on one server. The web panel starts it through your own change.yml; see
 # docs/site/guides/panel.md.
 #
-#   allow   on the server: does it let a panel do this?
-#   write   on GitHub's machine: change the manifest on main (*)
+#   allow   on the server: does it let a panel do this? For a secret, it also
+#           opens it and encrypts it into the app's file
+#   write   on GitHub's machine: change the file on main (*)
 #   deploy  on the server: like after any merge, and the app must stay up
 #   stop    on the server: SigNoz and the VPN, which a deploy never stops
 #   save    on GitHub's machine: commit the secrets the deploy generated (*)
@@ -25,7 +26,7 @@ on:
         required: true
         type: string
       action:
-        description: on, off or version
+        description: on, off, version, set, secret or secret-undo
         required: true
         type: string
       app:
@@ -84,6 +85,17 @@ jobs:
           set -euo pipefail
           bash /opt/quarantine/core/current/scripts/install-deps.sh # a new runner container has no tools yet
           /opt/quarantine/core/current/bin/quarantine change allow --version "$VERSION" --asked-at "$ASKED_AT" --data "$DATA" "$ACTION" "$APP"
+      - name: Prepare the secret
+        if: ${{ inputs.action == 'secret' }}
+        run: /opt/quarantine/core/current/bin/quarantine change prepare --data "$DATA" "$ACTION" "$APP" "$RUNNER_TEMP/prepared"
+      - uses: actions/upload-artifact@v7
+        if: ${{ inputs.action == 'secret' }}
+        with:
+          name: prepared-${{ inputs.environment }}
+          path: ${{ runner.temp }}/prepared
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
 
   write:
     name: write
@@ -118,11 +130,16 @@ jobs:
           git clone --quiet --depth 1 --branch "v$(pin version)" "$source" "$core"
           [[ "$(git -C "$core" rev-parse HEAD)" == "$(pin commit)" ]] || { echo "::error::the release is not the commit that quarantine.yaml pins"; exit 1; }
           bash "$core/scripts/install-deps.sh"
-      - name: Change the manifest
+      - uses: actions/download-artifact@v8
+        if: ${{ inputs.action == 'secret' }}
+        with:
+          name: prepared-${{ inputs.environment }}
+          path: ${{ runner.temp }}/prepared
+      - name: Change it
         id: write
         run: |
           set -euo pipefail
-          commit="$("$RUNNER_TEMP/core/bin/quarantine" change write --org org --env "$ENVIRONMENT" --version "$VERSION" --expect "$EXPECT" --data "$DATA" --change-id "$CHANGE_ID" "$ACTION" "$APP")"
+          commit="$("$RUNNER_TEMP/core/bin/quarantine" change write --org org --env "$ENVIRONMENT" --version "$VERSION" --expect "$EXPECT" --data "$DATA" --change-id "$CHANGE_ID" --prepared "$RUNNER_TEMP/prepared" "$ACTION" "$APP")"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   deploy:

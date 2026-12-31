@@ -45,6 +45,8 @@ source "${QUARANTINE_HOME}/lib/catalog.sh"
 source "${QUARANTINE_HOME}/lib/envfile.sh"
 # shellcheck source=../lib/settings.sh
 source "${QUARANTINE_HOME}/lib/settings.sh"
+# shellcheck source=../lib/sealed.sh
+source "${QUARANTINE_HOME}/lib/sealed.sh"
 # shellcheck source=../lib/appenv.sh
 source "${QUARANTINE_HOME}/lib/appenv.sh"
 # shellcheck source=../lib/extensions.sh
@@ -115,7 +117,7 @@ fi
 # cmd_change — what the workflows change-component.yml and save-secrets.yml
 # run; see lib/change.sh.
 cmd_change() {
-  local sub="${1:-}" org="" env="" version="" asked="" expect="" data="" id=""
+  local sub="${1:-}" org="" env="" version="" asked="" expect="" data="" id="" prepared=""
   local -a rest=()
   [[ $# -gt 0 ]] && shift
   while [[ $# -gt 0 ]]; do
@@ -127,12 +129,14 @@ cmd_change() {
       --expect) expect="${2:-}"; shift 2 ;;
       --data) data="${2:-}"; shift 2 ;;
       --change-id) id="${2:-}"; shift 2 ;;
+      --prepared) prepared="${2:-}"; shift 2 ;;
       -*) die "unknown option for change: $1" ;;
       *) rest+=("$1"); shift ;;
     esac
   done
   case "$sub:${#rest[@]}" in
     allow:2) load_config; change_allow "${rest[@]}" "$version" "$asked" "$data" ;;
+    prepare:3) load_config; change_prepare "${rest[@]}" "$data" ;;
     unsaved:1) load_config; change_unsaved "${rest[0]}" ;;
     write:2 | save:1)
       [[ -d "$org/.git" ]] || die "--org must be a clone of the organization's repository"
@@ -140,8 +144,8 @@ cmd_change() {
       # Workflows only: it moves this clone to main and pushes.
       [[ "${GITHUB_ACTIONS:-}" == true ]] || die "quarantine change ${sub} runs in GitHub Actions; by hand, use 'quarantine app' and git"
       QUARANTINE_REPO="$(cd -P "$org" && pwd)"
-      if [[ "$sub" == write ]]; then change_write "$env" "${rest[@]}" "$version" "$expect" "$data" "$id"; else change_save "$env" "${rest[0]}"; fi ;;
-    *) die "usage: quarantine change allow|write|unsaved|save (see docs/site/cli/change.md)" ;;
+      if [[ "$sub" == write ]]; then change_write "$env" "${rest[@]}" "$version" "$expect" "$data" "$id" "$prepared"; else change_save "$env" "${rest[0]}"; fi ;;
+    *) die "usage: quarantine change allow|prepare|write|unsaved|save (see docs/site/cli/change.md)" ;;
   esac
 }
 

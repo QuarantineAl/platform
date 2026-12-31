@@ -8,9 +8,13 @@
 #
 #   change_allow <action> <app> <version> <asked-at> <data>
 #       on the server: may a panel ask for this here? Dies with the reason.
-#   change_write <env> <action> <app> <version> <expected commit> <data> <id>
+#   change_prepare <action> <app> <folder> <data>
+#       on the server, for a secret: opens it, and puts main's copy of the
+#       app's secrets file with the new value into the folder.
+#   change_write <env> <action> <app> <version> <expected commit> <data> <id> <folder>
 #       in a clone of the organization's repository: changes the one entry in
 #       the manifest, checks it, commits and pushes. Prints the commit.
+#       <folder>: what change_prepare made.
 #   change_unsaved <folder>
 #       on the server: when it generated secrets that git does not have,
 #       copies the secrets file there. Prints true or false.
@@ -19,10 +23,12 @@
 #   change_pending
 #       on the server: what is merged and not deployed here, as JSON.
 #
-# <action> is on, off, version or set. An empty version is the platform's
+# <action> is on, off, version, set, secret or secret-undo. An empty version is the platform's
 # default. <data> is JSON, and empty for the first three:
 #   set   {"values": {"POSTGRES_MAX_CONNECTIONS": "200", "OTHER": null}}
 #         null takes the setting back to its default (lib/settings.sh).
+#   secret       {"key": "SHOP_API_KEY", "sealed": "..."} (lib/sealed.sh)
+#   secret-undo  {"key": "SHOP_API_KEY", "change": "<id of that change>"}
 # <id> is the panel's own for this change. It goes into the commit, and the
 # server reports the ids it has (lib/status.sh): that is how the panel sees
 # that a change which failed arrived later after all.
@@ -36,6 +42,7 @@ _CHANGE_NAME_RE='^[a-z][a-z0-9-]{0,62}$'
 _CHANGE_VERSION_RE='^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$'
 _CHANGE_ID_RE='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
 _CHANGE_SECRETS=secrets.sops.yaml
+_CHANGE_NEW=app.sops.env
 
 # change_lock <app> — why a panel may not change it: always (the platform
 # needs it), platform (part of it), own (the organization's own app, which
@@ -58,11 +65,16 @@ _change_switch() {
 # _change_valid <action> <app> <version> <data> — what may be asked at all.
 _change_valid() {
   local lock
-  [[ "$1" =~ ^(on|off|version|set)$ ]] || die "unknown change '$1' (on, off, version or set)"
+  [[ "$1" =~ ^(on|off|version|set|secret|secret-undo)$ ]] || die "unknown change '$1' (on, off, version, set, secret or secret-undo)"
   [[ "$2" =~ $_CHANGE_NAME_RE ]] || die "'$2' is not an app's name"
   if [[ "$1" == set ]]; then
     [[ -z "$3" ]] || die "settings take no version"
     _change_set_valid "$2" "$4"
+    return
+  fi
+  if [[ "$1" == secret* ]]; then
+    [[ -z "$3" ]] || die "a secret takes no version"
+    _change_secret_valid "$@"
     return
   fi
   [[ -z "$3" || "$3" =~ $_CHANGE_VERSION_RE ]] || die "'$3' is not a version"
@@ -82,7 +94,9 @@ _change_valid() {
 # app declares, and fit it.
 _change_set_valid() {
   local declared entry key setting value why
+  # The names first: yq reads a * or ? in one as "any", also when it deletes.
   (( ${#2} <= 20000 )) && yq -p json -e '(type == "!!map") and (length == 1) and has("values") and ((.values | type) == "!!map") and ((.values | length) > 0) and ((.values | length) <= 30)
+      and ([.values | keys | .[] | tostring | test("^[A-Za-z][A-Za-z0-9_]{0,99}$")] | all_c(.))
       and ([.values[] | type] | all_c(. == "!!str" or . == "!!null"))' <<<"$2" >/dev/null 2>&1 || die "these settings can't be read"
   declared="$(settings_of "$1")" || exit 1
   while read -r entry; do
@@ -98,6 +112,21 @@ _change_set_valid() {
   done < <(yq -p json -o json -I0 '.values | to_entries | .[]' <<<"$2")
 }
 
+# _change_secret_valid <action> <app> "" <data>
+_change_secret_valid() {
+  local key declared second=sealed
+  [[ "$1" == secret ]] || second=change
+  (( ${#4} <= 70000 )) && SECOND="$second" yq -p json -e '(type == "!!map") and (length == 2) and ((.key | type) == "!!str") and ((.[strenv(SECOND)] | type) == "!!str")' <<<"$4" >/dev/null 2>&1 \
+    || die "this secret can't be read"
+  key="$(yq -p json '.key' <<<"$4")"
+  [[ "$1" == secret || "$(yq -p json '.change' <<<"$4")" =~ $_CHANGE_ID_RE ]] || die "that is not the id of a change"
+  [[ "$(NAME="$2" yq '[.components[] | select(.name == strenv(NAME))] | length' "${QUARANTINE_CORE}/components.yaml")" == 0 ]] || die "'$2' is part of the platform; its secrets can't be changed from a panel"
+  declared="$(settings_of "$2")" || exit 1
+  [[ "$key" =~ $_ENVFILE_KEY_RE && "$(KEY="$key" yq -p json '.[] | select(.key == strenv(KEY)) | .key' <<<"$declared")" == "$key" ]] \
+    || die "'${key}' of '$2' can't be changed from a panel: its catalog entry doesn't declare it"
+  [[ "$(KEY="$key" yq -p json '.[] | select(.key == strenv(KEY)) | .type' <<<"$declared")" == secret ]] || die "'${key}' is not a secret"
+}
+
 change_allow() {
   local now level
   _change_valid "$1" "$2" "$3" "$5"
@@ -110,10 +139,91 @@ change_allow() {
     || die "this request is older than 15 minutes, so nothing was changed. Ask again"
   [[ "$1 $2" != "on vpn" || -f "${VPN_DIR}/server.key" ]] \
     || die "the VPN was never installed on this server. Do that once, as root: quarantine vpn install"
+  if [[ "$1" == secret ]]; then
+    sealed_open "$2" "$(yq -p json '.key' <<<"$5")" "$(yq -p json '.sealed' <<<"$5")" >/dev/null
+    # shellcheck disable=SC2016 # these are lines for a compose file
+    secrets_loaded "$2" || die "'$2' would not get this secret: its compose file must load it, under the service, with
+    env_file:
+      - path: ../../../environments/\${QUARANTINE_ENV}/apps/$2.env
+        required: false"
+  fi
   log "allowed: $1 $2${3:+ }$3"
 }
 
+# _change_fetch_main — main as it is now, on a server. Prints a ref of its
+# own: a deploy may be fetching origin/main right now.
+_change_fetch_main() {
+  git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" fetch --quiet --no-write-fetch-head --refmap= origin "+refs/heads/main:refs/quarantine/$1" \
+    || die "could not ask the repository what is new"
+  echo "refs/quarantine/$1"
+}
+
+change_prepare() {
+  local action="$1" app="$2" folder="$3" data="$4" key value ref file new
+  [[ "$action" == secret ]] || die "'${action}' needs no preparing"
+  _change_valid "$action" "$app" "" "$data"
+  key="$(yq -p json '.key' <<<"$data")"
+  value="$(sealed_open "$app" "$key" "$(yq -p json '.sealed' <<<"$data")")" || exit 1
+  ref="$(_change_fetch_main prepare)" || exit 1
+  file="environments/${QUARANTINE_ENV}/apps/${app}.sops.env" new="${folder}/${_CHANGE_NEW}"
+  mkdir -p "$folder" && rm -f "$new" || die "could not write to ${folder}"
+  if git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" cat-file -e "${ref}:${file}" 2>/dev/null; then
+    git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" show "${ref}:${file}" > "$new" || die "could not read ${file}"
+  else
+    # An empty one first. sops can only change a value in a file.
+    git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" show "${ref}:.sops.yaml" > "${folder}/.sops.yaml" || die "there is no .sops.yaml"
+    printf '%s=\n' "$key" | sops --config "${folder}/.sops.yaml" -e --input-type dotenv --output-type dotenv --filename-override "$file" /dev/stdin > "$new" 2>/dev/null \
+      || die "could not make ${file} (does .sops.yaml have a rule for environments/${QUARANTINE_ENV}?)"
+    rm -f "${folder}/.sops.yaml"
+  fi
+  # The value goes in on stdin, and stderr is dropped: neither a process list
+  # nor an error may show it.
+  if ! SOPS_AGE_KEY_FILE="$(age_key_path "$QUARANTINE_ENV")" sops set --value-stdin --input-type dotenv --output-type dotenv "$new" "[\"${key}\"]" <<<"$value" >/dev/null 2>&1; then
+    rm -f "$new"; die "could not put the secret into ${file}"
+  fi
+  log "prepared ${file}"
+}
+
 # --- in a clone of the organization's repository -----------------------------
+
+# _change_env_new <new> <now> <secrets.sops.yaml> <KEY>... — may the app's
+# secrets file that a server prepared (new) replace the one in git (now, which
+# may not exist)? Only these keys may differ, and they must be encrypted. A
+# server that was broken into can't use this for anything else. Dies if not.
+_change_env_new() {
+  local new="$1" now="$2" people="$3" key keys rest
+  shift 3
+  [[ -f "$new" ]] || die "there is no new secrets file"
+  (( $(wc -c < "$new") <= 1000000 )) || die "the secrets file is too big"
+  for key in "$@"; do
+    [[ "$(grep -c "^${key}=" "$new")" == 1 ]] && LC_ALL=C grep -qE "^${key}=ENC\\[AES256_GCM,data:[A-Za-z0-9+/=]+,iv:[A-Za-z0-9+/=]+,tag:[A-Za-z0-9+/=]+,type:str\\]\$" "$new" \
+      || die "the new value of ${key} is not encrypted"
+  done
+  # sops writes these three again each time.
+  keys="^($(IFS='|'; echo "$*")|sops_(mac|lastmodified|version))="
+  rest="$(grep -vE "$keys" "$new")" || true
+  if [[ -f "$now" ]]; then
+    [[ "$rest" == "$(grep -vE "$keys" "$now")" ]] || die "something else in the app's secrets file is not as in git. If someone just changed it, try again"
+    return 0
+  fi
+  [[ -z "$(grep -vE '^sops_(unencrypted_suffix=_unencrypted|age__list_[0-9]+__map_(enc|recipient)=.*)$' <<<"$rest")" ]] || die "something else is in the app's new secrets file"
+  [[ "$(sed -nE 's/^sops_age__list_[0-9]+__map_recipient=//p' <<<"$rest" | sort)" == "$(yq '.sops.age[].recipient' "$people" | sort)" ]] \
+    || die "the app's new secrets file is encrypted for someone else than secrets.sops.yaml"
+}
+
+# _change_undo_file <file> <change id> — that file as it was before the change.
+_change_undo_file() {
+  local commit now before
+  # GitHub's checkout has only the newest commit.
+  [[ "$(_change_git rev-parse --is-shallow-repository)" != true ]] || _change_git fetch --quiet --unshallow origin main || die "could not read the repository"
+  commit="$(_change_git log -n 1 --format=%H --fixed-strings --grep="Change-Id: $2" HEAD -- "$1")" || die "could not read the repository"
+  [[ -n "$commit" ]] || die "that change is not in git, so there is nothing to undo"
+  now="$(_change_git rev-parse --verify --quiet "HEAD:$1" || true)"
+  before="$(_change_git rev-parse --verify --quiet "${commit}^:$1" || true)"
+  [[ "$now" != "$before" ]] || return 0
+  [[ "$now" == "$(_change_git rev-parse --verify --quiet "${commit}:$1" || true)" ]] || die "the app's secrets file changed since, so it was not put back. Type the old value instead"
+  if [[ -n "$before" ]]; then _change_git show "$before" > "${QUARANTINE_REPO}/$1"; else rm "${QUARANTINE_REPO}/$1"; fi
+}
 
 # _change_is_on <app> <manifest>
 _change_is_on() {
@@ -205,8 +315,9 @@ _change_newest() {
 }
 
 change_write() {
-  local env="$1" action="$2" app="$3" version="$4" expect="$5" data="$6" id="$7" file="environments/$1/manifest.yaml" subject try head needs compose image
+  local env="$1" action="$2" app="$3" version="$4" expect="$5" data="$6" id="$7" prepared="$8" file="environments/$1/manifest.yaml" subject try head needs compose image
   local -a files=("$file")
+  local key="" secrets="environments/$1/apps/$3.sops.env"
   [[ -z "$id" || "$id" =~ $_CHANGE_ID_RE ]] || die "that is not the id of the change"
   QUARANTINE_ENV="$env"
   for ((try = 1; try <= CHANGE_TRIES; try++)); do
@@ -232,15 +343,22 @@ change_write() {
       off) subject="Turn off ${app} on ${env}" ;;
       version) if [[ -n "$version" ]]; then subject="Run ${app} ${version} on ${env}"; else subject="Run the default version of ${app} on ${env}"; fi ;;
       set) subject="Change the settings of ${app} on ${env}" ;;
+      secret*) key="$(yq -p json '.key' <<<"$data")"; files=("$secrets")
+        if [[ "$action" == secret ]]; then subject="Set the secret ${key} of ${app} on ${env}"; else subject="Put back the secret ${key} of ${app} on ${env}"; fi ;;
     esac
     if [[ "$action" == set ]]; then
       files=("$file" "environments/${env}/settings.env")
       [[ -f "${QUARANTINE_REPO}/${files[1]}" ]] || : > "${QUARANTINE_REPO}/${files[1]}"
       _change_edit_set "$app" "$data" "${QUARANTINE_REPO}/environments/${env}" || die "could not change the settings"
+    elif [[ "$action" == secret ]]; then
+      _change_env_new "${prepared}/${_CHANGE_NEW}" "${QUARANTINE_REPO}/${secrets}" "${QUARANTINE_REPO}/environments/${env}/${_CHANGE_SECRETS}" "$key"
+      mkdir -p "$(dirname "${QUARANTINE_REPO}/${secrets}")" && cat "${prepared}/${_CHANGE_NEW}" > "${QUARANTINE_REPO}/${secrets}" || die "could not write ${secrets}"
+    elif [[ "$action" == secret-undo ]]; then
+      _change_undo_file "$secrets" "$(yq -p json '.change' <<<"$data")"
     else
       _change_edit "$action" "$app" "$version" "${QUARANTINE_REPO}/${file}" || die "could not change ${file}"
     fi
-    if _change_git diff --quiet -- "${files[@]}" && [[ -z "$(_change_git status --porcelain -- "${files[@]}")" ]]; then
+    if [[ -z "$(_change_git status --porcelain -- "${files[@]}")" ]]; then
       # Also when this step is repeated: go on to the deploy.
       log "git already says so"
       printf '%s\n' "$head"
@@ -328,10 +446,8 @@ change_save() {
 # --- what a deploy would bring -------------------------------------------------
 
 change_pending() {
-  local ref=refs/quarantine/pending list
-  # A ref of its own: a deploy may be fetching origin/main right now.
-  git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" fetch --quiet --no-write-fetch-head --refmap= origin "+refs/heads/main:${ref}" \
-    || die "could not ask the repository what is new"
+  local ref list
+  ref="$(_change_fetch_main pending)" || exit 1
   list="$(git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" log --first-parent -n 51 --format='%H %s' "HEAD..${ref}")" || die "could not read the commits"
   BASE="$(git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" rev-parse HEAD)" \
   TIP="$(git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" rev-parse "$ref")" LIST="$list" yq -n -o json -I0 '

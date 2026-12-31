@@ -121,6 +121,7 @@ assert_eq "" "$(yq '.jobs[].steps[].run // "" | select(test("git clone") and (te
 assert_eq "allow" "$(yq '.jobs.write.needs' "$change")" "nothing is written before the server allows it"
 assert_eq "deploy" "$(yq '.jobs.stop.needs' "$change")" "nothing is stopped before it is deployed"
 assert_eq "\${{ inputs.action == 'off' && (inputs.app == 'signoz' || inputs.app == 'vpn') }}" "$(yq '.jobs.stop.if' "$change")" "only what a deploy leaves running"
+assert_eq "\${{ inputs.action == 'secret' }}" "$(yq '[.jobs[].steps[] | select((.with.name // "") == "prepared-*" or .name == "Prepare the secret") | .if] | unique | .[]' "$change")" "a secret is encrypted on the server, and only a secret"
 assert_eq '${{ inputs.data }} ${{ inputs.change_id }}' "$(yq '.jobs.write.env | .DATA + " " + .CHANGE_ID' "$change")" "the writing job gets the request's data"
 assert_eq "write deploy" "$(yq '[.jobs.deploy.needs, .jobs.save.needs] | join(" ")' "$change")" "then deploy, then save"
 assert_eq '${{ needs.write.outputs.commit }}' "$(yq '.jobs.deploy.with.ref' "$change")" "deploys the commit it made"

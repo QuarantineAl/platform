@@ -5,6 +5,32 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.36.0
+
+### Added
+
+- Secrets on the panel: an app can list them in the catalog with
+  `type: secret`, and people can give them a new value. The browser encrypts it
+  for the server (#135). See
+  [Let people change settings](docs/site/guides/apps/settings.md#secrets).
+- `quarantine change secret` and `secret-undo`, and `quarantine change
+  prepare`, which puts the new value into the app's file (#135).
+
+### Changed
+
+- The `panel` and `panel-agent` apps run 0.7.0 unless your manifest names
+  another version (#135).
+
+### Fixed
+
+- Security, in 1.35.0 only: with the key of the panel's GitHub App, a request
+  could name a setting `*` and so remove every app from the manifest. Update if
+  you run 1.35.0.
+
+### Do this by hand
+
+Nothing.
+
 ## 1.35.0
 
 ### Added

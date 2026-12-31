@@ -283,7 +283,7 @@ _panel_read() {
     people.apps) _panel_ask people-apps "" ;;
     signup.get) _panel_ask people-signup "" ;;
     settings.get)
-      if reply="$(settings_now "$(yq -p json '.args.app' <<<"$req")")" && [[ -n "$reply" ]]; then printf '{"ok":true,"result":{"settings":%s}}' "$reply"
+      if reply="$(_panel_settings "$(yq -p json '.args.app' <<<"$req")")" && [[ -n "$reply" ]]; then printf '{"ok":true,"result":%s}' "$reply"
       else _panel_api_error internal "could not read the settings"; fi ;;
     deploy.pending)
       if reply="$(change_pending)" && [[ -n "$reply" ]]; then printf '{"ok":true,"result":%s}' "$reply"; else _panel_api_error internal "could not tell what is new"; fi ;;
@@ -370,6 +370,17 @@ _panel_log_change() {
     + ": " + ((strenv(REPLY) | @jsond) as $r | ({"true": "done", "false": ($r.code // "?")} | .[$r.ok | tostring]))
     + " (asked by " + (.actor | tostring) + ", as the panel says)"' <<<"$2" 2>/dev/null)" || line="panel change: ${1}: could not be described"
   log "$(printf '%s' "$line" | tr -d '[:cntrl:]' | cut -c1-1000)"
+}
+
+# _panel_settings <app> — what can be set, and which secrets have a value.
+_panel_settings() {
+  local settings secrets recipient="" problem=""
+  settings="$(settings_now "$1")" && secrets="$(secrets_now "$1")" || return 1
+  if [[ "$secrets" != '[]' ]]; then
+    recipient="$(sealed_recipient)" || return 1
+    secrets_loaded "$1" || problem=not_loaded
+  fi
+  printf '{"settings":%s,"secrets":%s,"recipient":"%s","problem":"%s"}' "$settings" "$secrets" "$recipient" "$problem"
 }
 
 _panel_api_handle() {

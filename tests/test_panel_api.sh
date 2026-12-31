@@ -57,6 +57,7 @@ test_panel_api_settings() {
   one_line "$out" settings
   assert_eq "POSTGRES_MAX_CONNECTIONS 200 100" "$(field "$out" '.result.settings[0] | .key + " " + .value + " " + .default')" "what is set, and the default"
   assert_eq null "$(field "$out" '.result.settings[1].value')" "not set"
+  assert_eq '[] ' "$(field "$out" '.result | (.secrets | @json) + " " + .recipient')" "and no secrets"
   for bad in '{}' '{"app":"../x"}' '{"app":5}'; do
     assert_eq bad_request "$(field "$(api "{\"op\":\"settings.get\",\"args\":$bad}")" .code)" "$bad"
   done
