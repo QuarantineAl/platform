@@ -161,7 +161,13 @@ cat /opt/quarantine/keys/repo_deploy_key.pub
 ```
 
 The last line prints the public half of the key, one line starting with
-`ssh-ed25519`. Add it to your repository: on GitHub, **QualiSoft/platform →
+`ssh-ed25519`.
+
+A new organization on GitHub doesn't allow deploy keys. Allow them first: in
+the organization, **Settings → Member privileges → Deploy keys → Enabled**, then
+**Save**.
+
+Add the key to your repository: on GitHub, **QualiSoft/platform →
 Settings → Deploy keys → Add deploy key**, title `dev server`, paste the
 line, and leave **Allow write access** off.
 

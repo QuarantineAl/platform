@@ -224,7 +224,7 @@ panel_list() {
 
 PANEL_API_MAX=65536
 # What this server can do for a panel; `quarantine status --json` reports it.
-PANEL_READS="status people.list people.apps signup.get deploy.pending settings.get machine.list"
+PANEL_READS="status people.list people.apps signup.get deploy.pending settings.get machine.list setup.get"
 PANEL_CHANGES="person.add person.invite person.grant person.revoke person.remove signup.set machine.grant machine.revoke machine.remove"
 
 panel_operations() {
@@ -246,7 +246,7 @@ _panel_args_ok() {
   local text='type == "!!str" and (test("[[:cntrl:]]") | not)'
   local expr
   case "$1" in
-    people.apps|signup.get|deploy.pending|machine.list) return 0 ;;
+    people.apps|signup.get|deploy.pending|machine.list|setup.get) return 0 ;;
     settings.get) expr='.app | (type == "!!str" and test("^[a-z][a-z0-9-]{0,62}$"))' ;;
     people.list) expr="(.group == \"team\" or .group == \"apps\") and (.search | (${text} and test(\"^.{0,100}\$\")))
       and (.offset | (type == \"!!int\" and . >= 0 and . <= 1000000)) and (.limit | (type == \"!!int\" and . >= 1 and . <= 50))" ;;
@@ -286,6 +286,8 @@ _panel_read() {
     people.apps) _panel_ask people-apps "" ;;
     signup.get) _panel_ask people-signup "" ;;
     machine.list) _panel_machines ;;
+    setup.get)
+      if reply="$(setup_report)" && [[ -n "$reply" ]]; then printf '{"ok":true,"result":%s}' "$reply"; else _panel_api_error internal "could not tell how far the setup is"; fi ;;
     settings.get)
       if reply="$(_panel_settings "$(yq -p json '.args.app' <<<"$req")")" && [[ -n "$reply" ]]; then printf '{"ok":true,"result":%s}' "$reply"
       else _panel_api_error internal "could not read the settings"; fi ;;
