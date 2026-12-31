@@ -225,6 +225,7 @@ test_machine_refused() {
     assert_contains "$out" "$2" "$1"
     [[ ! -e "$w/new/secrets.sops.yaml" && ! -e "$w/new/app.sops.env" ]] || fail "$1: left something"
   }
+  no "a line break in the name" "can't be read" '{"name":"bot\n","app":"n8n","role":"n8n:access"}'
   no "a bad name" "small letters" '{"name":"Bot","app":"n8n","role":"n8n:access"}'
   no "the panel's admin" "can't be an admin" '{"name":"bot","app":"panel","role":"panel:admin"}'
   no "more" "can't be read" '{"name":"bot","app":"n8n","role":"x","y":"z"}'

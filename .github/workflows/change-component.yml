@@ -85,7 +85,9 @@ jobs:
         run: |
           set -euo pipefail
           bash /opt/quarantine/core/current/scripts/install-deps.sh # a new runner container has no tools yet
-          /opt/quarantine/core/current/bin/quarantine change allow --version "$VERSION" --asked-at "$ASKED_AT" --data "$DATA" "$ACTION" "$APP"
+          data=()
+          [[ -z "$DATA" ]] || data=(--data "$DATA") # an older release on the server doesn't know it
+          /opt/quarantine/core/current/bin/quarantine change allow --version "$VERSION" --asked-at "$ASKED_AT" "${data[@]}" "$ACTION" "$APP"
       - name: Prepare what is encrypted
         if: ${{ inputs.action == 'secret' || inputs.action == 'machine-add' }}
         run: /opt/quarantine/core/current/bin/quarantine change prepare --data "$DATA" "$ACTION" "$APP" "$RUNNER_TEMP/prepared"

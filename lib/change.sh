@@ -105,7 +105,9 @@ _change_valid() {
 # app declares, and fit it.
 _change_set_valid() {
   local declared entry key setting value why
+  # The names first: yq reads a * or ? in one as "any", also when it deletes.
   (( ${#2} <= 20000 )) && yq -p json -e '(type == "!!map") and (length == 1) and has("values") and ((.values | type) == "!!map") and ((.values | length) > 0) and ((.values | length) <= 30)
+      and ([.values | keys | .[] | tostring | test("^[A-Za-z][A-Za-z0-9_]{0,99}$")] | all_c(.))
       and ([.values[] | type] | all_c(. == "!!str" or . == "!!null"))' <<<"$2" >/dev/null 2>&1 || die "these settings can't be read"
   declared="$(settings_of "$1")" || exit 1
   while read -r entry; do
@@ -151,7 +153,7 @@ _change_machine_user() {
 
 # _change_machine_valid <app that uses it> <data>
 _change_machine_valid() {
-  (( ${#2} <= 1000 )) && yq -p json -e '(type == "!!map") and (length == 3) and ([.name, .app, .role] | all_c((. | type) == "!!str"))' <<<"$2" >/dev/null 2>&1 || die "this machine user can't be read"
+  (( ${#2} <= 1000 )) && yq -p json -e '(type == "!!map") and (length == 3) and ([.name, .app, .role] | all_c((. | type) == "!!str")) and ([.name, .app, .role] | all_c((. | test("[[:cntrl:]]")) == false))' <<<"$2" >/dev/null 2>&1 || die "this machine user can't be read"
   [[ "$(yq -p json '.name' <<<"$2")" =~ $_CHANGE_MACHINE_RE ]] || die "a machine user's name has only small letters, digits and hyphens"
   [[ "$(yq -p json '.app' <<<"$2")" =~ $_CHANGE_NAME_RE && "$(yq -p json '.role' <<<"$2")" =~ ^[A-Za-z0-9._:-]{1,100}$ ]] || die "that is not a role"
   [[ "$(yq -p json '.role' <<<"$2")" != panel:admin ]] || die "a program can't be an admin of the panel"

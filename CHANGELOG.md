@@ -20,10 +20,16 @@ Maintainers: [docs/releasing.md](docs/releasing.md).
 
 - The `panel` and `panel-agent` apps run 0.8.0 unless your manifest names
   another version.
+- A setting of type `number` takes only whole numbers.
 
 ### Fixed
 
-Nothing.
+- Security, since 1.35.0: with the key of the panel's GitHub App, a request
+  could name a setting `*` and so remove every app from the manifest. Take this
+  release if you have 1.35.0 or 1.36.0.
+- Undo was refused when the old value was written by hand as `2g` or `info`.
+- A server on an older release than the repository refused every change from
+  the panel.
 
 ### Do this by hand
 
