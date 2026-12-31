@@ -10,7 +10,7 @@ a map: what runs on it, what needs attention, and what is off. It follows
 the servers by itself, within about 15 seconds.
 
 It also shows the people who can sign in, and their roles. A server can
-allow the panel to change those, and to turn apps on and off. Everything else
+allow the panel to change those, and to turn components on and off. Everything else
 is still done with the commands on this site, and the page shows which one to
 use.
 
@@ -73,14 +73,23 @@ server: otherwise a break-in on another server could reach prod.
 Choose an app on the map to turn it on or off, or to change its version. The
 page follows the change step by step, and when it fails it shows why, with
 **Undo** and **Try again**. A change also fails when the app does not stay up.
-Turning off keeps an app's data.
+Turning off keeps the data.
+
+You can also switch SigNoz and the VPN:
+
+- **SigNoz** needs about 1.2 GB of memory. The page shows how much the server
+  has free. While it is off, no logs and traces are kept, and its alerts are
+  silent.
+- **The VPN** can be turned on once it was installed: run `quarantine vpn
+  install` on the server, as root. While it is off, nobody gets in through it.
 
 The panel can't write to your repository. It starts a workflow there:
 
 1. The server says whether it allows this.
 2. GitHub's own machine changes one entry in the manifest on `main`, after
    `quarantine check` accepts it.
-3. The server deploys that commit, like after any merge.
+3. The server deploys that commit, like after any merge. SigNoz and the VPN are
+   then stopped, if you turned them off.
 4. If the server made new passwords, GitHub's machine commits them,
    encrypted.
 
@@ -105,6 +114,7 @@ Set it up once:
          expect: { type: string, default: "" }
          asked_at: { type: string, required: true }
          change_id: { type: string, required: true }
+         data: { type: string, default: "" }
 
    permissions:
      contents: read
@@ -113,7 +123,7 @@ Set it up once:
      change:
        permissions:
          contents: write
-       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.33.1
+       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.34.0
        with:
          environment: ${{ inputs.environment }}
          action: ${{ inputs.action }}
@@ -121,6 +131,8 @@ Set it up once:
          version: ${{ inputs.version }}
          expect: ${{ inputs.expect }}
          asked_at: ${{ inputs.asked_at }}
+         change_id: ${{ inputs.change_id }}
+         data: ${{ inputs.data }}
    ```
 
 2. On the panel, open **Servers** and press **Connect GitHub**. You must be
@@ -141,7 +153,7 @@ On prod the page first lists everything that is merged and not deployed there,
 because it goes along, and you type `prod` to start.
 
 These stay on the command line: your own apps, whose own deploys set their
-version; SigNoz, the VPN and the runner; and the panel itself.
+version; the runner; and the panel itself.
 
 Each change uses one or two of your GitHub minutes, or none if you let
 [your own servers](#write-to-git-from-your-own-servers) do it. If your `main` branch is
@@ -234,6 +246,7 @@ secrets, invite codes or logs.
 | `Waiting for dev's runner` | The server's CI runner is busy or off. After 15 minutes the change is dropped |
 | `The deploy failed` | For example, the app does not stay up. The server runs what it ran before, but git has the change. Press **Undo**. If the reason was on the server, such as a full disk, fix it and press **Try again**. If you fixed it with a merge, deploy again instead: **Try again** repeats the old commit |
 | `Not saved in git`, without a log | GitHub did not start its machine. The run on GitHub says why. For a private repository it is often the month's free minutes or a failed payment: see **Billing** in your organization's settings, or [use your own servers](#write-to-git-from-your-own-servers) |
+| `still runs` | It is off in git, but the last step failed. Press **Try again**, or run [`quarantine component stop`](../cli/component.md) on the server |
 | `could not write to the repository` | `main` is protected: let GitHub Actions push to it |
 | `You don't have access` | Grant the role (step 3), then sign in again |
 

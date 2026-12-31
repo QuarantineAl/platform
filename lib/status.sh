@@ -38,7 +38,8 @@ _status_containers() {
 # override files may have. `lock` is why a panel may not change it: always
 # (the platform needs it), platform (part of it), own (the organization's own
 # app; its own deploys add it), bucket (an app keeps files in it, so it can't
-# be turned off), or nothing.
+# be turned off), or nothing. status_json adds install: the VPN, on a server
+# where it was never installed.
 _status_components() {
   local manifest="$1" org_apps='[]' disabled='[]' org_catalog settings catalog defaults
   org_catalog="$(catalog_org_path "$QUARANTINE_REPO")"
@@ -69,7 +70,7 @@ _status_components() {
         "name": .name, "title": .title, "summary": .summary, "category": .category,
         "wanted": ((.wanted == "always" or $m[.wanted] == true) and ($folders | map(select(.on)) | length) > 0),
         "always_on": (.wanted == "always"),
-        "lock": ({"true": "always", "false": "platform"} | .[$c.wanted == "always" | tostring]), "default_version": "", "start_note": "",
+        "lock": ({"always": "always", "runner": "platform"} | .[$c.wanted] // ""), "default_version": "", "start_note": "",
         "version": "", "subdomain": (.subdomain // ""), "needs": (.needs // []),
         "profile": .wanted, "files": $folders, "overrides": ($folders | map(select(.on) | .folder))}]
     + [(load(strenv(CATALOG)).apps // [])[] | . as $a
@@ -189,7 +190,7 @@ _status_host() {
 status_json() {
   local manifest="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml"
   local settings="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/settings.env"
-  local components services containers host version commit title="" access interface=false report
+  local components services containers host version commit title="" access interface=false installed=false changes report
   [[ -f "$manifest" ]] || die "no manifest.yaml for environment '${QUARANTINE_ENV}': ${manifest}"
 
   containers="$(_status_containers)" || exit 1
@@ -199,28 +200,32 @@ status_json() {
   version="$(head -n 1 "${QUARANTINE_CORE}/VERSION" 2>/dev/null)" || version=""
   # The panel's API runs as root, the checkout may belong to someone else.
   commit="$(git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" rev-parse HEAD 2>/dev/null)" || commit=""
+  # What a panel changed, as far as this server has it (lib/change.sh).
+  changes="$(git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO" log --since=30.days --format=%b 2>/dev/null \
+    | sed -nE 's/^Change-Id: ([0-9a-f-]{36})$/"\1"/p' | head -n 200 | paste -sd, -)" || changes=""
   if [[ -f "$settings" ]]; then
     title="$(awk '/^PANEL_ORG_TITLE=/ { v = substr($0, 17) } END { print v }' "$settings")"
   fi
   access="$(panel_level)" || exit 1
   if systemctl is-active --quiet "wg-quick@${VPN_IF}" 2>/dev/null; then interface=true; fi
+  [[ ! -f "${VPN_DIR}/server.key" ]] || installed=true
 
   # The containers come in on stdin: there can be more than one environment
   # variable may hold.
   report="$(printf '[%s]' "$(paste -sd, - <<< "$containers")" \
     | COMPONENTS="$components" SERVICES="$services" HOST="$host" VERSION="${version%$'\r'}" COMMIT="$commit" \
-      TITLE="$title" ACCESS="$access" OPERATIONS="$(panel_operations)" INTERFACE="$interface" yq -p json -o json -I0 '
+      TITLE="$title" ACCESS="$access" OPERATIONS="$(panel_operations)" INTERFACE="$interface" INSTALLED="$installed" CHANGES="[${changes}]" yq -p json -o json -I0 '
     (strenv(SERVICES) | @jsond) as $services
     | $services.owner as $owner
     | $services.expected as $expected
     | [.[] | select(.oneoff != "True")] as $containers
     | {"schema": 1, "environment": strenv(QUARANTINE_ENV), "domain": strenv(DOMAIN),
        "core_version": strenv(VERSION), "org_commit": strenv(COMMIT), "org_title": strenv(TITLE),
-       "access": strenv(ACCESS), "operations": (strenv(OPERATIONS) | @jsond), "host": (strenv(HOST) | @jsond),
+       "changes": (strenv(CHANGES) | @jsond), "access": strenv(ACCESS), "operations": (strenv(OPERATIONS) | @jsond), "host": (strenv(HOST) | @jsond),
        "components": [(strenv(COMPONENTS) | @jsond)[] | . as $c | {
          "name": .name, "title": .title, "summary": .summary, "category": .category,
          "wanted": .wanted, "always_on": .always_on, "version": .version,
-         "lock": .lock, "default_version": .default_version, "start_note": .start_note,
+         "lock": ([$c.lock, ([$c] | map(select(.name == "vpn" and .wanted == false and strenv(INSTALLED) != "true")) | map("install") | .[])] | join("")), "default_version": .default_version, "start_note": .start_note,
          "url": ((select(.subdomain != "") | "https://" + .subdomain + "." + strenv(DOMAIN)) // ""),
          "needs": .needs, "services": ($expected[$c.name] // []),
          "interface_up": ({"vpn": strenv(INTERFACE) == "true"} | .[$c.name]),

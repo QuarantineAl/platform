@@ -116,6 +116,24 @@ test_status_stopped_containers_are_listed() {
   assert_contains "$(cat "$CALLS")" "com.docker.compose.project=quarantine-dev" "own project only"
 }
 
+test_status_locks_and_changes() {
+  local out id=0b8f6a52-7f0a-4c1e-9d55-0123456789ab
+  fresh
+  export QUARANTINE_VPN_DIR="$d/vpn"
+  out="$(status)"
+  assert_eq '""' "$(comp "$out" signoz .lock)" "SigNoz can be switched"
+  assert_eq '"install"' "$(comp "$out" vpn .lock)" "the VPN has to be installed first"
+  assert_eq '"platform"' "$(comp "$out" runner .lock)" "the runner can't: changes run on it"
+  mkdir "$d/vpn"; : > "$d/vpn/server.key"
+  assert_eq '""' "$(comp "$(status)" vpn .lock)" "installed"
+  unset QUARANTINE_VPN_DIR
+  assert_eq '[]' "$(get "$out" .changes)" "no changes from a panel yet"
+  [[ -d "$repo/.git" ]] || git init -q "$repo"
+  git -C "$repo" -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m "Turn on x on dev" -m "Change-Id: $id"
+  git -C "$repo" -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m "Change-Id: not-one"
+  assert_eq "[\"$id\"]" "$(get "$(status)" .changes)" "the ones this server has"
+}
+
 test_status_signoz_is_one_component() {
   fresh
   printf 'apps: []\nobservability: true\n' > "$manifest"

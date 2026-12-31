@@ -77,13 +77,30 @@ test_change_allow() {
   AT="1; id" allow on uptime-kuma >/dev/null && fail "a time that is none"
   AT="" change allow on uptime-kuma >/dev/null && fail "no time"
   local app
-  for app in traefik postgres zitadel runner panel panel-agent signoz vpn shop nothere '../x' 'a"b' 'A'; do
+  for app in traefik postgres zitadel runner panel panel-agent shop nothere '../x' 'a"b' 'A'; do
     allow off "$app" >/dev/null && fail "off $app must be refused"
     allow on "$app" >/dev/null && fail "on $app must be refused"
   done
   allow restart n8n >/dev/null && fail "an unknown change"
   for app in '1 2' '$(id)' '-x' 'a/b' "$(printf 'a%.0s' {1..129})"; do allow version n8n --version "$app" >/dev/null && fail "version '$app'"; done
   assert_contains "$(allow off shop || true)" "your own app" "why an own app is refused"
+}
+
+test_change_allow_switches() {
+  local out
+  fresh
+  export QUARANTINE_VPN_DIR="$w/vpn"
+  out="$(allow on signoz)" || fail "SigNoz on: $out"
+  out="$(allow off signoz)" || fail "SigNoz off: $out"
+  allow version signoz --version 9.1 >/dev/null && fail "SigNoz has no version"
+  allow on signoz --version 9.1 >/dev/null && fail "also not when it goes on"
+  assert_contains "$(allow on vpn || true)" "quarantine vpn install" "a VPN that was never installed"
+  mkdir -p "$w/vpn"; : > "$w/vpn/server.key"
+  out="$(allow on vpn)" || fail "the VPN: $out"
+  rm -r "$w/vpn"
+  out="$(allow off vpn)" || fail "it can always go off: $out"
+  allow on signoz --data '{"a":1}' >/dev/null && fail "on takes no data"
+  unset QUARANTINE_VPN_DIR
 }
 
 test_change_garage() {
@@ -123,6 +140,30 @@ test_change_write() {
   write on vpn-ui >/dev/null && fail "the check refuses it: no VPN"
   assert_contains "$(said)" "nothing was changed" "says nothing was changed"
   assert_eq "$before" "$(tip)" "nothing was committed"
+}
+
+ID=0b8f6a52-7f0a-4c1e-9d55-0123456789ab
+test_change_write_switches() {
+  local before
+  fresh
+  write on signoz --change-id "$ID" >/dev/null || fail "SigNoz on: $(said)"
+  assert_eq true "$(main $M | yq .observability)" "the manifest's own key"
+  assert_contains "$(main $M)" "# automations" "comments stay"
+  assert_eq "Turn on signoz on dev" "$(subject)" "the commit"
+  assert_eq "Change-Id: $ID" "$(git -C "$w/origin.git" log -1 --format=%b main)" "the panel finds it again by its id"
+  before="$(tip)"
+  assert_eq "$before" "$(write on signoz --change-id "$ID")" "a repeat commits nothing"
+  write off signoz >/dev/null || fail "off: $(said)"
+  assert_eq false "$(main $M | yq .observability)" "off"
+  assert_eq "" "$(git -C "$w/origin.git" log -1 --format=%b main)" "an older panel sends no id"
+  before="$(tip)"
+  assert_eq "$before" "$(write off vpn)" "off when it was never on: nothing to do"
+  write on vpn >/dev/null || fail "the VPN: $(said)"
+  assert_eq true "$(main $M | yq .vpn)" "the VPN's key"
+  write on runner >/dev/null && fail "the runner is not switched here"
+  write on uptime-kuma --change-id 'x
+y' >/dev/null && fail "an id that is none"
+  assert_contains "$(said)" "id of the change" "says so"
 }
 
 test_change_write_with_others() {
