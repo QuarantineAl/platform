@@ -12,6 +12,9 @@ CLI generates and stores its client secret.
 
 ## 1. Create it and grant a role
 
+If your organization has [the panel](../panel.md#programs), its page
+**Programs** does this step for you. With the command line:
+
 On the VM of the target environment:
 
 ```bash title="prod server"

@@ -13,13 +13,13 @@
 #     checks the login token itself, on every request, and asks for the role
 #     panel:admin.
 #
-# PIN CHECKPOINT: ghcr.io/quarantineal/panel:0.7.0, the same as in
+# PIN CHECKPOINT: ghcr.io/quarantineal/panel:0.8.0, the same as in
 # ../panel-agent/compose.yaml. Set PANEL_VERSION in manifest.yaml to take
 # another.
 
 services:
   panel:
-    image: ghcr.io/quarantineal/panel:${PANEL_VERSION:-0.7.0}
+    image: ghcr.io/quarantineal/panel:${PANEL_VERSION:-0.8.0}
     # `quarantine panel join` and the agent on this server find it by name.
     container_name: quarantine-panel
     restart: unless-stopped

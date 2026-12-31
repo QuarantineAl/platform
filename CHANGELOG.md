@@ -5,6 +5,30 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.37.0
+
+### Added
+
+- Programs on the panel: a page for machine users. Add one, change its roles,
+  remove it. Its password goes straight into the secrets of the app that uses
+  it, and no page shows it. It needs the level `manage`. See
+  [The panel](docs/site/guides/panel.md#programs).
+- `quarantine change allow|prepare|write machine-add`, which the panel's
+  workflow runs.
+
+### Changed
+
+- The `panel` and `panel-agent` apps run 0.8.0 unless your manifest names
+  another version.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing.
+
 ## 1.36.0
 
 ### Added

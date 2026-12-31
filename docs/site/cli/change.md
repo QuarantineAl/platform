@@ -8,7 +8,8 @@ sidebar:
 Turns an app of the platform's catalog, `signoz` or `vpn` on or off, or changes
 an app's version, by changing one entry in the environment's manifest on `main`.
 `set` changes [settings](../guides/apps/settings.md), in `settings.env`, and
-`secret` a [secret](../guides/apps/settings.md#secrets) of an app. Workflows run
+`secret` a [secret](../guides/apps/settings.md#secrets) of an app.
+`machine-add` makes a [machine user](machine.md). Workflows run
 this: [the panel](../guides/panel.md#change-components) starts them. By hand,
 use [`quarantine app`](app.md) and git.
 
@@ -16,7 +17,8 @@ use [`quarantine app`](app.md) and git.
 |---|---|---|
 | `change allow <action> <app> [--version <v>] [--data <json>] --asked-at <seconds>` | on the server | nothing. Fails when this server doesn't let a panel do that |
 | `change prepare --data <json> secret <app> <folder>` | on the server | writes `<folder>`: the app's secrets file from `main`, with the new value, encrypted |
-| `change write --org <clone> --env <env> <action> <app> [--version <v>] [--data <json>] [--expect <commit>] [--change-id <id>] [--prepared <folder>]` | in GitHub Actions | the manifest, `settings.env` or the app's secrets file: commits and pushes to `main`. Prints the commit |
+| `change prepare --data <json> machine-add <app> <folder>` | on the server | Zitadel: makes the machine user, its password and its role. Writes `<folder>`: `secrets.sops.yaml` and the app's secrets file from `main`, with the password, encrypted |
+| `change write --org <clone> --env <env> <action> <app> [--version <v>] [--data <json>] [--expect <commit>] [--change-id <id>] [--prepared <folder>]` | in GitHub Actions | the manifest, `settings.env`, `secrets.sops.yaml` or the app's secrets file: commits and pushes to `main`. Prints the commit |
 | `change unsaved <folder>` | on the server | writes `<folder>` when the server has secrets that git does not. Prints `true` or `false` |
 | `change save --org <clone> --env <env> <folder>` | in GitHub Actions | `secrets.sops.yaml`: commits and pushes to `main` |
 
@@ -28,6 +30,7 @@ use [`quarantine app`](app.md) and git.
 | `set` | `{"values": {"POSTGRES_MAX_CONNECTIONS": "200", "POSTGRES_MEM_LIMIT": null}}`. `null` is the default |
 | `secret` | `{"key": "BILLING_PAYMENT_KEY", "sealed": "…"}`. `sealed` is encrypted with [age](https://age-encryption.org) for the server |
 | `secret-undo` | `{"key": "BILLING_PAYMENT_KEY", "change": "<id>"}`: the file from before that change |
+| `machine-add` | `{"name": "report-bot", "app": "billing", "role": "billing:access"}`: the machine user and its first role. `<app>` is the app that uses it, or `zitadel` for a program somewhere else |
 
 `--change-id` goes into the commit, so the panel can see which changes
 have reached the server.
@@ -44,7 +47,9 @@ have reached the server.
 - A secret that was encrypted for another app, name or server, or more than
   15 minutes ago, and one for an app whose compose file doesn't load its
   secrets file.
-- A prepared file where anything but that one line differs from git, or whose
+- A machine user whose name exists already, or with a role the app doesn't
+  have, or `panel:admin`.
+- A prepared file where anything but the new lines differs from git, or whose
   value is not encrypted.
 - An undo after the app's secrets file changed again.
 - A version whose image doesn't exist.

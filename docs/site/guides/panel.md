@@ -10,7 +10,8 @@ a map: what runs on it, what needs attention, and what is off. It follows
 the servers by itself, within about 15 seconds.
 
 It also shows the people who can sign in, and their roles. A server can
-allow the panel to change those, and to turn components on and off. Everything else
+allow the panel to change those, to turn components on and off, and to add
+[accounts for programs](#programs). Everything else
 is still done with the commands on this site, and the page shows which one to
 use.
 
@@ -143,7 +144,7 @@ The panel can't write to your repository. It starts a workflow there:
      change:
        permissions:
          contents: write
-       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.36.0
+       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.37.0
        with:
          environment: ${{ inputs.environment }}
          action: ${{ inputs.action }}
@@ -207,6 +208,29 @@ at once, so nothing goes dark:
 3. On dev, run `quarantine panel leave https://panel.dev.qualisoft.example`,
    then `quarantine app remove panel`, commit, and deploy.
 
+## Programs
+
+A program that calls one of your apps by itself, such as a nightly report,
+needs an account too: a [machine user](users/machine-users.md). The page
+**Programs** lists them, and there you can add one, change its roles, and
+remove it. This needs the level `manage` and the
+[GitHub connection](#set-it-up).
+
+To add one, choose its name, its first role, and who uses it:
+
+- **An app on this server.** It gets the name and the password as
+  `MACHINE_CLIENT_ID_<NAME>` and `MACHINE_CLIENT_SECRET_<NAME>`, and restarts.
+- **A program somewhere else.** Read the password on the server, as root, with
+  `quarantine machine show <name>`.
+
+The server makes the password and encrypts it before it leaves. Neither the
+panel nor the page ever has it. If saving it in git fails, the account exists
+without a password anyone knows: press **Try again**, or remove it and add it
+again.
+
+The accounts that the platform itself uses, and those with rights in Zitadel,
+are on the list but can't be changed there.
+
 ## What the panel may do on a server
 
 Each server decides that itself, as root, never the panel:
@@ -222,8 +246,8 @@ people, and changes nothing. To manage people from the page:
 quarantine panel access people
 ```
 
-To turn apps on and off as well, use `manage`; see
-[Change components](#change-components).
+To turn apps on and off and manage [programs](#programs) as well, use
+`manage`; see [Change components](#change-components).
 
 With either, the page can add, invite and remove people, change their roles, and
 switch [public sign-up](users/self-sign-up.md). Think before you allow it on
@@ -264,6 +288,7 @@ secrets, invite codes or logs.
 | `no email went out` | The server has no mail server set up, or it refused. The account exists. Run the command the page shows |
 | `connect GitHub` | See [Change components](#change-components) |
 | `Waiting for dev's runner` | The server's CI runner is busy or off. After 15 minutes the change is dropped |
+| `Password not saved` | The program's account exists, but this server doesn't have its password. If nobody else has it, remove the program and add it again |
 | `The deploy failed` | For example, the app does not stay up. The server runs what it ran before, but git has the change. Press **Undo**. If the reason was on the server, such as a full disk, fix it and press **Try again**. If you fixed it with a merge, deploy again instead: **Try again** repeats the old commit |
 | `Not saved in git`, without a log | GitHub did not start its machine. The run on GitHub says why. For a private repository it is often the month's free minutes or a failed payment: see **Billing** in your organization's settings, or [use your own servers](#write-to-git-from-your-own-servers) |
 | `still runs` | It is off in git, but the last step failed. Press **Try again**, or run [`quarantine component stop`](../cli/component.md) on the server |
