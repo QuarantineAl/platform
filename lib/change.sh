@@ -94,7 +94,9 @@ _change_valid() {
 # app declares, and fit it.
 _change_set_valid() {
   local declared entry key setting value why
+  # The names first: yq reads a * or ? in one as "any", also when it deletes.
   (( ${#2} <= 20000 )) && yq -p json -e '(type == "!!map") and (length == 1) and has("values") and ((.values | type) == "!!map") and ((.values | length) > 0) and ((.values | length) <= 30)
+      and ([.values | keys | .[] | tostring | test("^[A-Za-z][A-Za-z0-9_]{0,99}$")] | all_c(.))
       and ([.values[] | type] | all_c(. == "!!str" or . == "!!null"))' <<<"$2" >/dev/null 2>&1 || die "these settings can't be read"
   declared="$(settings_of "$1")" || exit 1
   while read -r entry; do

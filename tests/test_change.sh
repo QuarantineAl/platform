@@ -188,6 +188,10 @@ shop|{"values":{"SHOP_NAME":"a"},"x":1}|can't be read
 shop|not json|can't be read
 shop||can't be read
 n8n|{"values":{"N8N_X":"a"}}|can't be changed from a panel
+signoz|{"values":{"*":null}}|can't be read
+signoz|{"values":{"*s":"true"}}|can't be read
+signoz|{"values":{"traefik_log?":"true"}}|can't be read
+signoz|{"values":{"traefik_logs\n":"true"}}|can't be read
 T
   allow set shop --version 1 --data "$(data '"SHOP_NAME":"a"')" >/dev/null && fail "it takes no version"
   echo people > "$w/panel/access"
