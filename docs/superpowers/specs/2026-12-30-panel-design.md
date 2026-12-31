@@ -361,6 +361,10 @@ Switching on Uptime Kuma, as the page shows it:
 
 ## Stage 4: settings and secrets
 
+Its own design, waiting for approval:
+[settings, secrets, machine users, SigNoz and the VPN](2026-12-31-panel-stage-4-settings-design.md).
+Where the two differ, that one is newer.
+
 - Catalog entries declare their settings (variable, label, type, default,
   help), and the page builds the form. Saved to `settings.env`, through git.
 - Secrets can be replaced but never read back. The host encrypts them, so
