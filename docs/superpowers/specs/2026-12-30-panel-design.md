@@ -361,7 +361,7 @@ Switching on Uptime Kuma, as the page shows it:
 
 ## Stage 4: settings and secrets
 
-Its own design, waiting for approval:
+Its own design, approved on 2026-12-31:
 [settings, secrets, machine users, SigNoz and the VPN](2026-12-31-panel-stage-4-settings-design.md).
 Where the two differ, that one is newer.
 
