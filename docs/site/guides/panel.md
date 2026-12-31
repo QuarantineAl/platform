@@ -83,17 +83,30 @@ You can also switch SigNoz and the VPN:
 - **The VPN** can be turned on once it was installed: run `quarantine vpn
   install` on the server, as root. While it is off, nobody gets in through it.
 
+### Settings
+
+Some components have settings, for example how many connections Postgres
+accepts, or the name of your organization on the panel. **Change settings**
+opens a form. It checks each value, and says when saving restarts something and
+who uses it. Afterwards you can undo it, and the history shows the old and the
+new value.
+
+Only what the catalog lists can be changed here. To let people change something
+of your own app, see [Let people change settings](apps/settings.md).
+
+### How it works
+
 The panel can't write to your repository. It starts a workflow there:
 
 1. The server says whether it allows this.
-2. GitHub's own machine changes one entry in the manifest on `main`, after
+2. GitHub's own machine changes the manifest or `settings.env` on `main`, after
    `quarantine check` accepts it.
 3. The server deploys that commit, like after any merge. SigNoz and the VPN are
    then stopped, if you turned them off.
 4. If the server made new passwords, GitHub's machine commits them,
    encrypted.
 
-Set it up once:
+### Set it up
 
 1. In your platform repository, make sure `deploy.yml` has the `secrets` job
    from [Deploy on every merge](organizations/start.md#deploy-on-every-merge).
@@ -123,7 +136,7 @@ Set it up once:
      change:
        permissions:
          contents: write
-       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.34.0
+       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.35.0
        with:
          environment: ${{ inputs.environment }}
          action: ${{ inputs.action }}

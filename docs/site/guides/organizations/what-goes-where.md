@@ -116,10 +116,10 @@ Each key there has a comment and its default:
 | Key | Default | What it does |
 |---|---|---|
 | `TRAEFIK_HTTP_PORT`, `TRAEFIK_HTTPS_PORT` | `80`, `443` | Host ports Traefik listens on |
-| `TRAEFIK_MEM_LIMIT` | `256m` | Traefik's memory cap |
+| `TRAEFIK_MEM_LIMIT` | `256MB` | Traefik's memory cap |
 | `TRAEFIK_LOG_LEVEL` | `INFO` | Traefik's log level (`DEBUG`, `INFO`, `WARN`, `ERROR`) |
-| `ZITADEL_MEM_LIMIT`, `ZITADEL_LOGIN_MEM_LIMIT` | `768m`, `1g` | Memory caps of `zitadel-api` and `zitadel-login` |
-| `POSTGRES_MEM_LIMIT` | `1g` | Postgres's memory cap |
+| `ZITADEL_MEM_LIMIT`, `ZITADEL_LOGIN_MEM_LIMIT` | `768MB`, `1GB` | Memory caps of `zitadel-api` and `zitadel-login` |
+| `POSTGRES_MEM_LIMIT` | `1GB` | Postgres's memory cap |
 | `POSTGRES_SHARED_BUFFERS` | `256MB` | Postgres's own cache; about a quarter of `POSTGRES_MEM_LIMIT`, so raise both together |
 | `POSTGRES_MAX_CONNECTIONS` | `100` | Connections Postgres accepts from everyone together |
 | `POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT` | `60s` | Closes a connection left in an open transaction this long |
@@ -128,6 +128,8 @@ Each key there has a comment and its default:
 | `POSTGRES_APP_STATEMENT_TIMEOUT` | `30s` | Longest one statement of an app may run (`0`: no limit), unless its catalog entry sets `db_statement_timeout` |
 | `POSTGRES_ZITADEL_CONNECTION_LIMIT` | `40` | Connections Zitadel's database role may hold |
 | `OTEL_COLLECTOR_GRPC_PORT`, `OTEL_COLLECTOR_HTTP_PORT` | `4317`, `4318` | Host ports of the OpenTelemetry collector |
+
+Some of these can also be changed on [the web panel](../panel.md#settings).
 
 For example, `TRAEFIK_HTTPS_PORT=8443` in `settings.env` makes Traefik
 listen on port 8443. For anything not listed, see

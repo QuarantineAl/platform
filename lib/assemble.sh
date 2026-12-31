@@ -327,6 +327,8 @@ _check_env() {
   settings_check "${core_root}/defaults.env" "${env_dir}/settings.env" "environments/${env}/settings.env" \
     "$catalog" "${env_dir}/manifest.yaml" "${tmp}/${env}.env"
 
+  QUARANTINE_CORE="$core_root" QUARANTINE_REPO="$org_root" QUARANTINE_ENV="$env" settings_check_declared
+
   _check_vpn "$env_dir" "${tmp}/${env}.env" "$env"
 
   # The compose file: compose.yaml as it is, or assembled into the temp

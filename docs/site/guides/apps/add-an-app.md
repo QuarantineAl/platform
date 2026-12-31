@@ -51,7 +51,7 @@ a copy of the release you pin (put your `core.version` in the `--branch`
 tag), then move what it wrote into your repository:
 
 ```bash title="Laptop, in qualisoft-platform, on a branch"
-git clone --depth 1 --branch v1.34.0 https://github.com/QuarantineAl/platform.git ../platform-core
+git clone --depth 1 --branch v1.35.0 https://github.com/QuarantineAl/platform.git ../platform-core
 ../platform-core/scripts/new-app.sh billing first-party --image ghcr.io/qualisoft/billing
 mkdir -p apps/first-party
 mv ../platform-core/apps/first-party/billing apps/first-party/
@@ -84,6 +84,11 @@ taken, so make sure your `catalog.org.yaml` has no app of the same name.
 
 `<APP>` is the name upper-cased with hyphens turned into underscores
 (`my-app` becomes `MY_APP`).
+
+### Settings
+
+To let people change some of the app's settings on the web panel, list them.
+See [Let people change settings](settings.md).
 
 ### Database limits
 

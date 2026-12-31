@@ -70,6 +70,7 @@ _status_components() {
         "name": .name, "title": .title, "summary": .summary, "category": .category,
         "wanted": ((.wanted == "always" or $m[.wanted] == true) and ($folders | map(select(.on)) | length) > 0),
         "always_on": (.wanted == "always"),
+        "settings": ((.settings // []) | length > 0),
         "lock": ({"always": "always", "runner": "platform"} | .[$c.wanted] // ""), "default_version": "", "start_note": "",
         "version": "", "subdomain": (.subdomain // ""), "needs": (.needs // []),
         "profile": .wanted, "files": $folders, "overrides": ($folders | map(select(.on) | .folder))}]
@@ -82,7 +83,7 @@ _status_components() {
         "title": ([(.title // "" | tostring), (.name | sub("-", " ") | (match("^.").string | upcase) + sub("^.", ""))] | map(select(. != "")) | .[0]),
         "summary": (.summary // "" | tostring),
         "category": (.category // ({"true": "apps", "false": "tools"} | .[$is_org | tostring])),
-        "wanted": ($entry | length > 0), "always_on": false,
+        "wanted": ($entry | length > 0), "always_on": false, "settings": ((.settings // []) | length > 0),
         "lock": (([$is_org] | map(select(.)) | map("own"))
           + ([$a.name] | map(select(. == "panel" or . == "panel-agent")) | map("platform"))
           + ([$a.name] | map(select(. == "garage" and $bucket_used)) | map("bucket")) | join("")),
@@ -225,7 +226,7 @@ status_json() {
        "components": [(strenv(COMPONENTS) | @jsond)[] | . as $c | {
          "name": .name, "title": .title, "summary": .summary, "category": .category,
          "wanted": .wanted, "always_on": .always_on, "version": .version,
-         "lock": ([$c.lock, ([$c] | map(select(.name == "vpn" and .wanted == false and strenv(INSTALLED) != "true")) | map("install") | .[])] | join("")), "default_version": .default_version, "start_note": .start_note,
+         "lock": ([$c.lock, ([$c] | map(select(.name == "vpn" and .wanted == false and strenv(INSTALLED) != "true")) | map("install") | .[])] | join("")), "default_version": .default_version, "start_note": .start_note, "settings": .settings,
          "url": ((select(.subdomain != "") | "https://" + .subdomain + "." + strenv(DOMAIN)) // ""),
          "needs": .needs, "services": ($expected[$c.name] // []),
          "interface_up": ({"vpn": strenv(INTERFACE) == "true"} | .[$c.name]),

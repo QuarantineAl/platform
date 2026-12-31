@@ -5,6 +5,32 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.35.0
+
+### Added
+
+- Settings: a component or an app can list in the catalog what people may
+  change on the panel. Postgres, Traefik, Zitadel, SigNoz and the panel do
+  (#134). For your own apps, see
+  [Let people change settings](docs/site/guides/apps/settings.md).
+- `quarantine change set` and the panel's operation `settings.get` (#134).
+
+### Changed
+
+- `quarantine check` refuses a wrong `settings:` entry (#134).
+- The memory limits in `defaults.env` are written `256MB` and `1GB`, not
+  `256m` and `1g`. They are the same sizes, and both forms work (#134).
+- The `panel` and `panel-agent` apps run 0.6.0 unless your manifest names
+  another version (#134).
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing.
+
 ## 1.34.0
 
 ### Added

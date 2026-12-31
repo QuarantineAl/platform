@@ -19,7 +19,10 @@
 #   change_pending
 #       on the server: what is merged and not deployed here, as JSON.
 #
-# <action> is on, off or version. An empty version is the platform's default.
+# <action> is on, off, version or set. An empty version is the platform's
+# default. <data> is JSON, and empty for the first three:
+#   set   {"values": {"POSTGRES_MAX_CONNECTIONS": "200", "OTHER": null}}
+#         null takes the setting back to its default (lib/settings.sh).
 # <id> is the panel's own for this change. It goes into the commit, and the
 # server reports the ids it has (lib/status.sh): that is how the panel sees
 # that a change which failed arrived later after all.
@@ -55,8 +58,13 @@ _change_switch() {
 # _change_valid <action> <app> <version> <data> — what may be asked at all.
 _change_valid() {
   local lock
-  [[ "$1" == on || "$1" == off || "$1" == version ]] || die "unknown change '$1' (on, off or version)"
+  [[ "$1" =~ ^(on|off|version|set)$ ]] || die "unknown change '$1' (on, off, version or set)"
   [[ "$2" =~ $_CHANGE_NAME_RE ]] || die "'$2' is not an app's name"
+  if [[ "$1" == set ]]; then
+    [[ -z "$3" ]] || die "settings take no version"
+    _change_set_valid "$2" "$4"
+    return
+  fi
   [[ -z "$3" || "$3" =~ $_CHANGE_VERSION_RE ]] || die "'$3' is not a version"
   [[ "$1" != off || -z "$3" ]] || die "turning off takes no version"
   [[ -z "$4" ]] || die "'$1' takes no data"
@@ -68,6 +76,26 @@ _change_valid() {
     *) die "'$2' is part of the platform and can't be changed from a panel" ;;
   esac
   [[ -z "$(_change_switch "$2")" || ( "$1" != version && -z "$3" ) ]] || die "'$2' has no version of its own"
+}
+
+# _change_set_valid <app> <data> — every value must be for a setting that this
+# app declares, and fit it.
+_change_set_valid() {
+  local declared entry key setting value why
+  (( ${#2} <= 20000 )) && yq -p json -e '(type == "!!map") and (length == 1) and has("values") and ((.values | type) == "!!map") and ((.values | length) > 0) and ((.values | length) <= 30)
+      and ([.values[] | type] | all_c(. == "!!str" or . == "!!null"))' <<<"$2" >/dev/null 2>&1 || die "these settings can't be read"
+  declared="$(settings_of "$1")" || exit 1
+  while read -r entry; do
+    key="$(yq -p json '.key' <<<"$entry")"
+    setting="$(KEY="$key" yq -p json -o json -I0 '.[] | select(.key == strenv(KEY))' <<<"$declared")"
+    [[ -n "$setting" ]] || die "'${key}' of '$1' can't be changed from a panel: its catalog entry doesn't declare it"
+    [[ "$(yq -p json '.type' <<<"$setting")" != secret ]] || die "'${key}' is a secret, not a setting"
+    [[ "$(yq -p json '.value | type' <<<"$entry")" != '!!null' ]] || continue
+    # A line break at the end would get lost in $(...), and be let through.
+    value="$(yq -p json -r '.value' <<<"$entry"; echo .)"; value="${value%$'\n'.}"
+    why="$(setting_misfit "$setting" "$value")"
+    [[ -z "$why" ]] || die "$(yq -p json '.title' <<<"$setting"): ${why}"
+  done < <(yq -p json -o json -I0 '.values | to_entries | .[]' <<<"$2")
 }
 
 change_allow() {
@@ -116,6 +144,36 @@ _change_edit() {
   esac
 }
 
+# _change_edit_set <app> <data> <environment's folder>
+_change_edit_set() {
+  local declared entry key value null manifest
+  declared="$(settings_of "$1")" || return 1
+  while read -r entry; do
+    { read -r key; read -r null; read -r value; } < <(yq -p json -r '.key, .value == null, .value // ""' <<<"$entry")
+    manifest="$(KEY="$key" yq -p json '.[] | select(.key == strenv(KEY)) | .manifest' <<<"$declared")"
+    case "${manifest} ${null}" in
+      "true true") KEY="$key" yq -i 'del(.[strenv(KEY)])' "$3/manifest.yaml" ;;
+      "true false") KEY="$key" ON="$value" yq -i '.[strenv(KEY)] = env(ON)' "$3/manifest.yaml" ;;
+      "false true") settings_unset "$3/settings.env" "$key" ;;
+      *) settings_set "$3/settings.env" "$key" "$value" ;;
+    esac || return 1
+  done < <(yq -p json -o json -I0 '.values | to_entries | .[]' <<<"$2")
+  [[ "$1" != postgres ]] || _change_postgres_fits "$3/settings.env"
+}
+
+# Two settings that only make sense together: a cache as big as the memory
+# limit gets Postgres stopped, and with it every app.
+_change_postgres_fits() {
+  local key value
+  local -a mb=()
+  for key in POSTGRES_SHARED_BUFFERS POSTGRES_MEM_LIMIT; do
+    value="$(cat "$1" "${QUARANTINE_CORE}/defaults.env" 2>/dev/null | sed -n "s/^${key}=//p" | head -n 1)"
+    [[ "$value" =~ ^([0-9]+)([mMgG])[bB]?$ ]] || return 0 # written by hand, in another way
+    if [[ "${BASH_REMATCH[2]}" == [gG] ]]; then mb+=($(( BASH_REMATCH[1] * 1024 ))); else mb+=("${BASH_REMATCH[1]}"); fi
+  done
+  (( mb[0] * 2 <= mb[1] )) || die "Postgres's cache can be at most half of its memory limit (${mb[1]} MB now)"
+}
+
 # _change_image <app> <version> — the image this version would run.
 _change_image() {
   local file var image
@@ -128,12 +186,13 @@ _change_image() {
 
 _change_git() { git -C "$QUARANTINE_REPO" "$@"; }
 
-# _change_push <subject> <file> [id] — commits that file. Fails when someone
-# else pushed in the meantime.
+# _change_push <subject> <id or ""> <file...> — commits these files. Fails when
+# someone else pushed in the meantime.
 _change_push() {
   local -a message=(-m "$1")
-  [[ -z "${3:-}" ]] || message+=(-m "Change-Id: $3")
-  _change_git add -- "$2" || die "could not commit"
+  [[ -z "$2" ]] || message+=(-m "Change-Id: $2")
+  shift 2
+  _change_git add -- "$@" || die "could not commit"
   _change_git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
     commit --quiet "${message[@]}" || die "could not commit"
   _change_git push --quiet origin HEAD:main
@@ -147,6 +206,7 @@ _change_newest() {
 
 change_write() {
   local env="$1" action="$2" app="$3" version="$4" expect="$5" data="$6" id="$7" file="environments/$1/manifest.yaml" subject try head needs compose image
+  local -a files=("$file")
   [[ -z "$id" || "$id" =~ $_CHANGE_ID_RE ]] || die "that is not the id of the change"
   QUARANTINE_ENV="$env"
   for ((try = 1; try <= CHANGE_TRIES; try++)); do
@@ -158,7 +218,7 @@ change_write() {
     unset QUARANTINE_CATALOG_FILE # read again: it is another commit now
     catalog_init "$QUARANTINE_CORE" "$QUARANTINE_REPO"
     _change_valid "$action" "$app" "$version" "$data"
-    if [[ "$action" != off && -z "$(_change_switch "$app")" ]]; then
+    if [[ "$action" == on || "$action" == version ]] && [[ -z "$(_change_switch "$app")" ]]; then
       needs="$(APP="$app" yq '.apps[] | select(.name == strenv(APP)) | .needs_bucket // false' "$(catalog_file "$QUARANTINE_CORE" "$QUARANTINE_REPO")")"
       [[ "$needs" != true ]] || _change_is_on garage "${QUARANTINE_REPO}/${file}" \
         || die "'${app}' keeps files, so it needs Garage: turn that on first"
@@ -171,9 +231,16 @@ change_write() {
       on) subject="Turn on ${app} on ${env}" ;;
       off) subject="Turn off ${app} on ${env}" ;;
       version) if [[ -n "$version" ]]; then subject="Run ${app} ${version} on ${env}"; else subject="Run the default version of ${app} on ${env}"; fi ;;
+      set) subject="Change the settings of ${app} on ${env}" ;;
     esac
-    _change_edit "$action" "$app" "$version" "${QUARANTINE_REPO}/${file}" || die "could not change ${file}"
-    if _change_git diff --quiet -- "$file"; then
+    if [[ "$action" == set ]]; then
+      files=("$file" "environments/${env}/settings.env")
+      [[ -f "${QUARANTINE_REPO}/${files[1]}" ]] || : > "${QUARANTINE_REPO}/${files[1]}"
+      _change_edit_set "$app" "$data" "${QUARANTINE_REPO}/environments/${env}" || die "could not change the settings"
+    else
+      _change_edit "$action" "$app" "$version" "${QUARANTINE_REPO}/${file}" || die "could not change ${file}"
+    fi
+    if _change_git diff --quiet -- "${files[@]}" && [[ -z "$(_change_git status --porcelain -- "${files[@]}")" ]]; then
       # Also when this step is repeated: go on to the deploy.
       log "git already says so"
       printf '%s\n' "$head"
@@ -186,7 +253,7 @@ change_write() {
       fi
     fi
     check_org "$QUARANTINE_CORE" "$QUARANTINE_REPO" "$env" >&2 || die "the platform can't run this, so nothing was changed"
-    if _change_push "$subject" "$file" "$id"; then
+    if _change_push "$subject" "$id" "${files[@]}"; then
       log "$subject"
       _change_git rev-parse HEAD
       return 0
@@ -252,7 +319,7 @@ change_save() {
     [[ -f "${QUARANTINE_REPO}/${file}" ]] || die "there is no ${file}"
     _change_secrets_new "$from/new.yaml" "${QUARANTINE_REPO}/${file}" || { log "git already has these secrets"; return 0; }
     cat "$from/new.yaml" > "${QUARANTINE_REPO}/${file}"
-    if _change_push "Save the secrets that ${env} generated" "$file"; then log "saved the secrets of ${env}"; return 0; fi
+    if _change_push "Save the secrets that ${env} generated" "" "$file"; then log "saved the secrets of ${env}"; return 0; fi
     warn "could not push (try ${try}); looking at what is there now"
   done
   die "could not write to the repository. If its main branch is protected, let GitHub Actions push to it"

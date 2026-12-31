@@ -204,6 +204,18 @@ platform_env_keys() {
   return 0
 }
 
+# settings_unset <file> <KEY> — removes that key's lines; comments stay.
+settings_unset() {
+  local file="$1" key="$2" tmp
+  grep -q "^${key}=" "$file" 2>/dev/null || return 0
+  tmp="$(mktemp "${file}.XXXXXX")"
+  if ! cp -p "$file" "$tmp" || ! SET_KEY="$key" awk 'index($0, ENVIRON["SET_KEY"] "=") != 1' "$file" > "$tmp"; then
+    rm -f "$tmp"
+    die "failed to update ${file}"
+  fi
+  mv "$tmp" "$file"
+}
+
 settings_check() {
   local defaults="$1" settings="$2" label="$3" catalog="$4" manifest="$5" target="$6"
   local keys key
