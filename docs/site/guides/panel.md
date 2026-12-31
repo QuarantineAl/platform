@@ -91,6 +91,13 @@ opens a form. It checks each value, and says when saving restarts something and
 who uses it. Afterwards you can undo it, and the history shows the old and the
 new value.
 
+### Secrets
+
+An app can also list its secrets, such as a payment key. The page shows which
+ones are set, never their value. **Replace** takes a new one: your browser
+encrypts it for the server, and nothing in between can open it. You can undo it,
+as long as the app's secrets didn't change again.
+
 Only what the catalog lists can be changed here. To let people change something
 of your own app, see [Let people change settings](apps/settings.md).
 
@@ -136,7 +143,7 @@ The panel can't write to your repository. It starts a workflow there:
      change:
        permissions:
          contents: write
-       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.35.0
+       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.36.0
        with:
          environment: ${{ inputs.environment }}
          action: ${{ inputs.action }}

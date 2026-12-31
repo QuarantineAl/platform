@@ -34,7 +34,9 @@
 #                   title, help
 #                             what the page calls it, and one sentence more
 #                   type      text, number, size (512MB, 2GB), choice, switch
-#                             (true or false) or secret
+#                             (true or false) or secret. A secret is
+#                             saved in environments/<env>/apps/<app>.sops.env,
+#                             which the app's compose file must load
 #                   default   what the app uses without it; the same as in its
 #                             compose file
 #                   min, max  for number and size
