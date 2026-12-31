@@ -53,7 +53,9 @@ Nothing.
 
 ### Fixed
 
-Nothing.
+- Security, in 1.35.0 only: with the key of the panel's GitHub App, a request
+  could name a setting `*` and so remove every app from the manifest. Update if
+  you run 1.35.0.
 
 ### Do this by hand
 
