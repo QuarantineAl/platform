@@ -32,6 +32,10 @@ zitadel_call() {
   esac
 }
 
+zitadel_call_private() { echo "PRIVATE $1 $2 $3" >>"$calls"; }
+gen_password_complex() { echo 'New"Pass-1'; }
+_json_escape_string() { printf '%s' "${1//\"/\\\"}"; }
+
 # run <mode> — the command for ana@example.com, the way the script runs it.
 # Prints what it says and then the changing calls. Read its status from $?
 # afterwards: behind && or ||, bash would ignore the set -e inside.
@@ -65,7 +69,7 @@ GRANT='{"result":[{"id":"g1","roleKeys":["notify:member"]}]}'
 
 # --- two people have the address: refuse, change nothing ---------------------
 USERS="$TWO" GRANTS="$GRANT"
-for mode in user-show user-add user-invite user-remove user-grant user-revoke; do
+for mode in user-show user-add user-invite user-password user-remove user-grant user-revoke; do
   out="$(run "$mode")"
   [[ $? -ne 0 ]] || fail "$mode: succeeded with two people for one address"
   assert_contains "$out" "DIE more than one Zitadel user has the email 'ana@example.com'" "$mode: says why"
@@ -123,3 +127,14 @@ for mode in user-add user-remove user-grant; do
   assert_contains "$out" "failed to search Zitadel users" "$mode: says the search failed"
   assert_eq "0" "$(grep -c -E '^(POST|PUT|DELETE) |nothing to do|no Zitadel user' <<<"$out" || true)" "$mode: nothing else"
 done
+
+# --- a new first password -----------------------------------------------------
+USERS="$ONE"
+out="$(run user-password)" || fail "user-password: $out"
+assert_contains "$out" 'New"Pass-1' "prints the new password"
+assert_contains "$out" 'PRIVATE POST /v2/users/u1/password {"newPassword":{"password":"New\"Pass-1","changeRequired":true}}' "sent the private way, and must be changed"
+USERS="$NOBODY"
+out="$(run user-password)"
+[[ $? -ne 0 ]] || fail "user-password for nobody"
+assert_contains "$out" "no Zitadel user" "says who is missing"
+assert_eq 0 "$(grep -c 'New"Pass' <<<"$out")" "no password then"

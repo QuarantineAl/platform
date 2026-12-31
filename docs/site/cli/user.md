@@ -27,6 +27,7 @@ that shouldn't exist (or change its email) and run the command again.
 | `user list [--query S] [--json]` | nothing |
 | `user show <email> [--json]` | nothing |
 | `user invite <email>` | issues a new invite code |
+| `user password <email\|admin>` | sets a new password |
 | `user grant <email> <app> <role>` | adds a project role |
 | `user revoke <email> <app> <role>` | removes a project role |
 | `user remove <email>` | **deletes the user** |
@@ -172,6 +173,17 @@ without `--invite`.
 ```bash
 quarantine user invite alice@qualisoft.example
 ```
+
+## user password
+
+```text
+quarantine user password <email|admin>
+```
+
+Prints a new password, which the person must change when they sign in. Use it
+when someone lost their password and the server can't send email yet. `admin`
+is the first account, made by [`quarantine setup`](setup.md). The old password
+stops working at once.
 
 ## user grant / user revoke
 

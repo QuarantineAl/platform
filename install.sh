@@ -15,6 +15,11 @@
 # and writes `org:` to /opt/quarantine/quarantine.yaml:
 #   curl ... | sudo bash -s -- --org https://github.com/<org>/<repo>.git
 #
+# For a new organization on an empty server (--setup): checks the server,
+# installs the newest release and starts `quarantine setup`, which asks for
+# the rest in the terminal:
+#   curl ... | sudo bash -s -- --setup [--version X.Y.Z] [--env dev|prod]
+#
 # Supported platforms: Debian/Ubuntu (apt-get) on x86_64 or arm64 only —
 # this project's verified deployment target is Ubuntu 24.04. Anything else:
 # see docs/site/guides/environments/new-environment.md.
@@ -99,16 +104,55 @@ github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+V
 EOF
 }
 
-# install_parse_args [--org <url>] — the only option. Sets QUARANTINE_ORG_URL.
+# install_parse_args — sets QUARANTINE_ORG_URL, or SETUP with its version
+# (empty: the newest) and environment.
+SETUP="" SETUP_VERSION="" SETUP_ENV=""
 install_parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --org)
         [[ -n "${2:-}" ]] || die "--org needs the organization repo's address"
         QUARANTINE_ORG_URL="$2"; shift 2 ;;
-      *) die "unknown option: $1 (the only option is --org <url>)" ;;
+      --setup) SETUP=1; shift ;;
+      --version)
+        [[ "${2:-}" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "--version needs a release, like 1.38.0"
+        SETUP_VERSION="${BASH_REMATCH[1]}"; shift 2 ;;
+      --env)
+        [[ "${2:-}" == dev || "${2:-}" == prod ]] || die "--env is dev or prod"
+        SETUP_ENV="$2"; shift 2 ;;
+      *) die "unknown option: $1 (use --org <url>, or --setup [--version X.Y.Z] [--env dev|prod])" ;;
     esac
   done
+  [[ -n "$SETUP" || -z "${SETUP_VERSION}${SETUP_ENV}" ]] || die "--version and --env go with --setup"
+  [[ -z "$SETUP" || -z "$QUARANTINE_ORG_URL" ]] || die "use --setup for a new organization, or --org for one that has a repository"
+}
+
+# install_check_host — can this server run the platform? One line for each
+# thing it looks at, so all problems show at once. Changes nothing.
+install_check_host() {
+  local host="${QUARANTINE_HOST_ROOT:-}" bad=0 id name arch memory free dir ports="" port
+  ok() { printf ' ✓ %s\n' "$1"; }
+  no() { printf ' ✗ %s\n' "$1"; bad=1; }
+  id="$(sed -n 's/^ID=//p' "${host}/etc/os-release" 2>/dev/null | tr -d '"')"
+  name="$(sed -n 's/^PRETTY_NAME=//p' "${host}/etc/os-release" 2>/dev/null | tr -d '"')"
+  case "$id" in debian|ubuntu) ok "$name" ;; *) no "${name:-this system}: it must be Debian or Ubuntu" ;; esac
+  arch="$(uname -m)"
+  case "$arch" in x86_64|aarch64|arm64) ok "$arch" ;; *) no "${arch}: the processor must be x86_64 or arm64" ;; esac
+  # A machine sold with 4 GB reports a little less.
+  memory="$(awk '/^MemTotal:/ { print $2 }' "${host}/proc/meminfo" 2>/dev/null)"
+  if (( ${memory:-0} >= 3500000 )); then ok "$(( (memory + 500000) / 1000000 )) GB memory"
+  else no "$(( ${memory:-0} / 1000 )) MB memory: it needs 4 GB"; fi
+  for dir in /opt /var/lib; do
+    free="$(df -Pk "$dir" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+    if (( ${free:-0} < 30000000 )); then no "$(( ${free:-0} / 1000000 )) GB free in ${dir}: it needs 30 GB"; free=""; break; fi
+  done
+  [[ -z "$free" ]] || ok "$(( free / 1000000 )) GB disk free"
+  for port in 80 443; do
+    if ss -Hltn 2>/dev/null | awk '{ print $4 }' | grep -q ":${port}\$"; then ports+=" ${port}"; fi
+  done
+  if [[ -z "$ports" ]]; then ok "ports 80 and 443 are free"
+  else no "another program uses port${ports}; stop it first (see: ss -ltnp)"; fi
+  return "$bad"
 }
 
 # fetch_verified <url> <expected_sha256> <dest_path>
@@ -322,11 +366,47 @@ install_pinned() {
   log "installed core ${version} for ${org}. Next: quarantine init"
 }
 
+# install_newest <url> — the newest release there, as X.Y.Z.
+install_newest() {
+  git ls-remote --tags "$1" 'v*' | sed -n 's#.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' \
+    | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
+}
+
+# install_setup — an empty server for a new organization.
+install_setup() {
+  local commit terminal="${QUARANTINE_SETUP_IN:-/dev/tty}"
+  { : < "$terminal"; } 2>/dev/null || die "--setup asks questions, so it needs a terminal (with ssh and a command: ssh -t)"
+  if [[ -f "${QUARANTINE_ROOT}/setup.json" ]]; then
+    # It began before: go on with the release it began with.
+    exec "$QUARANTINE_BIN_LINK" setup ${SETUP_ENV:+--env "$SETUP_ENV"} < /dev/null
+  fi
+  [[ ! -e "$QUARANTINE_CONFIG_FILE" && ! -e "${QUARANTINE_ROOT}/org" && ! -e "${QUARANTINE_ROOT}/repo" ]] \
+    || die "this server is already in use (${QUARANTINE_ROOT} has files); --setup is only for an empty one, and nothing was changed"
+  install_check_host || die "fix this first, then run it again; nothing was changed"
+
+  install_deps
+  [[ -n "$SETUP_VERSION" ]] || SETUP_VERSION="$(install_newest "$QUARANTINE_REPO_URL")" || die "could not read the releases of ${QUARANTINE_REPO_URL}"
+  # The commit an annotated tag points at is listed under the name with ^{}.
+  commit="$(git ls-remote --tags "$QUARANTINE_REPO_URL" "refs/tags/v${SETUP_VERSION}" "refs/tags/v${SETUP_VERSION}^{}" | awk 'END { print $1 }')"
+  [[ -n "$commit" ]] || die "there is no release v${SETUP_VERSION} at ${QUARANTINE_REPO_URL}"
+  # Left by a run that stopped before setup began.
+  rm -f "${QUARANTINE_ROOT}/core/current"
+  install_core "$QUARANTINE_REPO_URL" "$SETUP_VERSION" "$commit"
+  ln -sfn "${QUARANTINE_ROOT}/core/current/bin/quarantine" "$QUARANTINE_BIN_LINK"
+  export QUARANTINE_HOST_CHECKED=1
+  exec "$QUARANTINE_BIN_LINK" setup --env "${SETUP_ENV:-prod}" < /dev/null
+}
+
 main() {
   install_parse_args "$@"
   [[ "$(id -u)" -eq 0 ]] || die "must run as root — curl ... | sudo bash"
   command -v apt-get >/dev/null 2>&1 \
     || die "this installer supports Debian/Ubuntu (apt-get) only — see docs/site/guides/environments/new-environment.md for other distros"
+
+  if [[ -n "$SETUP" ]]; then
+    install_setup
+    return
+  fi
 
   # Check everything that can be checked before installing anything.
   if [[ -n "$QUARANTINE_DEPLOY_KEY" ]]; then

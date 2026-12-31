@@ -129,6 +129,7 @@ commit it. See [Secrets](../guides/secrets.md).
 
 | Group | Commands | Page |
 |---|---|---|
+| Setting up a new server | `setup` | [setup](setup.md) |
 | Lifecycle | `init`, `start`, `status`, `version`, `upgrade`, `repo use-deploy-key`, `destroy` | [Lifecycle](lifecycle.md) |
 | Deploys | `deploy` | [deploy](deploy.md) |
 | App builds | `app deploy` | [app deploy](app-deploy.md) |
@@ -136,7 +137,7 @@ commit it. See [Secrets](../guides/secrets.md).
 | Pull request previews | `sandbox up`, `sandbox down` | [sandbox](sandbox.md) |
 | Moving to the pinned layout | `migrate-to-pinned` | [migrate-to-pinned](migrate-to-pinned.md) |
 | Apps | `app add`, `app remove`, `app add-redirect`, `app remove-redirect`, `app list-redirects`, `app add-role`, `app list-roles` | [app](app.md) |
-| People | `user add`, `user list`, `user show`, `user invite`, `user grant`, `user revoke`, `user remove` | [user](user.md) |
+| People | `user add`, `user list`, `user show`, `user invite`, `user password`, `user grant`, `user revoke`, `user remove` | [user](user.md) |
 | Service accounts | `machine onboard`, `machine add`, `machine list`, `machine show`, `machine grant`, `machine revoke`, `machine remove` | [machine](machine.md) |
 | Self sign-up | `signup status`, `signup on`, `signup off` | [signup](signup.md) |
 | Backups | `backup init`, `backup run`, `backup list`, `backup status`, `backup restore`, `backup restore-volume` | [backup](backup.md) |

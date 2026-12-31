@@ -82,6 +82,7 @@
 #   provisioners/zitadel.sh user-show   <org_root> <env> <secrets> <email> [--json]
 #   provisioners/zitadel.sh user-remove <org_root> <env> <secrets> <email>
 #   provisioners/zitadel.sh user-invite <org_root> <env> <secrets> <email>
+#   provisioners/zitadel.sh user-password <org_root> <env> <secrets> <email|user name>
 #   provisioners/zitadel.sh user-grant  <org_root> <env> <secrets> <email> <canonical_name> <role>
 #   provisioners/zitadel.sh user-revoke <org_root> <env> <secrets> <email> <canonical_name> <role>
 #   provisioners/zitadel.sh app-add-role   <org_root> <env> <secrets> <canonical_name> <role> [--display-name D] [--group G]
@@ -226,7 +227,7 @@ require_cmd docker sops yq flock
 MODE="ensure"
 case "${1:-}" in
   add-redirect|remove-redirect|list-redirects|ensure-features|signup-status|signup-set| \
-  user-add|user-list|user-show|user-remove|user-invite|user-grant|user-revoke| \
+  user-add|user-list|user-show|user-remove|user-invite|user-password|user-grant|user-revoke| \
   app-add-role|app-list-roles| \
   people-list|people-apps|people-signup|person-add|person-invite|person-grant|person-revoke|person-remove| \
   machine-people|machine-make|machine-drop|machine-role-add|machine-role-take| \
@@ -307,7 +308,7 @@ case "$MODE" in
         *) die "unknown argument to user-add: $1" ;;
       esac
     done ;;
-  user-show|user-remove|user-invite)
+  user-show|user-remove|user-invite|user-password)
     _take_common "$@"; shift 3
     [[ $# -ge 1 ]] || die "usage: provisioners/zitadel.sh ${MODE} <org_root> <env> <plaintext_secrets_file> <email> [--json]"
     email="$1"; shift
@@ -1155,6 +1156,26 @@ if [[ "$MODE" == "user-invite" ]]; then
   user_id="$(require_user_id "$email")"
   issue_invite "$user_id" "$email" \
     || die "failed to issue an invite for '${email}' (${user_id})"
+  exit 0
+fi
+
+# user-password: a new first password, which must be changed at sign-in. For
+# someone who lost theirs before the server can send email. The first admin is
+# found by user name, since people know it as "admin".
+if [[ "$MODE" == "user-password" ]]; then
+  if [[ "$email" == *@* ]]; then
+    user_id="$(require_user_id "$email")"
+  else
+    user_id="$(search_users "$(printf '{"userNameQuery":{"userName":"%s","method":"TEXT_QUERY_METHOD_EQUALS"}}' "$email")" \
+      | yq -p json '(.result // []) | select(length == 1) | .[0].userId')" || exit 1
+    [[ -n "$user_id" ]] || die "no Zitadel user is called '${email}'; try the email address"
+  fi
+  new_password="$(gen_password_complex 20)"
+  zitadel_call_private POST "/v2/users/${user_id}/password" \
+    "$(printf '{"newPassword":{"password":"%s","changeRequired":true}}' "$(_json_escape_string "$new_password")")" >/dev/null \
+    || die "failed to set a new password for '${email}' (${user_id})"
+  log "new password for ${email}; it must be changed at the next sign-in:"
+  printf '%s\n' "$new_password"
   exit 0
 fi
 

@@ -67,6 +67,12 @@ source "${QUARANTINE_HOME}/lib/vpn.sh"
 source "${QUARANTINE_HOME}/lib/status.sh"
 # shellcheck source=../lib/panel.sh
 source "${QUARANTINE_HOME}/lib/panel.sh"
+# shellcheck source=../lib/orgtemplate.sh
+source "${QUARANTINE_HOME}/lib/orgtemplate.sh"
+# shellcheck source=../lib/cloudflare.sh
+source "${QUARANTINE_HOME}/lib/cloudflare.sh"
+# shellcheck source=../lib/setup.sh
+source "${QUARANTINE_HOME}/lib/setup.sh"
 # shellcheck source=../lib/change.sh
 source "${QUARANTINE_HOME}/lib/change.sh"
 
@@ -246,7 +252,7 @@ _init_env_files() {
 
 init_usage() {
   cat <<'EOF'
-Usage: quarantine init [--domain DOMAIN] [--env NAME] [--email EMAIL] [--cf-token TOKEN] [--age-key-file PATH] [--org-dir DIR]
+Usage: quarantine init [--domain DOMAIN] [--env NAME] [--email EMAIL] [--cf-token TOKEN | --cf-token-stdin] [--age-key-file PATH] [--org-dir DIR]
 
 One-time, interactive setup (--domain/--env/--email/--cf-token required for
 non-interactive/CI use; --age-key-file additionally required non-interactively
@@ -269,6 +275,7 @@ cmd_init() {
       --env) env_name="${2:?--env requires a value}"; shift 2 ;;
       --email) email="${2:?--email requires a value}"; shift 2 ;;
       --cf-token) cf_token="${2:?--cf-token requires a value}"; shift 2 ;;
+      --cf-token-stdin) IFS= read -r cf_token || true; shift ;;
       --age-key-file) age_key_file_in="${2:?--age-key-file requires a value}"; shift 2 ;;
       --org-dir) org_dir="${2:?--org-dir requires a value}"; org_dir_given=1; shift 2 ;;
       -h|--help) init_usage; return 0 ;;
@@ -1962,6 +1969,8 @@ cmd_user() {
             _zitadel user-remove "$@" ;;
     invite) [[ $# -eq 1 ]] || die "usage: quarantine user invite <email>"
             _zitadel user-invite "$@" ;;
+    password) [[ $# -eq 1 && "$1" =~ ^[A-Za-z0-9._%+@-]+$ ]] || die "usage: quarantine user password <email|admin>"
+            _zitadel user-password "$@" ;;
     grant)  [[ $# -eq 3 ]] || die "usage: quarantine user grant <email> <app> <role>"
             _require_oidc_app "$2"
             _zitadel user-grant "$@" ;;
@@ -3301,6 +3310,9 @@ usage() {
 Usage: quarantine <command> [options]
 
 Commands:
+  setup [--env dev|prod]  Set up an empty server in the terminal: domain,
+                          recovery key, start, web panel. Run it again
+                          after a problem and it goes on where it stopped.
   init [--domain D] [--env E] [--email M] [--cf-token T] [--age-key-file P]
                           One-time interactive setup (flags for CI use).
   start                   Idempotent reconcile: bring this environment's
@@ -3343,6 +3355,9 @@ Commands:
                           Every Zitadel human user.
   user show <email> [--json]
   user remove <email>     Delete the Zitadel identity.
+  user password <email|admin>
+                          Print a new first password; it must be changed at
+                          the next sign-in.
   user invite <email>     Re-send the invite code.
   user grant <email> <app> <role>
   user revoke <email> <app> <role>
@@ -3511,7 +3526,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo vpn component panel change core check help)
+_QUARANTINE_CORE_COMMANDS=(setup init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo vpn component panel change core check help)
 
 _is_core_command() {
   local c
@@ -3530,6 +3545,7 @@ main() {
   fi
 
   case "$cmd" in
+    setup) cmd_setup "$@" ;;
     init) cmd_init "$@" ;;
     start) cmd_start "$@" ;;
     app)
