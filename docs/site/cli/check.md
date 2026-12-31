@@ -37,6 +37,8 @@ It checks `quarantine.yaml` once, then each environment: all folders under
 - `settings.env` changes only keys listed in the core's `defaults.env`,
   never a value the platform sets, such as `DOMAIN` or a secret. This is
   the same rule `quarantine start` uses, with the same error.
+- Each `settings:` entry in the catalogs is complete, and no two are for the
+  same variable. See [Let people change settings](../guides/apps/settings.md).
 - Each `overrides/<name>.yaml` (see
   [Change a platform service](../guides/organizations/overrides.md)):
   - an override for a component in `disable:`, for the runners when the

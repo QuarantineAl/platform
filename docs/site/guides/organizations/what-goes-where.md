@@ -129,6 +129,8 @@ Each key there has a comment and its default:
 | `POSTGRES_ZITADEL_CONNECTION_LIMIT` | `40` | Connections Zitadel's database role may hold |
 | `OTEL_COLLECTOR_GRPC_PORT`, `OTEL_COLLECTOR_HTTP_PORT` | `4317`, `4318` | Host ports of the OpenTelemetry collector |
 
+Some of these can also be changed on [the web panel](../panel.md#settings).
+
 For example, `TRAEFIK_HTTPS_PORT=8443` in `settings.env` makes Traefik
 listen on port 8443. For anything not listed, see
 [Change a platform service](overrides.md).
