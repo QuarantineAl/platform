@@ -157,12 +157,16 @@ assert_eq "$(git -C "$QUARANTINE_ROOT/org" rev-parse HEAD)" "$(git -C "$QUARANTI
 
 # second_run_is_deploy_only
 : > "$STUB_LOG"
-listing="$(ls -la "$QUARANTINE_ROOT")"
+# Names, kinds and where links point. No times: a deploy touches core/, and
+# the minute may change in between.
+listing() { (cd "$QUARANTINE_ROOT" && for f in * .[!.]*; do [[ -e "$f" || -L "$f" ]] && stat_kind "$f"; done); }
+stat_kind() { if [[ -L "$1" ]]; then echo "$1 -> $(readlink "$1")"; elif [[ -d "$1" ]]; then echo "$1/"; else echo "$1"; fi; }
+listing="$(listing)"
 conf="$(cat "$QUARANTINE_CONFIG_FILE")"
 out="$(migrate)" || fail "a second run fails: $out"
 assert_contains "$out" "already" "a second run says the server is already migrated"
 assert_eq $'1.8.0 check\n1.8.0 start' "$(cat "$STUB_LOG")" "a second run only deploys"
-assert_eq "$listing" "$(ls -la "$QUARANTINE_ROOT")" "a second run moves nothing"
+assert_eq "$listing" "$(listing)" "a second run moves nothing"
 assert_eq "$conf" "$(cat "$QUARANTINE_CONFIG_FILE")" "a second run leaves the server config alone"
 assert_eq "$before" "$(snapshot)" "keys/ and tenants/ are still the same"
 
