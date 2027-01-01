@@ -32,7 +32,7 @@
 
 services:
   ingester:
-    image: signoz/signoz-otel-collector:v0.144.19
+    image: signoz/signoz-otel-collector:v0.144.20
     container_name: quarantine-signoz-ingester
     restart: unless-stopped
     profiles: [observability]
@@ -82,7 +82,7 @@ services:
   # Here it only stops these metrics, and Compose restarts it. It sends
   # what it measures to the ingester over OTLP. Config: ./config/metrics-agent.yaml.
   metrics-agent:
-    image: signoz/signoz-otel-collector:v0.144.19
+    image: signoz/signoz-otel-collector:v0.144.20
     container_name: quarantine-signoz-metrics-agent
     restart: unless-stopped
     profiles: [observability]
