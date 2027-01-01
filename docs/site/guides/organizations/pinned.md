@@ -169,9 +169,9 @@ and `pr-sandbox-down.yml` workflows the same way; see
 
 ## Set up a new server
 
-[Use the platform for your organization](start.md) sets up a new
-organization in this layout: the repository in step 1, then each server.
-To add a server for a repository you already have, follow it from step 2.
+[Set up by hand](by-hand.md) sets up a new organization in this layout: the
+repository in step 1, then each server. To add a server for a repository you
+already have, follow it from step 2.
 
 ## Check your repository
 
