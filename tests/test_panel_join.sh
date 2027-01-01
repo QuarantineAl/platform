@@ -66,6 +66,8 @@ test_panel_join_refused_code() {
   local before out; before="$(cat "$file")"
   out="$(FAKE_REPLY='{"error":"no"}' FAKE_STATUS=403 join https://panel.example.test)" && fail "403 accepted"
   assert_contains "$out" "the code is wrong, used or expired" "403"
+  FAKE_REPLY='{"error":"no"}' FAKE_STATUS=403 join https://panel.example.test >/dev/null
+  assert_eq 4 "$?" "setup can tell it from other failures"
   out="$(FAKE_STATUS=500 join https://panel.example.test)" && fail "500 accepted"
   out="$(FAKE_CURL_FAIL=1 join https://panel.example.test)" && fail "no connection accepted"
   out="$(FAKE_REPLY='<html>' join https://panel.example.test)" && fail "a page that is not a panel accepted"

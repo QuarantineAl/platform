@@ -9,7 +9,7 @@
 #
 #   panel_install              one-time setup, as root: group, folder, socket.
 #   panel_access [view|people|manage]  prints or sets what panels may do here.
-#   panel_join <url> <code>    joins the panel at <url>.
+#   panel_join <url> <code>    joins the panel at <url>. 4: the code is no good.
 #   panel_leave <url>          stops posting to it.
 #   panel_list                 the joined panels, one address per line.
 #   panel_api                  one request from stdin, one reply on stdout.
@@ -155,7 +155,7 @@ _panel_join_locked() {
   body="${reply%$'\n'*}"
   case "$status" in
     200) ;;
-    403) die "the code is wrong, used or expired; make a new one on the panel's Servers page" ;;
+    403) warn "the code is wrong, used or expired; make a new one on the panel's Servers page"; exit 4 ;;
     *) die "the panel at ${panel} answered with status ${status}" ;;
   esac
   id="$(printf '%s' "$body" | yq -p json '.id' 2>/dev/null)" || id=""
