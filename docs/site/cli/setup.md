@@ -6,7 +6,7 @@ sidebar:
 ---
 
 ```text
-quarantine setup [--env dev|prod]
+quarantine setup [--env dev|prod] [--domain <name>] [--join <panel>]
 ```
 
 You don't run this first. On an empty Debian or Ubuntu server, this command
@@ -94,11 +94,37 @@ Both are on the same list. You can set them aside and come back later.
 
 Until backups are on, the map keeps a reminder.
 
+## Add a dev server
+
+A dev server is where you try changes before everyone gets them. You need an
+empty server like the first one, and a Cloudflare token for its name.
+
+1. On the panel's **Servers** page, type its address, such as
+   `dev.qualisoft.example`. The page shows one command and a code.
+2. Run the command on the new server. It asks the same questions as before and
+   shows **this server's own** recovery key. Save that one too.
+3. At the end it asks for the code. It works once, for an hour. If it is too
+   old, make a new one on the page and type that: nothing else is lost.
+
+The server then shows up on the panel. Its list has the same steps, but the
+repository is already there: you only connect the server to it.
+
+Each server has its own key, passwords and accounts, and can't open the other's.
+From now on, a merge deploys dev, and you
+[start prod's deploy yourself](../guides/organizations/start.md#9-do-it-again-for-prod).
+
+Only a dev server can join another server's panel. Prod keeps its own, so that
+someone who gets into dev can't reach prod from there. If your first server is
+dev, set up prod the same way as the first one, then join dev to its panel with
+[`quarantine panel join`](panel.md).
+
 ## Options
 
 | | |
 |---|---|
 | `--env dev` or `--env prod` | what this server is. Default: `prod` |
+| `--domain <name>` | its domain, so that setup doesn't ask for it |
+| `--join <panel>` | no panel of its own: it joins the one at this address. It is then a dev server |
 | `--version X.Y.Z` | only for `install.sh`: a release of your choice. Default: the newest |
 
 ## If it stops

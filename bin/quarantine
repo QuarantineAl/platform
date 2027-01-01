@@ -3373,9 +3373,11 @@ usage() {
 Usage: quarantine <command> [options]
 
 Commands:
-  setup [--env dev|prod]  Set up an empty server in the terminal: domain,
+  setup [--env dev|prod] [--domain D] [--join <panel>]
+                          Set up an empty server in the terminal: domain,
                           recovery key, start, web panel. Run it again
                           after a problem and it goes on where it stopped.
+                          --join: no panel of its own, it joins that one.
   init [--domain D] [--env E] [--email M] [--cf-token T] [--age-key-file P]
                           One-time interactive setup (flags for CI use).
   start                   Idempotent reconcile: bring this environment's

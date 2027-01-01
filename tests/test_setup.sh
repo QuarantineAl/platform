@@ -35,6 +35,7 @@ cmd_start() { _fake start "wait=${QUARANTINE_WAIT_FOR_APP:-}"; }
 cmd_user() { _fake user "$@"; }
 cmd_panel() {
   local code=""; [[ "$1" != join ]] || IFS= read -r code
+  [[ "$1" != join || "$code" != WRNG-* ]] || { warn "the code is wrong, used or expired"; exit 4; }
   _fake "panel-$1" "${@:2}" $code
   [[ "$1" != list ]] || cat "$SETUP_ROOT/joined" 2>/dev/null || true
   [[ "$1" != join ]] || echo "$2" > "$SETUP_ROOT/joined"
@@ -208,6 +209,51 @@ out="$(QUARANTINE_SETUP_IN=/no/such/terminal bash "$core/bin/quarantine" setup 2
 assert_contains "$out" "terminal" "says that it needs one"
 }
 
+# --- a second server, which another server's panel shows ------------------------------
+test_second() {
+local up="https://panel.$d" code=ABCD-EFGH-JKLM-NPQR
+fresh; key="$QUARANTINE_KEYS_DIR/age-dev.txt"
+SETUP_ARGS="--join $up --domain dev.$d" setup alice@$d "$GOOD_TOKEN" y KEY6 abc WRNG-EFGH-JKLM-NPQR "${code,,}"
+assert_eq "0 done" "$rc $(step)" "a whole run: $out"
+assert_eq "dev dev.$d" "$(yq '.env + " " + .domain' "$QUARANTINE_CONFIG_FILE")" "dev, without asking"
+assert_eq "panel-agent" "$(yq '.apps[].name' "$org/environments/dev/manifest.yaml" | xargs)" "no panel of its own"
+assert_contains "$screen" "looks like ABCD-" "something that is no code"
+assert_contains "$screen" "wrong, used or expired" "a code that doesn't work: asks again"
+assert_eq "quarantine panel-install
+quarantine panel-access manage
+quarantine start wait=panel-agent
+quarantine panel-list
+quarantine panel-join $up --code-stdin $code" "$(grep '^quarantine' "$CALLS")" "what ran: nobody gets a role for a panel that isn't here"
+password="$(cd "$org" && SOPS_AGE_KEY_FILE="$key" sops -d --extract '["core"]["zitadel"]["admin_password"]' environments/dev/secrets.sops.yaml)"
+assert_contains "$screen" "$up/?server=dev" "where to go on"
+assert_contains "$screen" "https://auth.dev.$d" "its own sign-in"
+assert_contains "$screen" "$password" "its own first password"
+! grep -qi "$code" "$state" "$SETUP_ROOT/setup.log" || fail "the code was written down"
+
+# Stopped at the code (the terminal closes), and again without any option.
+fresh; key="$QUARANTINE_KEYS_DIR/age-dev.txt"
+SETUP_ARGS="--join $up --domain dev.$d" setup alice@$d "$GOOD_TOKEN" y KEY6 WRNG-EFGH-JKLM-NPQR
+assert_eq start "$(step)" "a wrong code keeps everything else: $out"
+first="$(cat "$key")"
+SETUP_ARGS="--join https://panel.other.example" setup "$code"
+[[ "$rc" != 0 ]] || fail "changed its panel half way"
+SETUP_ARGS="" setup "$code"
+assert_eq "0 done" "$rc $(step)" "goes on: $out"
+assert_eq "$first" "$(cat "$key")" "the same key"
+assert_contains "$(cat "$CALLS")" "panel-join $up" "the same panel"
+
+# The panel can't be joined like this: said before anything is asked.
+local args
+for args in "--join $up --env prod" "--join http://panel.$d" "--join $up --domain $d" "--domain nodots"; do
+  fresh; SETUP_ARGS="$args" setup "$d"
+  [[ "$rc" != 0 ]] || fail "accepted: $args"
+  [[ ! -e "$state" && -z "$(grep -v "compose version" "$CALLS")" ]] || fail "$args: something was done"
+done
+fresh; SETUP_ARGS="--join $up" setup "$d" "dev.$d" alice@$d "$GOOD_TOKEN" y KEY6 "$code"
+assert_contains "$screen" "the panel's own" "the first server's name, typed"
+assert_eq "0 dev.$d" "$rc $(yq '.domain' "$QUARANTINE_CONFIG_FILE")" "asks when --domain is missing: $out"
+}
+
 # --- the certificate is late -----------------------------------------------------------
 test_certificate() {
 fresh; FAKE_NO_CERT=1 QUARANTINE_CERT_WAIT=1 setup "${all[@]}"
@@ -216,5 +262,5 @@ assert_contains "$screen" "80 and 443" "but it says what to look at"
 }
 
 # Each has its own server folder, so they run at the same time.
-for t in whole stopped answers records refused certificate; do "test_$t" & done
+for t in whole stopped answers records refused second certificate; do "test_$t" & done
 wait

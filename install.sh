@@ -19,6 +19,8 @@
 # installs the newest release and starts `quarantine setup`, which asks for
 # the rest in the terminal:
 #   curl ... | sudo bash -s -- --setup [--version X.Y.Z] [--env dev|prod]
+# A second server joins the first one's panel, whose page shows the command:
+#   curl ... | sudo bash -s -- --setup --version X.Y.Z --join <panel> --domain <name>
 #
 # Supported platforms: Debian/Ubuntu (apt-get) on x86_64 or arm64 only —
 # this project's verified deployment target is Ubuntu 24.04. Anything else:
@@ -105,8 +107,9 @@ EOF
 }
 
 # install_parse_args — sets QUARANTINE_ORG_URL, or SETUP with its version
-# (empty: the newest) and environment.
-SETUP="" SETUP_VERSION="" SETUP_ENV=""
+# (empty: the newest), environment, and for a second server the panel it
+# joins and its domain.
+SETUP="" SETUP_VERSION="" SETUP_ENV="" SETUP_JOIN="" SETUP_DOMAIN=""
 install_parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -120,10 +123,22 @@ install_parse_args() {
       --env)
         [[ "${2:-}" == dev || "${2:-}" == prod ]] || die "--env is dev or prod"
         SETUP_ENV="$2"; shift 2 ;;
-      *) die "unknown option: $1 (use --org <url>, or --setup [--version X.Y.Z] [--env dev|prod])" ;;
+      --join)
+        [[ "${2:-}" =~ ^https://[a-z0-9.-]+(:[0-9]+)?/?$ ]] || die "--join needs the panel's address, like https://panel.example.com"
+        SETUP_JOIN="$2"; shift 2 ;;
+      --domain)
+        [[ "${2:-}" =~ ^[A-Za-z0-9.-]+$ ]] || die "--domain needs a name, like dev.example.com"
+        SETUP_DOMAIN="$2"; shift 2 ;;
+      *) die "unknown option: $1 (use --org <url>, or --setup [--version X.Y.Z] [--env dev|prod] [--join <panel>] [--domain <name>])" ;;
     esac
   done
-  [[ -n "$SETUP" || -z "${SETUP_VERSION}${SETUP_ENV}" ]] || die "--version and --env go with --setup"
+  [[ -n "$SETUP" || -z "${SETUP_VERSION}${SETUP_ENV}${SETUP_JOIN}${SETUP_DOMAIN}" ]] || die "--version, --env, --join and --domain go with --setup"
+  if [[ -n "$SETUP_JOIN" ]]; then
+    [[ "$SETUP_ENV" != prod ]] || die "prod keeps a panel of its own, so only a dev server can join another one's"
+    SETUP_ENV=dev
+    [[ -z "$SETUP_VERSION" || "$(printf '%s\n' 1.41.0 "$SETUP_VERSION" | sort -V | head -n 1)" == 1.41.0 ]] \
+      || die "--join needs platform 1.41.0 or newer, and this asks for ${SETUP_VERSION}"
+  fi
   [[ -z "$SETUP" || -z "$QUARANTINE_ORG_URL" ]] || die "use --setup for a new organization, or --org for one that has a repository"
 }
 
@@ -391,10 +406,11 @@ install_newest() {
 # install_setup — an empty server for a new organization.
 install_setup() {
   local commit terminal="${QUARANTINE_SETUP_IN:-/dev/tty}"
+  local -a joins=(${SETUP_JOIN:+--join "$SETUP_JOIN"} ${SETUP_DOMAIN:+--domain "$SETUP_DOMAIN"})
   { : < "$terminal"; } 2>/dev/null || die "--setup asks questions, so it needs a terminal (with ssh and a command: ssh -t)"
   if [[ -f "${QUARANTINE_ROOT}/setup.json" ]]; then
     # It began before: go on with the release it began with.
-    exec "$QUARANTINE_BIN_LINK" setup ${SETUP_ENV:+--env "$SETUP_ENV"} < /dev/null
+    exec "$QUARANTINE_BIN_LINK" setup ${SETUP_ENV:+--env "$SETUP_ENV"} "${joins[@]}" < /dev/null
   fi
   [[ ! -e "$QUARANTINE_CONFIG_FILE" && ! -e "${QUARANTINE_ROOT}/org" && ! -e "${QUARANTINE_ROOT}/repo" ]] \
     || die "this server is already in use (${QUARANTINE_ROOT} has files); --setup is only for an empty one, and nothing was changed"
@@ -410,7 +426,7 @@ install_setup() {
   install_core "$QUARANTINE_REPO_URL" "$SETUP_VERSION" "$commit"
   ln -sfn "${QUARANTINE_ROOT}/core/current/bin/quarantine" "$QUARANTINE_BIN_LINK"
   export QUARANTINE_HOST_CHECKED=1
-  exec "$QUARANTINE_BIN_LINK" setup --env "${SETUP_ENV:-prod}" < /dev/null
+  exec "$QUARANTINE_BIN_LINK" setup --env "${SETUP_ENV:-prod}" "${joins[@]}" < /dev/null
 }
 
 main() {

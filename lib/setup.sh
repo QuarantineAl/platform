@@ -8,6 +8,9 @@
 # setup.json never holds the Cloudflare token or the recovery key: until the
 # token is in the encrypted secrets, a new run asks for it again.
 #
+# A second server (--join <panel>) gets no panel: another server's panel shows
+# it. Everything else is its own: its key, passwords and accounts.
+#
 # Questions and secrets go through the terminal itself, not stdin and stdout:
 # stdin is the script in `curl … | bash`, and stdout may be a log.
 
@@ -97,6 +100,7 @@ _setup_closed() { die "no answer. Run 'quarantine setup' again and it goes on he
 
 _check_domain() {
   [[ "${1,,}" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || { echo "a domain looks like qualisoft.example"; return 1; }
+  [[ "https://panel.${1,,}" != "${join:-}" ]] || { echo "that is the panel's own server; this one needs another name, such as dev.${1,,}"; return 1; }
 }
 _check_email() {
   [[ "$1" =~ ^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\.[A-Za-z]{2,}$ ]] || { echo "an email address looks like alice@qualisoft.example"; return 1; }
@@ -144,7 +148,7 @@ _setup_token() {
 _step_ask() {
   local email
   _say ""
-  _ask_domain
+  if [[ -n "$domain" ]]; then _say " Domain:              ${domain}"; else _ask_domain; fi
   setup_ask email "Your email:" _check_email
   setup_put domain "$domain"
   setup_put email "$email"
@@ -224,7 +228,8 @@ _check_key_end() {
 }
 
 # _setup_run <what> <command...> — its output goes to setup.log; the terminal
-# shows what is being started, and the end of the log when it fails.
+# shows what is being started, and the end of the log when it fails. Returns 4
+# when the command does: then an answer was wrong, and the caller asks again.
 _setup_run() {
   local what="$1" log rc=0
   shift
@@ -236,6 +241,7 @@ _setup_run() {
     _say " ✓ ${what}"
     return 0
   fi
+  (( rc != 4 )) || return 4
   _say " ✗ ${what}: it stopped. The last lines:"
   tail -n 12 "$log" | sed 's/^/   /' >&"$SETUP_OUT"
   die "see ${log}. When the reason is gone, run 'quarantine setup' again; it goes on here"
@@ -261,10 +267,11 @@ _step_files() {
   _setup_run "Files" _setup_init "$org" "$dir"
 }
 _setup_init() {
-  local settings="$2/settings.env" app
+  local settings="$2/settings.env"
   _q init --domain "$domain" --env "$env" --email "$(setup_get email)" --org-dir "$1" --cf-token-stdin <<< "$CF_TOKEN" || return
   grep -qs '^ZITADEL_ADMIN_PASSWORD_CHANGE_REQUIRED=' "$settings" || echo 'ZITADEL_ADMIN_PASSWORD_CHANGE_REQUIRED=true' >> "$settings" || return
-  for app in panel panel-agent; do _q app add "$app" || return; done
+  [[ -n "$join" ]] || _q app add panel || return
+  _q app add panel-agent
 }
 
 _step_panel() {
@@ -274,10 +281,14 @@ _step_panel() {
 
 _step_start() {
   _say " Starting. This takes about five minutes:"
-  QUARANTINE_WAIT_FOR_APP=panel _setup_run "Platform" _q start
+  QUARANTINE_WAIT_FOR_APP="$([[ -n "$join" ]] && echo panel-agent || echo panel)" _setup_run "Platform" _q start
 }
 
 _step_join() {
+  if [[ -n "$join" ]]; then
+    _setup_join_other
+    return
+  fi
   _setup_run "Your account" _q user grant "$(setup_get email)" panel panel:admin
   _setup_run "Panel" _setup_join "https://panel.${domain}"
   _setup_certificate
@@ -288,9 +299,31 @@ _setup_join() {
   code="$(docker exec quarantine-panel node join-code.ts)" || return
   _q panel join "$1" --code-stdin <<< "$code"
 }
+
+# The code is asked for here and not in the command, so that it isn't in the
+# shell's history.
+_setup_join_other() {
+  local code rc
+  if ! _q panel list 2>/dev/null | grep -qxF "$join"; then
+    _say ""
+    _say " The code is on the panel, next to the command you pasted. It works once, for an hour."
+    while :; do
+      setup_ask code "Join code:" _check_code
+      rc=0
+      _setup_run "Panel" _setup_join_with "$code" || rc=$?
+      (( rc != 0 )) || break
+      _say " ✗ the code is wrong, used or expired. Make a new one on ${join}/servers"
+    done
+  fi
+  _setup_certificate auth
+}
+_check_code() { [[ "${1^^}" =~ ^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$ ]] || { echo "a code looks like ABCD-EFGH-JKLM-NPQR"; return 1; }; }
+_setup_join_with() { _q panel join "$join" --code-stdin <<< "${1^^}"; }
+
+# _setup_certificate [name] — waits for the one of panel.<domain>, or of another name.
 _setup_certificate() {
-  local waited=0
-  while ! curl -fsS --max-time 5 -o /dev/null --resolve "panel.${domain}:443:127.0.0.1" "https://panel.${domain}/" 2>/dev/null; do
+  local waited=0 name="${1:-panel}.${domain}"
+  while ! curl -fsS --max-time 5 -o /dev/null --resolve "${name}:443:127.0.0.1" "https://${name}/" 2>/dev/null; do
     if (( waited >= ${QUARANTINE_CERT_WAIT:-180} )); then
       _say " ! The certificate isn't there yet; it can take a few minutes more."
       return 0
@@ -307,32 +340,45 @@ _step_done() {
     --extract '["core"]["zitadel"]["admin_password"]' "$(_setup_dir)/org/environments/${env}/secrets.sops.yaml")" \
     || die "could not read the first password"
   _say ""
-  _say " Open https://panel.${domain}"
-  _say " Name: admin   First password: ${password}"
-  _say ""
-  _say " You choose your own password when you sign in. The page then helps you with the rest."
+  if [[ -n "$join" ]]; then
+    _say " Go on at ${join}/?server=${env}"
+    _say ""
+    _say " This server has accounts of its own, for the apps on it: https://auth.${domain}"
+    _say " Name: admin   First password: ${password}"
+    _say " You choose your own password when you sign in there."
+  else
+    _say " Open https://panel.${domain}"
+    _say " Name: admin   First password: ${password}"
+    _say ""
+    _say " You choose your own password when you sign in. The page then helps you with the rest."
+  fi
   _say " If it doesn't open: ports 80 and 443 must be open to the internet, at your"
   _say " provider's firewall or your router. Setup can't check that from inside."
 }
 
 cmd_setup() {
-  local env="" domain="" zone="" step CF_TOKEN=""
+  local env="" domain="" join="" zone="" step why at CF_TOKEN="" usage="usage: quarantine setup [--env dev|prod] [--domain <name>] [--join <panel>]"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --env) env="${2:?--env requires a value}"; shift 2 ;;
-      -h|--help) echo "Usage: quarantine setup [--env dev|prod]"; return 0 ;;
-      *) die "unknown argument to setup: $1 (usage: quarantine setup [--env dev|prod])" ;;
+      --domain) domain="${2:?--domain requires a value}"; domain="${domain,,}"; shift 2 ;;
+      --join) join="$(_panel_url "${2:?--join requires a value}")" || exit 1; shift 2 ;;
+      -h|--help) echo "U${usage#u}"; return 0 ;;
+      *) die "unknown argument to setup: $1 (${usage})" ;;
     esac
   done
   [[ "$(id -u)" == 0 ]] || die "setup must run as root (try: sudo quarantine setup)"
   [[ -z "$env" || "$env" == dev || "$env" == prod ]] || die "--env is dev or prod"
+  [[ -z "$join" || "$env" != prod ]] || die "prod keeps a panel of its own, so only a dev server can join another one's"
+  [[ -z "$domain" ]] || why="$(_check_domain "$domain")" || die "--domain ${domain}: ${why}"
   mkdir -p "$(_setup_dir)" || die "could not create $(_setup_dir)"
   if [[ ! -f "$(_setup_dir)/setup.json" ]]; then
     [[ ! -e "$QUARANTINE_CONFIG_FILE" && ! -e "$(_setup_dir)/org" && ! -e "$(_setup_dir)/repo" ]] \
       || die "this server is already in use ($(_setup_dir) has files); setup is only for an empty one, and nothing was changed"
   fi
   if _setup_is_done "done"; then
-    log "this server is already set up: https://panel.$(setup_get domain)"
+    at="$(setup_get panel)"
+    log "this server is already set up: ${at:-https://panel.$(setup_get domain)}"
     log "lost the first password? quarantine user password admin"
     return 0
   fi
@@ -341,14 +387,17 @@ cmd_setup() {
 
   if [[ -n "$(setup_get step)" ]]; then
     [[ -z "$env" || "$env" == "$(setup_get env)" ]] || die "setup began with --env $(setup_get env); go on without --env"
-    env="$(setup_get env)" domain="$(setup_get domain)"
+    [[ -z "$join" || "$join" == "$(setup_get panel)" ]] || die "setup began without --join ${join}; go on with: quarantine setup"
+    env="$(setup_get env)" domain="$(setup_get domain)" join="$(setup_get panel)"
     _say " Going on where it stopped."
   fi
-  env="${env:-prod}"
+  env="${env:-${join:+dev}}" env="${env:-prod}"
   for step in "${SETUP_STEPS[@]}"; do
     ! _setup_is_done "$step" || continue
     "_step_${step}"
     setup_put env "$env"
+    setup_put domain "$domain"
+    setup_put panel "$join"
     setup_put version "$(tr -d '[:space:]' < "${QUARANTINE_CORE}/VERSION")"
     setup_put step "$step"
   done

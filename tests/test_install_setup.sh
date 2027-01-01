@@ -70,6 +70,16 @@ run --setup --env staging; assert_eq 1 "$rc" "another name"
 run --version 1.9.0; assert_eq 1 "$rc" "--version alone"
 run --setup --org git@github.com:QualiSoft/platform.git; assert_eq 1 "$rc" "not both"
 
+# A second server: the panel's page shows this command.
+up=https://panel.qualisoft.example
+run --setup --join "$up" --domain dev.qualisoft.example
+assert_contains "$out" "core 1.10.0: setup --env dev --join $up --domain dev.qualisoft.example checked=1" "a second server is dev: $out"
+for args in "--join $up" "--setup --join http://panel.x.example" "--setup --join $up --env prod" "--setup --domain a;b" "--setup --join $up --version 1.40.0"; do
+  # shellcheck disable=SC2086 # words on purpose
+  run $args; assert_eq "1 0" "$rc $(grep -c '^deps' <<< "$out")" "refused: $args"
+done
+assert_contains "$out" "1.41.0" "says which release can"
+
 # Going on after a problem: the release stays the one it began with.
 run --setup --version 1.9.0; echo '{"step":"key"}' > "$QUARANTINE_ROOT/setup.json"
 KEEP=1 run --setup
