@@ -214,3 +214,25 @@ Sealed as in stage 4, with app `platform` and key `smtp.password` or `backup.rep
 - **The join code is typed, not part of the command**, so that it isn't in the shell's history.
 - **The list shows only on servers made with `--setup`.** Dev and prod stay as they are.
 - **The guide's missing step about deploy keys is fixed in part 1's release**, because the guide is wrong today.
+
+## Real trials, all at the end
+
+Parts 2 and 3 were built against pretended servers. None of this has happened
+for real yet. It needs a server of its own, never dev or prod.
+
+**Needed from the owner:** an empty Ubuntu 24.04 server (4 GB, 40 GB, ports 80
+and 443) with SSH access; a Cloudflare token for a test name; an empty GitHub
+organization; a mail account; a backup storage; a yes to the public repository
+`QuarantineAl/platform-starter`; a second server for part 4.
+
+- [ ] `quarantine setup` from the one-line install to the first sign-in, with a real certificate. Is 4 GB enough?
+- [ ] Stop it half way and run it again. Run it on a server in use: it must refuse.
+- [ ] Create both GitHub apps from the page, with the buttons on GitHub. Close the browser half way and go on.
+- [ ] Make the organization's repository from the starter. The first save opens a change, merges it and deploys, on the server's own runner.
+- [ ] Email: a wrong password is refused and nothing is saved; the right one sends the test message, and an invitation arrives.
+- [ ] Backups: a REST storage and an SFTP one that has to let the server in first. Then `quarantine backup drill`.
+- [ ] Turn on a first app from the list. Is the memory it names about right?
+- [ ] Set steps aside and take them up again. The reminder on the map goes away after the first backup.
+- [ ] The second server (part 4) joins with the release that the repository pins.
+- [ ] Rebuild the first server from its repository and its recovery key: apps and email are back.
+  Give it the storage's address again, then restore the data.
