@@ -67,7 +67,7 @@ to `main` deploys.
 
 | | The server's app | The panel's app |
 |---|---|---|
-| May | read the repository, register the server's [runners](runner.md) | start, stop and read workflow runs |
+| May | read the repository, register the server's runners | start, stop and read workflow runs |
 | Can't | write files | write files |
 | Its key is | on the server, encrypted in its secrets | in the panel's database, encrypted |
 
