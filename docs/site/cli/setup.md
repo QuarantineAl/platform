@@ -47,10 +47,9 @@ ssh root@qualisoft.example tar -C /opt/quarantine -cz org > qualisoft-platform.t
 
 ## Connect GitHub
 
-:::caution[Not open yet]
-The repository that yours is made from is not public yet, and this part was
-tested only against a stand-in for GitHub. This note goes away when both are
-done.
+:::caution[New]
+This part was tested only against a stand-in for GitHub. This note goes away
+when a real organization was connected.
 :::
 
 On the panel's first page, press **Connect**. You need an

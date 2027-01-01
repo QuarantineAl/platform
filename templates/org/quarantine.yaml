@@ -1,5 +1,5 @@
 # The platform release this organization runs on. To move to a newer one:
-# https://docs.dev.quarantine.al/platform/guides/organizations/pinned/
+# https://github.com/QuarantineAl/platform/blob/main/docs/site/guides/organizations/pinned.md
 core:
   version: __VERSION__
   commit: __COMMIT__
