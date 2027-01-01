@@ -17,8 +17,8 @@ platform sets it. The person signs in to Zitadel successfully, then the app's
 
 `quarantine user add` always creates the email **unverified** and asks Zitadel
 to send a verification code. That code only arrives if the environment has
-an SMTP provider. A new environment has none: you add it by hand in the
-Zitadel Console (Default Settings → SMTP Provider); the CLI does not. Until
+an SMTP provider. A new environment has none until you
+[set a mail server](../../cli/smtp.md). Until
 then, and for accounts made before it, use this page.
 
 ## When you need this

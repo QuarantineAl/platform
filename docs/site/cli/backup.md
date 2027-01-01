@@ -44,7 +44,10 @@ hours. See [Point-in-time recovery](../guides/point-in-time-recovery.md).
 ## Repository
 
 `<repository>` is a restic REST server (`rest:http://host:8000/name`), an
-SFTP address (`sftp:user@host:/path`) or a path on the host. The data is encrypted before it leaves the VM, with the
+SFTP address (`sftp:user@host:/path`) or a path on the host. If the address has
+a password in it, use `backup init --stdin` and give the address on stdin, so it
+doesn't show in the process list; then a storage that doesn't work is an error.
+No command prints that password. The data is encrypted before it leaves the VM, with the
 password at `.core.backup.password` in `secrets.sops.yaml`.
 
 ## Optional settings

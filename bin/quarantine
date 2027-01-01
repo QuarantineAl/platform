@@ -77,6 +77,10 @@ source "${QUARANTINE_HOME}/lib/setup.sh"
 source "${QUARANTINE_HOME}/lib/job.sh"
 # shellcheck source=../lib/githubapp.sh
 source "${QUARANTINE_HOME}/lib/githubapp.sh"
+# shellcheck source=../lib/smtp.sh
+source "${QUARANTINE_HOME}/lib/smtp.sh"
+# shellcheck source=../lib/panelbackup.sh
+source "${QUARANTINE_HOME}/lib/panelbackup.sh"
 # shellcheck source=../lib/change.sh
 source "${QUARANTINE_HOME}/lib/change.sh"
 
@@ -555,6 +559,12 @@ generate_secrets() {
   [[ -n "$generated" ]] || die "gen_password_complex produced an empty value for .core.zitadel.admin_password"
   yq eval -i ".core.zitadel.admin_password = \"${generated}\"" "$tmp"
 
+  # Here and not in `backup init`: then it is in git from the first day, and
+  # with the recovery key it is enough to read a backup of a lost server.
+  generated="$(gen_password 48)"
+  [[ -n "$generated" ]] || die "gen_password produced an empty value for .core.backup.password"
+  yq eval -i ".core.backup.password = \"${generated}\"" "$tmp"
+
   # --- operator-supplied --------------------------------------------------
   # strenv(), not string interpolation into the expression: cf_token is
   # arbitrary operator input (unlike the generated values above), and a
@@ -683,6 +693,7 @@ cmd_start() {
   wait_healthy "quarantine-zitadel-login"
 
   "${QUARANTINE_CORE}/provisioners/zitadel.sh" ensure-features "$org_root" "$env" "$plaintext"
+  smtp_start "$org_root" "$env" "$plaintext"
 
   # Observability (otel-collector + the six-service SigNoz stack) is OPT-IN
   # per environment, via `observability: true` in that environment's
@@ -2010,6 +2021,18 @@ cmd_signup() {
     off) _zitadel signup-set off ;;
     *) usage >&2; die "unknown 'signup' subcommand: ${subcmd}" ;;
   esac
+}
+
+# smtp — the mail server Zitadel sends through (lib/smtp.sh).
+cmd_smtp() {
+  load_config
+  [[ $# -eq 2 && "$1" == test && "$2" == ?*@?* ]] || die "usage: quarantine smtp test <email>"
+  local out
+  if out="$(EMAIL="$2" yq -n -o json -I0 '{"email": strenv(EMAIL)}' | _zitadel smtp-test)"; then
+    log "the mail server took a test message for $2"
+  else
+    die "$(smtp_reason "$(yq -p json '.code // ""' <<<"$out" 2>/dev/null)")"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -3409,6 +3432,7 @@ Commands:
 
   signup status           Is self sign-up (the Register button) on?
   signup on|off           Turn it on or off for the whole Zitadel instance.
+  smtp test <email>       Send a test message through Zitadel's mail server.
                           'on' asks for confirmation on prod.
 
   machine onboard <username> --grant <app> <role> [--deliver-to <caller-app>] [--display-name D]
@@ -3566,7 +3590,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(setup init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo github vpn component panel change core check help)
+_QUARANTINE_CORE_COMMANDS=(setup init start app sandbox user machine signup smtp backup host status version upgrade deploy migrate-to-pinned destroy runner repo github vpn component panel change core check help)
 
 _is_core_command() {
   local c
@@ -3607,6 +3631,7 @@ main() {
     sandbox) cmd_sandbox "$@" ;;
     machine) cmd_machine "$@" ;;
     signup) cmd_signup "$@" ;;
+    smtp) cmd_smtp "$@" ;;
     backup) cmd_backup "$@" ;;
     host) cmd_host "$@" ;;
     status) cmd_status "$@" ;;

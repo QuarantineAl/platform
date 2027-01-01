@@ -41,14 +41,17 @@ You need a place to send backups to. Either:
 A folder on the same physical disk as the VM protects against mistakes (a
 bad deploy, a deleted volume) but not against that disk failing.
 
+On a new server, you can also do this [from the panel](../cli/setup.md#email-and-backups).
+
 ```bash title="On the VM, as root"
 quarantine backup init rest:http://10.0.0.1:8000/prod
 ```
 
 `init` does four things:
 
-1. Generates the backup password and stores it in `secrets.sops.yaml`. This
-   changes the file on the host; [commit it through a PR](secrets.md).
+1. Uses the backup password in `secrets.sops.yaml`. An environment made before
+   1.40.0 has none yet: `init` generates it, which changes the file on the
+   host; [commit it through a PR](secrets.md).
 2. Saves the repository address in `/opt/quarantine/quarantine.yaml`.
 3. For SFTP, creates an SSH key in `/opt/quarantine/keys/backup-ssh/` and
    prints the public half. Add it to the backup user's `authorized_keys` on

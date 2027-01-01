@@ -201,8 +201,8 @@ _has_role() { ROLE="$2" yq -p json -e '[(.projectRoles // [])[] | select(.key ==
 # people_mail — can this Zitadel send email? {"on"}
 people_mail() {
   local answer
-  answer="$(printf 'POST\t/admin/v1/smtp/_search\t{"query":{"limit":1}}\n' | zitadel_calls)" || return 1
-  yq -p json -o json -I0 '{"on": (.result // [] | length > 0)}' <<<"$answer"
+  answer="$(printf 'POST\t/admin/v1/smtp/_search\t{}\n' | zitadel_calls)" || return 1
+  yq -p json -o json -I0 '{"on": ([(.result // [])[] | select(.state != "SMTP_CONFIG_INACTIVE")] | length > 0)}' <<<"$answer"
 }
 
 # send_invite <user_id> — asks Zitadel to email a link for setting a

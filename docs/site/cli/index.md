@@ -140,6 +140,7 @@ commit it. See [Secrets](../guides/secrets.md).
 | People | `user add`, `user list`, `user show`, `user invite`, `user password`, `user grant`, `user revoke`, `user remove` | [user](user.md) |
 | Service accounts | `machine onboard`, `machine add`, `machine list`, `machine show`, `machine grant`, `machine revoke`, `machine remove` | [machine](machine.md) |
 | Self sign-up | `signup status`, `signup on`, `signup off` | [signup](signup.md) |
+| Mail server | `smtp test` | [smtp](smtp.md) |
 | Backups | `backup init`, `backup run`, `backup list`, `backup status`, `backup restore`, `backup restore-volume` | [backup](backup.md) |
 | VPN | `vpn install`, `vpn add`, `vpn remove`, `vpn list`, `vpn up`, `vpn down`, `vpn api` | [vpn](vpn.md) |
 | Panel | `panel install`, `panel join`, `panel leave`, `panel list`, `panel access`, `panel api` | [panel](panel.md) |

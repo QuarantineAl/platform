@@ -135,6 +135,9 @@
 #   provisioners/zitadel.sh people-*|person-* <org_root> <env> <secrets> ...
 #       What the web panel can read and change about people; see lib/people.sh.
 #
+#   provisioners/zitadel.sh smtp-set|smtp-try|smtp-test <org_root> <env> <secrets>
+#       The mail server Zitadel sends through; see lib/smtp.sh.
+#
 #   provisioners/zitadel.sh machine-add    <org_root> <env> <secrets> <username> [--display-name D]
 #   provisioners/zitadel.sh machine-list   <org_root> <env> <secrets> [--query <substr>] [--json]
 #   provisioners/zitadel.sh machine-show   <org_root> <env> <secrets> <username> [--json]
@@ -217,6 +220,8 @@ source "${CORE_ROOT}/lib/common.sh"
 source "${CORE_ROOT}/lib/catalog.sh"
 # shellcheck source=../lib/people.sh
 source "${CORE_ROOT}/lib/people.sh"
+# shellcheck source=../lib/smtp.sh
+source "${CORE_ROOT}/lib/smtp.sh"
 # shellcheck source=../lib/machines.sh
 source "${CORE_ROOT}/lib/machines.sh"
 
@@ -230,6 +235,7 @@ case "${1:-}" in
   user-add|user-list|user-show|user-remove|user-invite|user-password|user-grant|user-revoke| \
   app-add-role|app-list-roles| \
   people-list|people-apps|people-signup|person-add|person-invite|person-grant|person-revoke|person-remove|mail-get| \
+  smtp-set|smtp-try|smtp-test| \
   machine-people|machine-make|machine-drop|machine-role-add|machine-role-take| \
   machine-add|machine-list|machine-show|machine-remove|machine-grant|machine-revoke)
     MODE="$1"; shift ;;
@@ -327,7 +333,7 @@ case "$MODE" in
     [[ $# -eq 3 && "$1" =~ ^(team|apps)$ && "$2" =~ ^[0-9]{1,7}$ && "$3" =~ ^[0-9]{1,3}$ ]] \
       || die "usage: provisioners/zitadel.sh people-list <org_root> <env> <plaintext_secrets_file> <team|apps> <offset> <limit>, the search text on stdin"
     people_args=("$@") ;;
-  people-apps|people-signup|mail-get|person-*|machine-people|machine-make|machine-drop|machine-role-*)
+  people-apps|people-signup|mail-get|smtp-*|person-*|machine-people|machine-make|machine-drop|machine-role-*)
     _take_common "$@"
     [[ $# -eq 3 ]] || die "usage: provisioners/zitadel.sh ${MODE} <org_root> <env> <plaintext_secrets_file>, a change's arguments as JSON on stdin" ;;
   user-list)
@@ -626,6 +632,9 @@ case "$MODE" in
   people-apps) people_apps; exit 0 ;;
   people-signup) people_signup; exit 0 ;;
   mail-get) people_mail; exit 0 ;;
+  smtp-set) smtp_set; exit 0 ;;
+  smtp-try) smtp_try; exit 0 ;;
+  smtp-test) smtp_test; exit 0 ;;
   person-add) person_add; exit 0 ;;
   person-invite) person_invite; exit 0 ;;
   person-grant) person_role add; exit 0 ;;

@@ -24,8 +24,8 @@
 #   change_pending
 #       on the server: what is merged and not deployed here, as JSON.
 #
-# <action> is on, off, version, set, secret, secret-undo, machine-add or
-# first-save (see "a new server" below; its app is always panel). An
+# <action> is on, off, version, set, secret, secret-undo, machine-add,
+# email or first-save (see "a new server" below; its app is always panel). An
 # empty version is the platform's default. <data> is JSON, and empty for the
 # first three:
 #   set   {"values": {"POSTGRES_MAX_CONNECTIONS": "200", "OTHER": null}}
@@ -35,6 +35,8 @@
 #   machine-add  {"name": "report-bot", "app": "shop", "role": "shop:read"}
 #         The <app> of the change is the one that uses it and gets its
 #         password, or "zitadel" for a program that runs somewhere else.
+#   email        {"values": {"ZITADEL_SMTP_HOST": "...", ...}, "sealed": "..."}
+#         The mail server (lib/smtp.sh); its <app> is zitadel.
 # <id> is the panel's own for this change. It goes into the commit, and the
 # server reports the ids it has (lib/status.sh): that is how the panel sees
 # that a change which failed arrived later after all.
@@ -72,7 +74,7 @@ _change_switch() {
 # _change_valid <action> <app> <version> <data> — what may be asked at all.
 _change_valid() {
   local lock
-  [[ "$1" =~ ^(on|off|version|set|secret|secret-undo|machine-add|first-save)$ ]] || die "unknown change '$1' (on, off, version, set, secret, secret-undo, machine-add or first-save)"
+  [[ "$1" =~ ^(on|off|version|set|secret|secret-undo|machine-add|email|first-save)$ ]] || die "unknown change '$1' (on, off, version, set, secret, secret-undo, machine-add, email or first-save)"
   [[ "$2" =~ $_CHANGE_NAME_RE ]] || die "'$2' is not an app's name"
   if [[ "$1" == first-save ]]; then
     [[ "$2" == panel && -z "$3$4" ]] || die "first-save takes only the app panel, and no version or data"
@@ -91,6 +93,11 @@ _change_valid() {
   if [[ "$1" == machine-add ]]; then
     [[ -z "$3" ]] || die "a machine user takes no version"
     _change_machine_valid "$2" "$4"
+    return
+  fi
+  if [[ "$1" == email ]]; then
+    [[ "$2" == zitadel && -z "$3" ]] || die "email takes only the app zitadel, and no version"
+    _change_email_valid "$4"
     return
   fi
   [[ -z "$3" || "$3" =~ $_CHANGE_VERSION_RE ]] || die "'$3' is not a version"
@@ -169,6 +176,20 @@ _change_machine_valid() {
         required: false"
 }
 
+# _change_email_valid <data> — the mail server. The password is always sent
+# along: with only a new address, the old one would go to another server. The
+# values go into settings.env, so nothing that means something there.
+_change_email_valid() {
+  (( ${#1} <= 70000 )) && yq -p json -e '(type == "!!map") and (length == 2) and ((.sealed | type) == "!!str") and ((.values | type) == "!!map") and ((.values | length) == 5)
+      and ([.values[] | type] | all_c(. == "!!str"))' <<<"$1" >/dev/null 2>&1 || die "this mail server can't be read"
+  _change_email_is "$1" HOST '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$' || die "that is not a mail server's address, like smtp.example.com"
+  _change_email_is "$1" PORT '^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$' || die "that is not a port. Most mail servers use 587 or 465"
+  _change_email_is "$1" USER '^[A-Za-z0-9@._+=/~:-]{1,200}$' || die "the name for the mail server has a space or another character that can't be used"
+  _change_email_is "$1" FROM '^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\.[A-Za-z]{2,}$' || die "the sender is not an email address"
+  _change_email_is "$1" NAME '^[^ "$\\#`'"'"'[:cntrl:]]([^"$\\#`'"'"'[:cntrl:]]{0,98}[^ "$\\#`'"'"'[:cntrl:]])?$' || die "the sender's name is empty, too long, or has a quote or another character that can't be used"
+}
+_change_email_is() { KEY="ZITADEL_SMTP_$2" RE="$3" yq -p json -e '.values[strenv(KEY)] // "" | test(strenv(RE))' <<<"$1" >/dev/null 2>&1; }
+
 change_allow() {
   local now level
   _change_valid "$1" "$2" "$3" "$5"
@@ -182,6 +203,7 @@ change_allow() {
   [[ "$1" != first-save || "$(_github_state)" != saved ]] || die "this server's files are already in git"
   [[ "$1 $2" != "on vpn" || -f "${VPN_DIR}/server.key" ]] \
     || die "the VPN was never installed on this server. Do that once, as root: quarantine vpn install"
+  [[ "$1" != email ]] || sealed_open zitadel SMTP_PASSWORD "$(yq -p json '.sealed' <<<"$5")" >/dev/null
   if [[ "$1" == secret ]]; then
     sealed_open "$2" "$(yq -p json '.key' <<<"$5")" "$(yq -p json '.sealed' <<<"$5")" >/dev/null
     # shellcheck disable=SC2016 # these are lines for a compose file
@@ -231,11 +253,12 @@ _change_unprepare() { rm -f "${1:?}/${_CHANGE_NEW:?}" "${1:?}/${_CHANGE_SECRETS:
 
 change_prepare() {
   local action="$1" app="$2" folder="$3" data="$4" key value ref file
-  [[ "$action" == secret || "$action" == machine-add || "$action" == first-save ]] || die "'${action}' needs no preparing"
+  [[ "$action" == secret || "$action" == machine-add || "$action" == email || "$action" == first-save ]] || die "'${action}' needs no preparing"
   _change_valid "$action" "$app" "" "$data"
   if [[ "$action" == first-save ]]; then _change_prepare_first "$folder"; return; fi
   mkdir -p "$folder" && _change_unprepare "$folder" || die "could not write to ${folder}"
   ref="$(_change_fetch_main prepare)" || exit 1
+  if [[ "$action" == email ]]; then _change_prepare_email "$folder" "$data" "$ref"; return; fi
   file="environments/${QUARANTINE_ENV}/apps/${app}.sops.env"
   if [[ "$action" == machine-add ]]; then _change_prepare_machine "$app" "$folder" "$data" "$ref" "$file"; return; fi
   key="$(yq -p json '.key' <<<"$data")"
@@ -243,6 +266,19 @@ change_prepare() {
   _change_copy "$ref" "$file" "$key" "${folder}/${_CHANGE_NEW}"
   _change_put "${folder}/${_CHANGE_NEW}" "[\"${key}\"]" <<<"$value" || { _change_unprepare "$folder"; die "could not put the secret into ${file}"; }
   log "prepared ${file}"
+}
+
+# _change_prepare_email <folder> <data> <ref> — first a real message, to this
+# server's owner: a mail server that doesn't work never gets into git.
+_change_prepare_email() {
+  local value json out file="environments/${QUARANTINE_ENV}/${_CHANGE_SECRETS}"
+  value="$(sealed_open zitadel SMTP_PASSWORD "$(yq -p json '.sealed' <<<"$2")")" || exit 1
+  json="$(VALUE="$value" TO="$ACME_EMAIL" yq -p json -o json -I0 '.values as $v | {"host": $v.ZITADEL_SMTP_HOST, "port": $v.ZITADEL_SMTP_PORT, "user": $v.ZITADEL_SMTP_USER, "from": $v.ZITADEL_SMTP_FROM, "name": $v.ZITADEL_SMTP_NAME,
+    "password": (strenv(VALUE) | @jsond), "to": strenv(TO)}' <<<"$2")" || die "this mail server can't be read"
+  out="$(_zitadel smtp-try <<<"$json")" || die "$(smtp_reason "$(yq -p json '.code // ""' <<<"$out" 2>/dev/null)"), so nothing was changed"
+  _change_copy "$3" "$file" "" "$1/${_CHANGE_SECRETS}"
+  _change_put "$1/${_CHANGE_SECRETS}" '["core"]["smtp"]["password"]' <<<"$value" || { _change_unprepare "$1"; die "could not put the password into ${file}"; }
+  log "sent a test message, and prepared ${file}"
 }
 
 # The two lines in the app's file, as `quarantine machine onboard
@@ -454,6 +490,7 @@ change_write() {
       version) if [[ -n "$version" ]]; then subject="Run ${app} ${version} on ${env}"; else subject="Run the default version of ${app} on ${env}"; fi ;;
       set) subject="Change the settings of ${app} on ${env}" ;;
       machine-add) key="$(yq -p json '.name' <<<"$data")"; keys="$(_change_machine_keys "$key")"; subject="Add the machine user ${key} on ${env}" ;;
+      email) subject="Set the mail server of ${env}" ;;
       secret*) key="$(yq -p json '.key' <<<"$data")"; files=("$secrets")
         if [[ "$action" == secret ]]; then subject="Set the secret ${key} of ${app} on ${env}"; else subject="Put back the secret ${key} of ${app} on ${env}"; fi ;;
     esac
@@ -474,6 +511,11 @@ change_write() {
         _change_env_new "${prepared}/${_CHANGE_NEW}" "${QUARANTINE_REPO}/${secrets}" "${QUARANTINE_REPO}/${files[0]}" $keys
         mkdir -p "$(dirname "${QUARANTINE_REPO}/${secrets}")" && cat "${prepared}/${_CHANGE_NEW}" > "${QUARANTINE_REPO}/${secrets}" || die "could not write ${secrets}"
       fi
+    elif [[ "$action" == email ]]; then
+      files=("environments/${env}/${_CHANGE_SECRETS}" "environments/${env}/settings.env")
+      _change_secrets_one "${prepared}/${_CHANGE_SECRETS}" "${QUARANTINE_REPO}/${files[0]}" '["core","smtp","password"]'
+      cat "${prepared}/${_CHANGE_SECRETS}" > "${QUARANTINE_REPO}/${files[0]}" || die "could not write ${files[0]}"
+      for key in "${_SMTP_KEYS[@]}"; do settings_set "${QUARANTINE_REPO}/${files[1]}" "$key" "$(KEY="$key" yq -p json '.values[strenv(KEY)]' <<<"$data")"; done
     elif [[ "$action" == secret-undo ]]; then
       _change_undo_file "$secrets" "$(yq -p json '.change' <<<"$data")"
     else
