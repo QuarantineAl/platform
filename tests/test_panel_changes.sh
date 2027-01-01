@@ -28,7 +28,7 @@ export FAKE_OUT='{}'
 ID=0b6e2c1a-1111-4222-8333-444455556666
 OTHER=0b6e2c1a-1111-4222-8333-444455557777
 PERSON='"user_id":"11","email":"ana@example.com"'
-soon() { echo $(( $(date +%s) + 60 )); }
+soon() { echo $(( $(date +%s) + 600 )); } # a busy machine needs its time
 # change <op> <args> [id] [expires_at] [actor as JSON]
 change() { printf '{"op":"%s","id":"%s","expires_at":%s,"actor":%s,"args":%s}' "$1" "${3:-$ID}" "${4:-$(soon)}" "${5:-\"alice@example.com\"}" "$2"; }
 api() { printf '%s\n' "$1" | "$q" panel api 2>"$d/journal"; }

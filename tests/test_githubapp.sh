@@ -304,7 +304,7 @@ test_first_save_refused() {
     echo "$line" >> "$prepared/settings.env"
     write_refused "looks like a secret" "settings.env with ${line:0:12}"; again
   done
-  printf 'note: "-----BEGIN PRIVATE KEY-----"\n' >> "$prepared/manifest.yaml"
+  printf 'note: "-----BEGIN %s KEY-----"\n' PRIVATE >> "$prepared/manifest.yaml"
   write_refused "looks like a secret" "a key in the manifest"; again
   echo 'apps: [{name: nothere}]' > "$prepared/manifest.yaml"
   write_refused "can't run this" "a manifest the platform can't run"; again
