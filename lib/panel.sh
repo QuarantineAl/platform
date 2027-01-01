@@ -225,7 +225,7 @@ panel_list() {
 PANEL_API_MAX=65536
 # What this server can do for a panel; `quarantine status --json` reports it.
 PANEL_READS="status people.list people.apps signup.get deploy.pending settings.get machine.list setup.get"
-PANEL_CHANGES="person.add person.invite person.grant person.revoke person.remove signup.set machine.grant machine.revoke machine.remove"
+PANEL_CHANGES="person.add person.invite person.grant person.revoke person.remove signup.set machine.grant machine.revoke machine.remove github.create github.connect"
 
 panel_operations() {
   LIST="${PANEL_READS} ${PANEL_CHANGES}" yq -n -o json -I0 'strenv(LIST) | split(" ")'
@@ -257,6 +257,8 @@ _panel_args_ok() {
     machine.remove) expr="$machine" ;;
     machine.grant|machine.revoke) expr="${machine} and ${role}" ;;
     signup.set) expr='(.open | type) == "!!bool"' ;;
+    github.create) expr='(.organization | (type == "!!str" and test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$"))) and (.code | (type == "!!str" and test("^[A-Za-z0-9_-]{1,100}$")))' ;;
+    github.connect) expr='length == 0' ;;
     *) return 1 ;;
   esac
   yq -p json -e "(.args | type == \"!!map\") and (.args | (${expr}))" <<<"$2" >/dev/null 2>&1
@@ -312,6 +314,22 @@ _panel_signup_set() {
   fi
 }
 
+_panel_github_create() {
+  local out
+  if out="$(github_app_create "$(yq -p json '.args.organization' <<<"$1")" 3< <(yq -p json '.args.code' <<<"$1"))"; then
+    printf '{"ok":true,"result":%s}' "$out"
+  elif [[ "$out" =~ ^\{\"code\":\"([a-z_]+)\"\}$ ]]; then
+    _panel_api_error "${BASH_REMATCH[1]}" "refused"
+  else
+    _panel_api_error internal "it did not work; the server's journal says why"
+  fi
+}
+
+# _panel_job <name> [data] — starts it (lib/job.sh); setup.get says how it goes.
+_panel_job() {
+  if job_start "$@"; then printf '{"ok":true,"result":{"job":"%s"}}' "$1"; else _panel_api_error busy "another job is running"; fi
+}
+
 # _panel_change <op> <request> — runs a change once. Its id is written down
 # before it starts and its reply when it ends, so the same request sent again
 # gets the first reply, or "unconfirmed" when the first run never ended.
@@ -336,8 +354,8 @@ _panel_change() {
   level="$(panel_level)" || level=view
   [[ "$level" == people || "$level" == manage ]] \
     || { _panel_api_error not_allowed "this server lets panels only look"; return; }
-  [[ "$op" != machine.* || "$level" == manage ]] \
-    || { _panel_api_error not_allowed "this server doesn't let panels change machine users"; return; }
+  [[ "$op" == person.* || "$op" == signup.* || "$level" == manage ]] \
+    || { _panel_api_error not_allowed "this server lets panels change people only"; return; }
 
   ( umask 077; mkdir -p "$dir" ) || { _panel_api_error internal "could not write to ${dir}"; return; }
   find "$dir" -type f -mmin +1440 -delete
@@ -360,6 +378,10 @@ _panel_change() {
   case "$op" in
     person.*) reply="$(_panel_ask "person-${op#person.}" "$(yq -p json -o json -I0 '.args' <<<"$req")")" ;;
     signup.set) reply="$(_panel_signup_set "$req")" ;;
+    github.create) reply="$(_panel_github_create "$req")" ;;
+    github.connect)
+      if [[ "$(_github_state)" == app ]]; then reply="$(_panel_job github.connect)"
+      else reply="$(_panel_api_error already_connected "there is no new app to connect")"; fi ;;
     machine.*) reply="$(_panel_ask "$(case "$op" in *.grant) echo machine-role-add ;; *.revoke) echo machine-role-take ;; *) echo machine-drop ;; esac)" \
       "$(yq -p json -o json -I0 '.args' <<<"$req")")" ;;
   esac

@@ -83,14 +83,19 @@ jobs:
       - name: Refuse to deploy onto uncommitted changes
         env:
           SAVES_SECRETS: ${{ inputs.saves-secrets }}
+          ENVIRONMENT: ${{ inputs.environment }}
         run: |
           set -euo pipefail
           org="$(yq '.org // .repo' "$QUARANTINE_CONFIG_FILE")"
-          dirty="$(git -C "$org" status --porcelain -- environments/ || true)"
+          dirty="$(git -C "$org" status --porcelain --untracked-files=all -- environments/ || true)"
           # Generated secrets are saved after the deploy, and `deploy` itself
           # stops when git has different ones. An older release can't do that.
           if [[ "$SAVES_SECRETS" == true && -f "${Q%/bin/quarantine}/lib/change.sh" ]]; then
             dirty="$(grep -vE '^ M environments/[^/]+/secrets\.sops\.yaml$' <<<"$dirty" || true)"
+          fi
+          # A new server's files are not in git yet; deploy compares them.
+          if ! git -C "$org" cat-file -e "HEAD:environments/${ENVIRONMENT}/manifest.yaml" 2>/dev/null; then
+            dirty="$(grep -vE "^\?\? environments/${ENVIRONMENT}/" <<<"$dirty" || true)"
           fi
           if [[ -n "$dirty" ]]; then
             echo "::error::${org} has uncommitted changes under environments/; refusing to deploy."

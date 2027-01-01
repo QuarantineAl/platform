@@ -76,7 +76,7 @@ test_status_wanted_and_real() {
   assert_eq '"dev"' "$(get "$out" .environment)" "environment"
   assert_eq '"example.test"' "$(get "$out" .domain)" "domain"
   assert_eq "\"$(head -n1 "$root/VERSION")\"" "$(get "$out" .core_version)" "core version"
-  assert_eq '["status","people.list","people.apps","signup.get","deploy.pending","settings.get","machine.list","setup.get","person.add","person.invite","person.grant","person.revoke","person.remove","signup.set","machine.grant","machine.revoke","machine.remove"]' "$(get "$out" .operations)" "operations"
+  assert_eq '["status","people.list","people.apps","signup.get","deploy.pending","settings.get","machine.list","setup.get","person.add","person.invite","person.grant","person.revoke","person.remove","signup.set","machine.grant","machine.revoke","machine.remove","github.create","github.connect"]' "$(get "$out" .operations)" "operations"
   assert_eq true "$(comp "$out" uptime-kuma .wanted)" "wanted"
   assert_eq '"2.1.4"' "$(comp "$out" uptime-kuma .version)" "version"
   assert_eq '"https://status.example.test"' "$(comp "$out" uptime-kuma .url)" "url"

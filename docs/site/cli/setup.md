@@ -37,13 +37,46 @@ the internet.
 
 ## After setup
 
-The panel shows what is left to do. Connecting GitHub from that page comes with
-the next release. Until then this server holds the only copy of its settings, so
-keep one somewhere else too. The passwords in it are encrypted:
+The panel shows what is left to do. Until GitHub is connected, this server holds
+the only copy of its settings, so keep one somewhere else too. The passwords in
+it are encrypted:
 
 ```bash title="Your laptop"
 ssh root@qualisoft.example tar -C /opt/quarantine -cz org > qualisoft-platform.tar.gz
 ```
+
+## Connect GitHub
+
+:::caution[Not open yet]
+The repository that yours is made from is not public yet, and this part was
+tested only against a stand-in for GitHub. This note goes away when both are
+done.
+:::
+
+On the panel's first page, press **Connect**. You need an
+[organization on GitHub](https://github.com/organizations/plan), and must be an
+owner of it. Then there are three steps:
+
+1. **Create the repository.** GitHub's form opens, already filled in.
+2. **Connect this server.** GitHub creates an app that belongs to your
+   organization. Install it on that one repository.
+3. **Connect the panel.** One more app, installed on the same repository.
+
+Then the server's own files are saved there by themselves. From now on, a merge
+to `main` deploys.
+
+| | The server's app | The panel's app |
+|---|---|---|
+| May | read the repository, register the server's runners | start, stop and read workflow runs |
+| Can't | write files | write files |
+| Its key is | on the server, encrypted in its secrets | in the panel's database, encrypted |
+
+What goes to GitHub: the manifest, `settings.env`, and the secrets file, where
+every password and the server app's key are encrypted. The recovery key stays on
+the server and with you.
+
+If a step stops, the page says why. Correct it, then press **Check again**. To
+cut a server off, delete its app on GitHub.
 
 ## Options
 

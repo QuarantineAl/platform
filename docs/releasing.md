@@ -56,6 +56,13 @@ to the repository (`gh auth switch`). If creating the release fails after
 the tag is pushed, fix the cause and run the same command again: it sees
 the tag on `origin` at `main`'s commit and creates only the release.
 
+It then updates the starter repository, `QuarantineAl/platform-starter`: the
+files of `templates/org/`, pinned to the new release. New organizations create
+their own repository from it, so it must be public and marked as a template on
+GitHub. If this step fails, the release stands; repeat it with
+`scripts/release.sh starter 1.1.0`. While that repository doesn't exist, the
+script says so and goes on.
+
 ## What the script does
 
 These are the details behind each step, if you need to do one by hand.

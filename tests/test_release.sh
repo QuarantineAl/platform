@@ -18,6 +18,7 @@ cat > "$bin/gh" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2" in
   "run list") printf '%s\n' "${FAKE_RUNS:-}" ;;
+  "api repos/"*platform-starter*) [[ -z "${FAKE_NO_STARTER:-}" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   "api repos/"*) printf '%s\n' "${FAKE_PUSH:-true}" ;;
   "release view")
     [[ -n "${FAKE_VIEW_ERROR:-}" ]] && { echo "HTTP 502: bad gateway" >&2; exit 1; }
@@ -44,6 +45,8 @@ work="$HARNESS_TMP/work"
 g clone -q "$origin" "$work" 2>/dev/null
 mkdir -p "$work/scripts" "$work/docs/site/guides"
 cp "$root/scripts/release.sh" "$work/scripts/"
+mkdir -p "$work/lib" "$work/templates"
+cp "$root/lib/common.sh" "$root/lib/orgtemplate.sh" "$work/lib/"; cp -R "$root/templates/org" "$work/templates/"; cp "$root/.sops.yaml" "$root/.gitignore" "$work/"
 printf '1.2.0\n' > "$work/VERSION"
 cat > "$work/CHANGELOG.md" <<'EOF'
 # Changelog
@@ -169,6 +172,8 @@ assert_eq "$(git -C "$work" rev-parse HEAD)" "$(git -C "$origin" rev-parse 'v1.3
 FAKE_VIEW_ERROR=1 assert_fails "publish stops when gh cannot say if the release exists" rel publish 1.3.0
 assert_contains "$(FAKE_VIEW_ERROR=1 rel publish 1.3.0 2>&1)" "bad gateway" "and shows gh's error"
 
+# The repository that new organizations start from. It follows each release.
+starter="$HARNESS_TMP/starter.git"; g init -q --bare "$starter"; export STARTER_URL="$starter"
 # Run again: the tag is there, so only the release is created.
 out="$(rel publish 1.3.0 2>&1)" || fail "publish 1.3.0 failed: $out"
 assert_contains "$out" "creating the release only" "the second run finishes the release"
@@ -184,3 +189,28 @@ assert_contains "$out" "commit: $head" "publish prints the commit to pin"
 assert_fails "publish refuses a tag that exists" rel publish 1.3.0
 
 assert_eq "$(cat "$GH_LOG/notes")" "$(rel notes 1.3.0)" "notes prints the same notes"
+
+# --- the starter repository ------------------------------------------------------
+file() { git -C "$starter" show "main:$1"; }
+assert_eq "1.3.0 $head" "$(file quarantine.yaml | yq '.core.version + " " + .core.commit')" "publish pins the release there"
+assert_contains "$(file .github/workflows/change.yml)" "change-component.yml@v1.3.0" "and its workflows"
+assert_eq "$(cat "$root/.sops.yaml")" "$(file .sops.yaml)" "with the files a repository needs"
+assert_eq "Use platform 1.3.0" "$(git -C "$starter" log -1 --format=%s main)" "the commit says what it is"
+assert_contains "$out" "starter repository" "publish says so"
+old="$(git -C "$starter" rev-parse main)"
+rel starter 1.3.0 >/dev/null 2>&1 || fail "the same again"
+assert_eq "$old" "$(git -C "$starter" rev-parse main)" "nothing new: no commit"
+
+# A file that the template no longer has goes away there too.
+g clone -q "$starter" "$HARNESS_TMP/sw"; (cd "$HARNESS_TMP/sw" && echo old > old.txt && g add -A && g commit -qm old && g push -q origin main)
+rel starter 1.3.0 >/dev/null 2>&1 || fail "starter by hand"
+assert_eq "" "$(git -C "$starter" ls-tree --name-only main old.txt)" "only the template's files"
+assert_fails "not a release" rel starter 9.9.9
+
+# It can't be reached, or is not there yet: the release stands.
+rm "$GH_LOG/args"
+out="$(STARTER_URL="$HARNESS_TMP/nowhere.git" rel publish 1.3.0 2>&1)" || fail "a starter that fails must not fail the release: $out"
+assert_contains "$out" "scripts/release.sh starter 1.3.0" "says how to repeat it"
+rm "$GH_LOG/args"
+out="$(FAKE_NO_STARTER=1 rel publish 1.3.0 2>&1)" || fail "no starter repository: $out"
+assert_contains "$out" "does not exist" "says so"

@@ -74,6 +74,11 @@ services:
   runner:
     image: myoung34/github-runner:2.339.1
     restart: always
+    # Only on a server with its own app on GitHub (lib/githubapp.sh). It holds
+    # the app's id and where its key is, and then ACCESS_TOKEN is empty.
+    env_file:
+      - path: /opt/quarantine/keys/github-app.env
+        required: false
     environment:
       RUNNER_SCOPE: ${RUNNER_SCOPE:-org}
       # ORG_NAME and the runner groups come from environments/<env>/settings.env
@@ -147,6 +152,9 @@ services:
   runner-platform-deploy:
     image: myoung34/github-runner:2.339.1
     restart: always
+    env_file: # as in `runner`
+      - path: /opt/quarantine/keys/github-app.env
+        required: false
     environment:
       RUNNER_SCOPE: ${RUNNER_SCOPE:-org}
       ORG_NAME: ${ORG_NAME:?set ORG_NAME in environments/<env>/settings.env}

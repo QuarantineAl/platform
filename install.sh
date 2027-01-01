@@ -171,6 +171,22 @@ fetch_verified() {
   mv "$tmp" "$dest"
 }
 
+# install_docker — its output is long. In setup it goes to setup.log, and the
+# terminal shows the end of it when it fails.
+install_docker() {
+  local log="${QUARANTINE_ROOT}/setup.log"
+  if [[ -z "${SETUP:-}" ]]; then
+    curl -fsSL https://get.docker.com | sh
+    return
+  fi
+  mkdir -p "$QUARANTINE_ROOT"
+  (umask 077 && : >> "$log")
+  if ! curl -fsSL https://get.docker.com | sh >> "$log" 2>&1; then
+    tail -n 12 "$log" >&2
+    die "Docker could not be installed; see ${log}"
+  fi
+}
+
 # install_deps — Docker, git, curl, age, sops, yq; checks flock.
 install_deps() {
   case "$(uname -m)" in
@@ -208,7 +224,7 @@ JSON
 
   if ! command -v docker >/dev/null 2>&1; then
     log "installing Docker (official convenience script: get.docker.com)"
-    curl -fsSL https://get.docker.com | sh
+    install_docker
   fi
   docker compose version >/dev/null 2>&1 \
     || die "docker compose (v2 plugin) not found after Docker install — see docs/site/guides/environments/new-environment.md"
