@@ -95,7 +95,7 @@ files now, and later for its scripts (step 8):
 
 ```bash title="Laptop"
 gh repo create QualiSoft/platform --private
-git clone --branch v1.39.0 https://github.com/QuarantineAl/platform.git platform-core
+git clone --branch v1.40.0 https://github.com/QuarantineAl/platform.git platform-core
 ```
 
 Leave `platform-core` as it is and never commit it into your repository.
@@ -174,7 +174,7 @@ line, and leave **Allow write access** off.
 Then install, still as root on the dev server:
 
 ```bash title="Dev server, as root"
-curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/v1.39.0/install.sh \
+curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/v1.40.0/install.sh \
   | QUARANTINE_DEPLOY_KEY=/opt/quarantine/keys/repo_deploy_key \
     bash -s -- --org git@github.com:QualiSoft/platform.git
 ```
@@ -482,7 +482,7 @@ jobs:
   deploy:
     needs: where
     if: needs.where.outputs.environment != ''
-    uses: QuarantineAl/platform/.github/workflows/deploy-platform.yml@v1.39.0
+    uses: QuarantineAl/platform/.github/workflows/deploy-platform.yml@v1.40.0
     with:
       environment: ${{ needs.where.outputs.environment }}
       ref: ${{ github.sha }}
@@ -494,7 +494,7 @@ jobs:
     if: ${{ !cancelled() && needs.deploy.outputs.unsaved == 'true' }}
     permissions:
       contents: write
-    uses: QuarantineAl/platform/.github/workflows/save-secrets.yml@v1.39.0
+    uses: QuarantineAl/platform/.github/workflows/save-secrets.yml@v1.40.0
     with:
       environment: ${{ needs.where.outputs.environment }}
 ```
@@ -528,9 +528,10 @@ block above, then re-run the failed run (open it in the **Actions** tab, then
 ## 7. Set up email in Zitadel
 
 A new environment cannot send email, so Zitadel cannot send invitations or
-verification codes. Add your SMTP server by hand in the Zitadel Console
-(**Default Settings → SMTP Provider**), signed in as the admin from step 5.
-Until you do, and for accounts made before, see
+verification codes. [Set your mail server](../../cli/smtp.md#set-the-mail-server)
+in the environment's files. Or add it in the Zitadel Console (**Default
+Settings → SMTP Provider**), signed in as the admin from step 5; then it is
+only on this server. Until you do, and for accounts made before, see
 [Verify a user's email](../users/verify-email.md).
 
 ## 8. Add your first app
