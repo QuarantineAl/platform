@@ -109,6 +109,20 @@ for f in "$wf"/change-component.yml "$wf"/save-secrets.yml "$wf"/deploy-platform
   [[ "$(yq '.permissions // {} | .contents' "$f")" =~ ^(read|null)$ ]] || fail "$name: may write by default"
 done
 change="$wf/change-component.yml"
+
+# A new server's own files are not in git yet; deploy compares them itself.
+# On any other server a file that git doesn't know still stops the deploy.
+yq '.jobs.deploy.steps[] | select(.name == "Refuse to deploy onto uncommitted changes") | .run' "$wf/deploy-platform.yml" > "$HARNESS_TMP/dirty.sh"
+dirty() { # dirty <file in git or ""> <file that is not>
+  local o; o="$(mktemp -d "$HARNESS_TMP/o.XXXXXX")"
+  git -C "$o" init -q; echo x > "$o/x"; [[ -z "$1" ]] || { mkdir -p "$o/$(dirname "$1")"; echo x > "$o/$1"; }
+  git -C "$o" add -A; git -C "$o" -c user.name=t -c user.email=t@example.test commit -qm x
+  mkdir -p "$o/$(dirname "$2")"; echo y > "$o/$2"; echo "org: $o" > "$o.yaml"
+  QUARANTINE_CONFIG_FILE="$o.yaml" ENVIRONMENT=dev SAVES_SECRETS=true Q="$root/bin/quarantine" bash "$HARNESS_TMP/dirty.sh"
+}
+dirty "" environments/dev/manifest.yaml >/dev/null || fail "a new server can't be deployed"
+dirty environments/dev/manifest.yaml environments/dev/apps/x.sops.env >/dev/null && fail "a file git doesn't know must stop the deploy"
+dirty "" environments/prod/manifest.yaml >/dev/null && fail "only this server's own files"
 assert_contains "$(yq '.jobs.allow.steps[0].run' "$change")" "scripts/install-deps.sh" "a new runner container has no tools yet"
 # The server may still run an older release, which doesn't know --data.
 yq '.jobs.allow.steps[0].run' "$change" | sed 's#bash /opt/[^ ]*#true#; s#/opt/[^ ]*/quarantine#echo#' > "$tmp/allow.sh"
@@ -125,7 +139,7 @@ assert_eq "" "$(yq '.jobs[].steps[].run // "" | select(test("git clone") and (te
 assert_eq "allow" "$(yq '.jobs.write.needs' "$change")" "nothing is written before the server allows it"
 assert_eq "deploy" "$(yq '.jobs.stop.needs' "$change")" "nothing is stopped before it is deployed"
 assert_eq "\${{ inputs.action == 'off' && (inputs.app == 'signoz' || inputs.app == 'vpn') }}" "$(yq '.jobs.stop.if' "$change")" "only what a deploy leaves running"
-assert_eq "\${{ inputs.action == 'secret' || inputs.action == 'machine-add' }}" "$(yq '[.jobs[].steps[] | select((.with.name // "") == "prepared-*" or .name == "Prepare what is encrypted") | .if] | unique | .[]' "$change")" "what is secret is encrypted on the server, and only that"
+assert_eq "\${{ inputs.action == 'secret' || inputs.action == 'machine-add' || inputs.action == 'first-save' }}" "$(yq '[.jobs[].steps[] | select((.with.name // "") == "prepared-*" or .name == "Prepare what is encrypted") | .if] | unique | .[]' "$change")" "what is secret is encrypted on the server, and only that"
 assert_eq '${{ inputs.data }} ${{ inputs.change_id }}' "$(yq '.jobs.write.env | .DATA + " " + .CHANGE_ID' "$change")" "the writing job gets the request's data"
 assert_eq "write deploy" "$(yq '[.jobs.deploy.needs, .jobs.save.needs] | join(" ")' "$change")" "then deploy, then save"
 assert_eq '${{ needs.write.outputs.commit }}' "$(yq '.jobs.deploy.with.ref' "$change")" "deploys the commit it made"

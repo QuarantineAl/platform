@@ -249,6 +249,81 @@ test_job() {
   assert_contains "$(field .job)" "could not be started" "systemd refuses"
 }
 
+# --- the first save: this server's files go to the repository ------------------
+connected() { fresh; create >/dev/null; connect >/dev/null; prepared="$QUARANTINE_ROOT/prepared"; git clone -q "$QUARANTINE_ROOT/platform.git" "$QUARANTINE_ROOT/ci"; }
+allow() { "$q" change allow --asked-at "$(date +%s)" first-save "${1:-panel}" 2>&1; }
+prepare() { "$q" change prepare first-save panel "$prepared" 2>&1; }
+# GitHub's machine has no server config and no keys.
+write() {
+  QUARANTINE_CONFIG_FILE=/nonexistent QUARANTINE_KEYS_DIR=/nonexistent GITHUB_ACTIONS=true \
+    "$q" change write --org "$QUARANTINE_ROOT/ci" --env prod --change-id 00000000-0000-4000-8000-000000000001 --prepared "$prepared" first-save panel 2>&1
+}
+tip() { git -C "$QUARANTINE_ROOT/platform.git" rev-parse main; }
+write_refused() { # write_refused <text> <what>
+  local out before; before="$(tip)"
+  out="$(write)" && fail "$2 must be refused"
+  assert_contains "$out" "$1" "$2"
+  assert_eq "$before" "$(tip)" "$2: nothing is pushed"
+}
+
+test_first_save() {
+  connected
+  out="$(allow)" || fail "allowed: $out"
+  out="$(prepare)" || fail "prepare: $out"
+  assert_eq "gitignore manifest.yaml secrets.sops.yaml settings.env" "$(cd "$prepared" && echo *)" "only these leave the server"
+  out="$(write)" || fail "write: $out"
+  git -C "$laptop" pull -q origin main
+  assert_eq ".sops.yaml environments/prod/.gitignore environments/prod/manifest.yaml environments/prod/secrets.sops.yaml environments/prod/settings.env" \
+    "$(git -C "$laptop" show --format= --name-only HEAD | LC_ALL=C sort | xargs)" "the commit's files"
+  assert_eq "Save the files of prod" "$(git -C "$laptop" log -1 --format=%s)" "its name"
+  assert_contains "$(git -C "$laptop" log -1 --format=%b)" "Change-Id: 00000000-0000-4000-8000-000000000001" "the panel's id"
+  assert_eq "" "$(diff -r "$laptop/environments/prod" "$org/environments/prod" | grep -v '^Only in '"$org")" "as on the server"
+  assert_eq "" "$(diff "$laptop/.sops.yaml" "$org/.sops.yaml")" "with its rule"
+  ! grep -rq "$(secret '["core"]["zitadel"]["admin_password"]')" "$laptop" || fail "a password is in git"
+  out="$(allow)"; assert_eq 0 $? "the server hears of it only when it is deployed: $out"
+  write_refused "already has a server named prod" "a second time"
+  git -C "$org" stash -uq; git -C "$org" fetch -q "$QUARANTINE_ROOT/platform.git" main && git -C "$org" merge -q --ff-only FETCH_HEAD
+  assert_eq '"saved"' "$(field .git)" "after the deploy"
+  assert_contains "$(allow)" "already in git" "then it is not allowed any more"
+}
+
+test_first_save_refused() {
+  connected
+  assert_contains "$(allow zitadel)" "first-save" "only as the panel"
+  echo people > "$QUARANTINE_PANEL_DIR/access"; assert_contains "$(allow)" "panel access manage" "the level"; echo manage > "$QUARANTINE_PANEL_DIR/access"
+  prepare >/dev/null; cp -R "$prepared" "$prepared.good"
+  again() { cp "$prepared.good"/* "$prepared/"; }
+  yq -i '.core.ghcr.pull_token = "plain"' "$prepared/secrets.sops.yaml"
+  write_refused "not encrypted" "a secret in plain text"; again
+  other="$(age-keygen 2>/dev/null | age-keygen -y)"
+  OTHER="$other" yq -i '.sops.age += [{"recipient": strenv(OTHER), "enc": "x"}]' "$prepared/secrets.sops.yaml"
+  write_refused "more than one key" "a second reader"; again
+  yq -i '.sops.pgp = [{"fp": "x"}]' "$prepared/secrets.sops.yaml"
+  write_refused "more than one key" "another kind of key"; again
+  for line in "X=AGE-SECRET-KEY-1QQQ" "X=ghp_0123456789abcdefghijABCDEFGHIJ012345" "SHOP_TOKEN=x" "DB_PASSWORD=hunter2" "X=aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5dE7f"; do
+    echo "$line" >> "$prepared/settings.env"
+    write_refused "looks like a secret" "settings.env with ${line:0:12}"; again
+  done
+  printf 'note: "-----BEGIN PRIVATE KEY-----"\n' >> "$prepared/manifest.yaml"
+  write_refused "looks like a secret" "a key in the manifest"; again
+  echo 'apps: [{name: nothere}]' > "$prepared/manifest.yaml"
+  write_refused "can't run this" "a manifest the platform can't run"; again
+  rm "$prepared/manifest.yaml"
+  write_refused "manifest.yaml is missing" "an incomplete one"; again
+  write >/dev/null || fail "and the good one still works"
+}
+
+test_first_save_second_server() {
+  connected
+  # Another server saved its files since: its rule in .sops.yaml stays.
+  yq -i '.creation_rules += [{"path_regex": "environments/dev/.*", "age": "age1other"}]' "$laptop/.sops.yaml"
+  mkdir -p "$laptop/environments/dev"; echo 'apps: []' > "$laptop/environments/dev/manifest.yaml"; push "save dev"
+  prepare >/dev/null; out="$(write)" || fail "write: $out"
+  git -C "$laptop" pull -q origin main
+  assert_eq "environments/dev/.* age1other environments/prod/.* $(age-keygen -y "$QUARANTINE_KEYS_DIR/age-prod.txt")" \
+    "$(yq '.creation_rules[] | .path_regex + " " + .age' "$laptop/.sops.yaml" | xargs)" "both rules"
+}
+
 # A server with a token instead of an app: the same runners as before.
 test_runner_compose() {
   local file="$root/infra/ci/github-runner/compose.yaml" before

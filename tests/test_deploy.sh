@@ -492,3 +492,56 @@ printf 'org: %s\nenv: nope\ndomain: example.test\n' "$fork" > "$QUARANTINE_CONFI
 out="$("$fork/bin/quarantine" upgrade 2>&1)" && fail "upgrade from the org's copy should stop at start here"
 assert_contains "$out" "fetching latest 'main'" "upgrade from the org's own copy still runs"
 printf 'repo: %s\nenv: nope\ndomain: example.test\n' "$fork" > "$QUARANTINE_CONFIG_FILE"
+
+# first_save: a new server whose own files came to git through the panel. The
+# same files are here, and git doesn't know them yet.
+first_save_server() {
+  new_server
+  printf 'creation_rules: []\n' > "$laptop/.sops.yaml"; pin 1.0.0 "$c100"
+  g -C "$QUARANTINE_ROOT/org" pull
+  org="$QUARANTINE_ROOT/org"
+  printf 'creation_rules:\n  - path_regex: environments/dev/.*\n    age: age1dev\n' > "$org/.sops.yaml"
+  mkdir -p "$org/environments/dev"
+  echo 'apps: []' > "$org/environments/dev/manifest.yaml"; echo A=1 > "$org/environments/dev/settings.env"; echo 'x: 1' > "$org/environments/dev/secrets.sops.yaml"
+  echo generated > "$org/environments/dev/.env"
+  cp -R "$org/environments" "$laptop/"; rm "$laptop/environments/dev/.env"; cp "$org/.sops.yaml" "$laptop/"
+}
+save_it() { g -C "$laptop" add -A; g -C "$laptop" commit -m "Save the files of dev"; g -C "$laptop" push origin main; saved="$(git -C "$laptop" rev-parse HEAD)"; }
+
+first_save_server; save_it
+out="$(deploy)" || fail "deploy of the first save: $out"
+assert_eq "$saved" "$(org_head)" "the org is at the first save"
+assert_eq "?? environments/dev/.env" "$(git -C "$org" status --porcelain)" "nothing else is left over"
+pin 1.1.0 "$c110"; out="$(deploy)" || fail "the next deploy: $out"
+assert_eq 1.1.0 "$(current)" "works like any other"
+
+# first_save, another server's rule came in since: still fine.
+first_save_server
+printf '  - path_regex: environments/prod/.*\n    age: age1prod\n' >> "$laptop/.sops.yaml"; save_it
+out="$(deploy)" || fail "a rule of another server: $out"
+assert_contains "$(cat "$org/.sops.yaml")" age1prod "takes the file from git"
+
+# first_save, a file differs: nothing is changed.
+first_save_server; echo B=2 >> "$laptop/environments/dev/settings.env"; save_it
+old="$(org_head)"
+out="$(deploy)" && fail "a file that differs must stop the deploy"
+assert_contains "$out" "settings.env" "says which file"
+assert_eq "$old A=1" "$(org_head) $(cat "$org/environments/dev/settings.env")" "nothing was changed"
+assert_eq "" "$(git -C "$org" diff --cached --name-only)" "not even the index"
+first_save_server; sed -i.bak 's/age1dev/age1evil/' "$laptop/.sops.yaml"; rm "$laptop/.sops.yaml.bak"; save_it
+out="$(deploy)" && fail "another key for this server must stop the deploy"
+assert_contains "$out" ".sops.yaml" "says so"
+
+# first_save, then the start fails: the files must not disappear with git's.
+first_save_server; save_it
+touch "$STUB_FAIL_DIR/1.0.0-start"
+out="$(deploy)" && fail "the start must fail the deploy"
+assert_eq "$saved" "$(org_head)" "stays at the first save, which is what was here"
+assert_eq "apps: []" "$(cat "$org/environments/dev/manifest.yaml" 2>/dev/null)" "the server's files are still there"
+
+# first_save, and someone changed another file by hand: as for any deploy.
+first_save_server; echo more >> "$laptop/quarantine.yaml"; save_it; echo mine >> "$org/quarantine.yaml"
+before="$(git -C "$org" status --porcelain; cat "$org/.sops.yaml")"
+out="$(deploy)" && fail "a file changed by hand must stop the deploy"
+assert_contains "$out" "cannot fast-forward" "says so"
+assert_eq "$before" "$(git -C "$org" status --porcelain; cat "$org/.sops.yaml")" "and all is as before"

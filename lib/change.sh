@@ -24,7 +24,8 @@
 #   change_pending
 #       on the server: what is merged and not deployed here, as JSON.
 #
-# <action> is on, off, version, set, secret, secret-undo or machine-add. An
+# <action> is on, off, version, set, secret, secret-undo, machine-add or
+# first-save (see "a new server" below; its app is always panel). An
 # empty version is the platform's default. <data> is JSON, and empty for the
 # first three:
 #   set   {"values": {"POSTGRES_MAX_CONNECTIONS": "200", "OTHER": null}}
@@ -71,8 +72,12 @@ _change_switch() {
 # _change_valid <action> <app> <version> <data> — what may be asked at all.
 _change_valid() {
   local lock
-  [[ "$1" =~ ^(on|off|version|set|secret|secret-undo|machine-add)$ ]] || die "unknown change '$1' (on, off, version, set, secret, secret-undo or machine-add)"
+  [[ "$1" =~ ^(on|off|version|set|secret|secret-undo|machine-add|first-save)$ ]] || die "unknown change '$1' (on, off, version, set, secret, secret-undo, machine-add or first-save)"
   [[ "$2" =~ $_CHANGE_NAME_RE ]] || die "'$2' is not an app's name"
+  if [[ "$1" == first-save ]]; then
+    [[ "$2" == panel && -z "$3$4" ]] || die "first-save takes only the app panel, and no version or data"
+    return
+  fi
   if [[ "$1" == set ]]; then
     [[ -z "$3" ]] || die "settings take no version"
     _change_set_valid "$2" "$4"
@@ -174,6 +179,7 @@ change_allow() {
   [[ "$4" =~ ^[0-9]{10}$ ]] || die "the time of the request is missing"
   (( now - $4 <= CHANGE_VALID_S && $4 - now <= 300 )) \
     || die "this request is older than 15 minutes, so nothing was changed. Ask again"
+  [[ "$1" != first-save || "$(_github_state)" != saved ]] || die "this server's files are already in git"
   [[ "$1 $2" != "on vpn" || -f "${VPN_DIR}/server.key" ]] \
     || die "the VPN was never installed on this server. Do that once, as root: quarantine vpn install"
   if [[ "$1" == secret ]]; then
@@ -225,8 +231,9 @@ _change_unprepare() { rm -f "${1:?}/${_CHANGE_NEW:?}" "${1:?}/${_CHANGE_SECRETS:
 
 change_prepare() {
   local action="$1" app="$2" folder="$3" data="$4" key value ref file
-  [[ "$action" == secret || "$action" == machine-add ]] || die "'${action}' needs no preparing"
+  [[ "$action" == secret || "$action" == machine-add || "$action" == first-save ]] || die "'${action}' needs no preparing"
   _change_valid "$action" "$app" "" "$data"
+  if [[ "$action" == first-save ]]; then _change_prepare_first "$folder"; return; fi
   mkdir -p "$folder" && _change_unprepare "$folder" || die "could not write to ${folder}"
   ref="$(_change_fetch_main prepare)" || exit 1
   file="environments/${QUARANTINE_ENV}/apps/${app}.sops.env"
@@ -418,6 +425,11 @@ change_write() {
   local key="" keys="" secrets="environments/$1/apps/$3.sops.env"
   [[ -z "$id" || "$id" =~ $_CHANGE_ID_RE ]] || die "that is not the id of the change"
   QUARANTINE_ENV="$env"
+  if [[ "$action" == first-save ]]; then
+    _change_valid "$action" "$app" "$version" "$data"
+    _change_write_first "$env" "$id" "$prepared"
+    return
+  fi
   for ((try = 1; try <= CHANGE_TRIES; try++)); do
     _change_newest
     head="$(_change_git rev-parse HEAD)"
@@ -482,6 +494,70 @@ change_write() {
     check_org "$QUARANTINE_CORE" "$QUARANTINE_REPO" "$env" >&2 || die "the platform can't run this, so nothing was changed"
     if _change_push "$subject" "$id" "${files[@]}"; then
       log "$subject"
+      _change_git rev-parse HEAD
+      return 0
+    fi
+    warn "could not push (try ${try}); looking at what is there now"
+  done
+  die "could not write to the repository. If its main branch is protected, let GitHub Actions push to it"
+}
+
+# --- a new server: its own files go to git for the first time ------------------
+# `quarantine setup` made them on the server. Only these four leave it, and
+# its rule in .sops.yaml is made again from the key that its secrets name.
+
+_change_first_name() { if [[ "$1" == gitignore ]]; then echo .gitignore; else echo "$1"; fi; } # GitHub's artifacts leave out hidden files
+_CHANGE_FIRST=(gitignore manifest.yaml settings.env secrets.sops.yaml)
+
+_change_prepare_first() {
+  local file dir="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}"
+  mkdir -p "$1" || die "could not write to $1"
+  for file in "${_CHANGE_FIRST[@]}"; do
+    cp "${dir}/$(_change_first_name "$file")" "$1/${file}" || die "could not copy environments/${QUARANTINE_ENV}/$(_change_first_name "$file")"
+  done
+}
+
+# _change_first_ok <folder> — they come from a server, so nothing in them is
+# trusted. Dies if something is wrong. Prints the server's public key.
+_change_first_ok() {
+  local file keys
+  for file in "${_CHANGE_FIRST[@]}"; do
+    [[ -f "$1/${file}" && ! -L "$1/${file}" ]] || die "$(_change_first_name "$file") is missing"
+    (( $(wc -c < "$1/${file}") <= 1000000 )) || die "$(_change_first_name "$file") is too big"
+  done
+  keys="$(_change_values "$1/secrets.sops.yaml")" && [[ -n "$keys" ]] || die "secrets.sops.yaml can't be read"
+  ! cut -f2- <<<"$keys" | grep -vE '^(ENC\[AES256_GCM,data:[^]]*\])?$' >/dev/null || die "secrets.sops.yaml has a value that is not encrypted"
+  keys="$(yq -o json -I0 '[(.sops.age // [])[].recipient, (.sops | to_entries | .[] | select((.value | type) == "!!seq" and .key != "age" and (.value | length) > 0) | .key)]' "$1/secrets.sops.yaml")"
+  [[ "$keys" =~ ^\[\"(age1[a-z0-9]{50,80})\"\]$ ]] || die "secrets.sops.yaml is encrypted for more than one key, or for none"
+  keys="${BASH_REMATCH[1]}"
+  for file in gitignore manifest.yaml settings.env; do
+    ! _change_looks_secret "$1/${file}" || die "$(_change_first_name "$file") has something that looks like a secret, so nothing was saved. Secrets belong in secrets.sops.yaml"
+  done
+  printf '%s\n' "$keys"
+}
+
+# A known kind of key, a setting with such a name, or a long random word.
+_change_looks_secret() {
+  grep -qE 'AGE-SECRET-KEY-|-----BEGIN|gh[a-z]_[A-Za-z0-9]{20}|github_pat_|^[A-Z0-9_]*(PASSWORD|SECRET|TOKEN|PRIVATE_KEY|API_KEY)=.' "$1" \
+    || grep -oE '[A-Za-z0-9_-]{32,}' "$1" | grep '[a-z]' | grep '[A-Z]' | grep -q '[0-9]'
+}
+
+_change_write_first() {
+  local env="$1" id="$2" from="$3" dir="environments/$1" recipient file try
+  recipient="$(_change_first_ok "$from")" || exit 1
+  for ((try = 1; try <= CHANGE_TRIES; try++)); do
+    _change_newest
+    _change_git clean -ffdq -- "$dir" # from a try before
+    [[ ! -e "${QUARANTINE_REPO}/${dir}" ]] || die "the repository already has a server named ${env}"
+    mkdir -p "${QUARANTINE_REPO}/${dir}" || die "could not write ${dir}"
+    for file in "${_CHANGE_FIRST[@]}"; do
+      cat "${from}/${file}" > "${QUARANTINE_REPO}/${dir}/$(_change_first_name "$file")" || die "could not write ${dir}"
+    done
+    ensure_sops_rule "$QUARANTINE_REPO" "$env" "$recipient"
+    unset QUARANTINE_CATALOG_FILE
+    check_org "$QUARANTINE_CORE" "$QUARANTINE_REPO" "$env" >&2 || die "the platform can't run this, so nothing was changed"
+    if _change_push "Save the files of ${env}" "$id" .sops.yaml "$dir"; then
+      log "saved the files of ${env}"
       _change_git rev-parse HEAD
       return 0
     fi

@@ -18,6 +18,7 @@ use [`quarantine app`](app.md) and git.
 | `change allow <action> <app> [--version <v>] [--data <json>] --asked-at <seconds>` | on the server | nothing. Fails when this server doesn't let a panel do that |
 | `change prepare --data <json> secret <app> <folder>` | on the server | writes `<folder>`: the app's secrets file from `main`, with the new value, encrypted |
 | `change prepare --data <json> machine-add <app> <folder>` | on the server | Zitadel: makes the machine user, its password and its role. Writes `<folder>`: `secrets.sops.yaml` and the app's secrets file from `main`, with the password, encrypted |
+| `change prepare first-save panel <folder>` | on a new server | writes `<folder>`: this server's manifest, `settings.env`, `.gitignore` and `secrets.sops.yaml` |
 | `change write --org <clone> --env <env> <action> <app> [--version <v>] [--data <json>] [--expect <commit>] [--change-id <id>] [--prepared <folder>]` | in GitHub Actions | the manifest, `settings.env`, `secrets.sops.yaml` or the app's secrets file: commits and pushes to `main`. Prints the commit |
 | `change unsaved <folder>` | on the server | writes `<folder>` when the server has secrets that git does not. Prints `true` or `false` |
 | `change save --org <clone> --env <env> <folder>` | in GitHub Actions | `secrets.sops.yaml`: commits and pushes to `main` |
@@ -31,6 +32,7 @@ use [`quarantine app`](app.md) and git.
 | `secret` | `{"key": "BILLING_PAYMENT_KEY", "sealed": "…"}`. `sealed` is encrypted with [age](https://age-encryption.org) for the server |
 | `secret-undo` | `{"key": "BILLING_PAYMENT_KEY", "change": "<id>"}`: the file from before that change |
 | `machine-add` | `{"name": "report-bot", "app": "billing", "role": "billing:access"}`: the machine user and its first role. `<app>` is the app that uses it, or `zitadel` for a program somewhere else |
+| `first-save` | nothing. Puts a new server's own files in git; `<app>` is `panel`. It comes after [connecting GitHub](setup.md#connect-github) |
 
 `--change-id` goes into the commit, so the panel can see which changes
 have reached the server.
@@ -51,6 +53,8 @@ have reached the server.
   have, or `panel:admin`.
 - A prepared file where anything but the new lines differs from git, or whose
   value is not encrypted.
+- A first save when the repository already has a server of that name, when a
+  secret isn't encrypted, or when another file looks like it holds one.
 - An undo after the app's secrets file changed again.
 - A version whose image doesn't exist.
 - A change that `quarantine check` doesn't accept.

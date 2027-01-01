@@ -150,7 +150,7 @@ cmd_change() {
     unsaved:1) load_config; change_unsaved "${rest[0]}" ;;
     write:2 | save:1)
       [[ -d "$org/.git" ]] || die "--org must be a clone of the organization's repository"
-      [[ "$env" =~ ^[a-z0-9][a-z0-9-]*$ && -d "$org/environments/$env" ]] || die "there is no environment '${env}'"
+      [[ "$env" =~ ^[a-z0-9][a-z0-9-]*$ && ( -d "$org/environments/$env" || "${rest[0]}" == first-save ) ]] || die "there is no environment '${env}'"
       # Workflows only: it moves this clone to main and pushes.
       [[ "${GITHUB_ACTIONS:-}" == true ]] || die "quarantine change ${sub} runs in GitHub Actions; by hand, use 'quarantine app' and git"
       QUARANTINE_REPO="$(cd -P "$org" && pwd)"
@@ -2375,6 +2375,7 @@ cmd_deploy() {
     log "${want} is already deployed, as part of ${old_head}; nothing to do"
     return 0
   fi
+  _deploy_settle_new "$env" "$ref"
   _deploy_settle_secrets "$ref"
   if ! git -C "$org" merge --quiet --ff-only "$ref"; then
     _deploy_put_secrets_back
@@ -2507,6 +2508,36 @@ _deploy_find_secrets() {
     mv "$copy" "$file" || die "could not put ${copy} back"
   fi
 }
+
+# _deploy_settle_new <env> <ref> — a new server's files went to git through
+# the panel (`change write first-save`). Here they are not tracked yet, so
+# git would refuse to write them. When they are the same, the org moves to
+# the commit that brought them. From then on that is where a failed deploy
+# goes back to: before it, git would delete them.
+_deploy_settle_new() {
+  local dir="environments/$1" first file rules
+  local -a git=(git -C "$_DEPLOY_ORG") files
+  ! "${git[@]}" cat-file -e "HEAD:${dir}/manifest.yaml" 2>/dev/null && [[ -f "${_DEPLOY_ORG}/${dir}/manifest.yaml" ]] || return 0
+  first="$("${git[@]}" log --diff-filter=A --format=%H -n 1 "HEAD..$2" -- "${dir}/manifest.yaml")"
+  [[ -n "$first" ]] || return 0
+  mapfile -t files < <("${git[@]}" ls-tree -r --name-only "$first" -- "$dir")
+  for file in "${files[@]}"; do
+    "${git[@]}" show "${first}:${file}" | cmp -s - "${_DEPLOY_ORG}/${file}" \
+      || die "${file} on this server is not the one in git, and nothing was changed. Bring them together by hand, then deploy again"
+  done
+  [[ "$(_deploy_sops_rule "$1" < "${_DEPLOY_ORG}/.sops.yaml")" == "$("${git[@]}" show "${first}:.sops.yaml" | _deploy_sops_rule "$1")" ]] \
+    || die ".sops.yaml in git has another key for '$1' than this server, and nothing was changed"
+  log "this server's own files are in git now"
+  # Staged as that commit has them: then git agrees to move there.
+  rules="$(cat "${_DEPLOY_ORG}/.sops.yaml")"
+  if ! { "${git[@]}" show "${first}:.sops.yaml" > "${_DEPLOY_ORG}/.sops.yaml" && "${git[@]}" add -- .sops.yaml "${files[@]}" && "${git[@]}" merge --quiet --ff-only "$first"; }; then
+    "${git[@]}" reset --quiet
+    printf '%s\n' "$rules" > "${_DEPLOY_ORG}/.sops.yaml"
+    die "cannot fast-forward ${_DEPLOY_ORG} to ${first}; nothing was changed"
+  fi
+  _DEPLOY_OLD_HEAD="$first" old_head="$first"
+}
+_deploy_sops_rule() { RULE="environments/$1/.*" yq '.creation_rules[] | select(.path_regex == strenv(RULE)) | .age'; }
 
 # _deploy_settle_secrets <ref> — `start` generates secrets into the org, so
 # the file is ahead of its commit until someone commits it. When the commits
