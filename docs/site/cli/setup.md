@@ -78,6 +78,10 @@ the server and with you.
 If a step stops, the page says why. Correct it, then press **Check again**. To
 cut a server off, delete its app on GitHub.
 
+**You have a week for it.** The workflows of the connected organization run as
+root on the server, so a server doesn't wait for one for ever. To get another
+week: `sudo quarantine panel access manage`.
+
 ## Email and backups
 
 Both are on the same list. You can set them aside and come back later.
@@ -86,7 +90,8 @@ Both are on the same list. You can set them aside and come back later.
   encrypts the password for your server; the panel can't read it. The server
   sends a test message to your address first, and saves nothing when that
   fails. It needs GitHub connected, because it is a change like any other.
-  See [quarantine smtp](smtp.md).
+  See [quarantine smtp](smtp.md). The panel sets only the first one. Later you
+  change it [in the files](smtp.md#set-the-mail-server).
 - **Backups:** the address of a [backup storage](../guides/backups.md). The first
   backup starts at once, then one runs every night. An SFTP storage must let
   this server in first: the page shows the line to add there. To move to
@@ -111,7 +116,7 @@ repository is already there: you only connect the server to it.
 
 Each server has its own key, passwords and accounts, and can't open the other's.
 From now on, a merge deploys dev, and you
-[start prod's deploy yourself](../guides/organizations/start.md#9-do-it-again-for-prod).
+[start prod's deploy yourself](../guides/organizations/by-hand.md#9-do-it-again-for-prod).
 
 Only a dev server can join another server's panel. Prod keeps its own, so that
 someone who gets into dev can't reach prod from there. If your first server is

@@ -67,12 +67,22 @@ github_app_files() {
 # (this server's files are on main).
 _github_state() {
   local -a git=(git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO")
-  if "${git[@]}" remote get-url origin >/dev/null 2>&1; then
+  if "${git[@]}" config --get remote.origin.url >/dev/null 2>&1; then
     if "${git[@]}" cat-file -e "HEAD:environments/${QUARANTINE_ENV}/secrets.sops.yaml" 2>/dev/null; then echo saved; else echo connected; fi
   elif [[ -f "$(_github_env)" ]]; then echo app; else echo local; fi
 }
 
 _github_refuse() { printf '{"code":"%s"}' "$1"; return 1; }
+
+# The runners of the connected organization are root here. Until there is one,
+# whoever took over the panel could connect their own. So it can be connected
+# only within a week after root allowed it, which setup does.
+github_window() { setup_put github_until "$(( $(date +%s) + 7 * 86400 ))"; }
+github_window_open() {
+  local until
+  until="$(setup_get github_until)"
+  [[ "$until" =~ ^[0-9]{10}$ ]] && (( $(date +%s) < until ))
+}
 
 github_app_create() {
   local code="" reply rc=0 id slug login key plaintext
@@ -80,6 +90,8 @@ github_app_create() {
   [[ "$1" =~ $_GITHUB_NAME_RE && "$code" =~ ^[A-Za-z0-9_-]{1,100}$ ]] || { _github_refuse github_code; return; }
   # Only a server made with setup: others have their own way to git.
   [[ -f "$(_setup_dir)/setup.json" && "$(_github_state)" =~ ^(local|app)$ ]] || { _github_refuse already_connected; return; }
+  github_window_open || { _github_refuse github_closed; return; }
+  ! _job_alive || { _github_refuse busy; return; } # it connects the app from before
   reply="$(_github POST "/app-manifests/${code}/conversions" "")" || rc=$?
   case "$rc" in
     0) ;;
@@ -166,6 +178,7 @@ _github_may() {
 _job_github_connect() {
   local found token rc=0 repositories repository org="$QUARANTINE_REPO" env="$QUARANTINE_ENV"
   [[ "$(_github_state)" == app ]] || die "there is no new app to connect"
+  github_window_open || die "a server can be connected only within a week. To allow it again, on the server: sudo quarantine panel access manage"
 
   job_step app
   found="$(_github_installation)" || _github_may $?

@@ -54,4 +54,8 @@ FAKE_CF=readonly cf_apply zone1 "$d" "$ip" <<< "$p" >/dev/null 2>&1; assert_eq 3
 cf_apply zone1 "$d" "$ip" <<< "$p" 2>/dev/null || fail "nothing to add"
 assert_eq "$before" "$(cat "$CF_RECORDS")" "the test record is gone again"
 
+# One that stayed after a broken connection is no reason to doubt the token.
+tests="$(grep -o '"content":"[^ ]*test[^ ]*' "$CALLS" | sort -u | wc -l)"
+(( tests >= 2 )) || fail "each test record must be another one"
+
 ! grep -q "$GOOD_TOKEN" "$CALLS" || fail "the token was an argument"

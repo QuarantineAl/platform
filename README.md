@@ -44,9 +44,11 @@ its place.
 ## Start here
 
 [Use the platform for your organization](docs/site/guides/organizations/start.md)
-walks through everything in order: your repository, the dev and prod
-servers, and your first app. You need a GitHub organization, one Debian or
-Ubuntu server per environment, and a domain whose DNS is on Cloudflare.
+is the short way: one command on an empty server, then a web page. It is new
+and not complete yet, so for servers you need today follow
+[Set up by hand](docs/site/guides/organizations/by-hand.md). You need a GitHub
+organization, a Debian or Ubuntu server, and a domain whose DNS is on
+Cloudflare.
 
 To try the core alone on a fresh server:
 
@@ -56,7 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/main/install.
 
 This installs the core by itself, from this public repository. An
 organization installs its own private repository instead, as the
-[guide](docs/site/guides/organizations/start.md) shows. Then, as root:
+[guide](docs/site/guides/organizations/by-hand.md) shows. Then, as root:
 `quarantine init` (asks for the domain, the environment name, an admin
 email and a Cloudflare API token) and `quarantine start`.
 

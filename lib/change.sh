@@ -203,6 +203,15 @@ change_allow() {
   [[ "$1" != first-save || "$(_github_state)" != saved ]] || die "this server's files are already in git"
   [[ "$1 $2" != "on vpn" || -f "${VPN_DIR}/server.key" ]] \
     || die "the VPN was never installed on this server. Do that once, as root: quarantine vpn install"
+  if [[ "$1" == email ]]; then
+    # Whoever has the mail server gets the codes for forgotten passwords, also
+    # of the admins that a panel may not touch. So a panel sets the first one
+    # of a new server, and never replaces one.
+    [[ -f "$(_setup_dir)/setup.json" ]] || die "a panel sets the mail server only on a server that was made with 'quarantine setup'"
+    now="$(_zitadel mail-get </dev/null)" || die "could not ask Zitadel whether it has a mail server"
+    [[ "$now" != '{"on":true}' ]] || die "this server already sends email. Change its mail server in settings.env and secrets.sops.yaml, or on the server"
+    [[ "$now" == '{"on":false}' ]] || die "Zitadel did not say whether it has a mail server"
+  fi
   [[ "$1" != email ]] || sealed_open zitadel SMTP_PASSWORD "$(yq -p json '.sealed' <<<"$5")" >/dev/null
   if [[ "$1" == secret ]]; then
     sealed_open "$2" "$(yq -p json '.key' <<<"$5")" "$(yq -p json '.sealed' <<<"$5")" >/dev/null
@@ -584,13 +593,28 @@ _change_looks_secret() {
     || grep -oE '[A-Za-z0-9_-]{32,}' "$1" | grep '[a-z]' | grep '[A-Z]' | grep -q '[0-9]'
 }
 
+# _change_first_same <folder> <env> <public key> — git has exactly these: a
+# run before this one saved them, and its deploy never began.
+_change_first_same() {
+  local file dir="${QUARANTINE_REPO}/environments/$2"
+  for file in "${_CHANGE_FIRST[@]}"; do
+    cmp -s "$1/${file}" "${dir}/$(_change_first_name "$file")" || return 1
+  done
+  [[ "$(RE="environments/$2/.*" yq '[(.creation_rules // [])[] | select(.path_regex == strenv(RE)) | .age] | join(" ")' "${QUARANTINE_REPO}/.sops.yaml")" == "$3" ]]
+}
+
 _change_write_first() {
   local env="$1" id="$2" from="$3" dir="environments/$1" recipient file try
   recipient="$(_change_first_ok "$from")" || exit 1
   for ((try = 1; try <= CHANGE_TRIES; try++)); do
     _change_newest
     _change_git clean -ffdq -- "$dir" # from a try before
-    [[ ! -e "${QUARANTINE_REPO}/${dir}" ]] || die "the repository already has a server named ${env}"
+    if [[ -e "${QUARANTINE_REPO}/${dir}" ]]; then
+      _change_first_same "$from" "$env" "$recipient" || die "the repository already has a server named ${env}"
+      log "the files of ${env} are in git already; going on with the deploy"
+      _change_git rev-parse HEAD
+      return 0
+    fi
     mkdir -p "${QUARANTINE_REPO}/${dir}" || die "could not write ${dir}"
     for file in "${_CHANGE_FIRST[@]}"; do
       cat "${from}/${file}" > "${QUARANTINE_REPO}/${dir}/$(_change_first_name "$file")" || die "could not write ${dir}"

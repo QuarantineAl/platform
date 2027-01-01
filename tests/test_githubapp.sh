@@ -78,7 +78,7 @@ srv="$base/first"; mkdir -p "$srv"
 export QUARANTINE_ROOT="$srv" QUARANTINE_CONFIG_FILE="$srv/quarantine.yaml" QUARANTINE_KEYS_DIR="$srv/keys"
 template "$srv/org"; git -c init.defaultBranch=main init -q "$srv/org"; commit "$srv/org" "First files"
 "$q" init --domain qualisoft.example --env prod --email alice@qualisoft.example --org-dir "$srv/org" --cf-token-stdin <<< "$GOOD_TOKEN" >/dev/null 2>&1 || fail "init"
-echo '{"step":"done","env":"prod"}' > "$srv/setup.json"
+printf '{"step":"done","env":"prod","github_until":"%s"}\n' "$(( $(date +%s) + 7 * 86400 ))" > "$srv/setup.json"
 
 # fresh — a new server, and a new repository from the template on GitHub.
 fresh() {
@@ -138,6 +138,14 @@ test_create_refused() {
   echo people > "$QUARANTINE_PANEL_DIR/access"
   assert_eq not_allowed "$(create | yq -p json .code)" "needs the level manage"
   echo manage > "$QUARANTINE_PANEL_DIR/access"
+  # Until GitHub is connected, a panel could connect the server to someone
+  # else's organization. So only for a week, or when root allows it again.
+  : > "$SEEN"
+  yq -p json -o json -i '.github_until = "1000000000"' "$state"
+  assert_eq github_closed "$(create | yq -p json .code)" "a week later"
+  assert_eq "" "$(cat "$SEEN")" "GitHub was not asked"
+  "$q" panel access manage 2>/dev/null
+  assert_eq github_code "$(create | yq -p json .code)" "root opened it again"
   git -C "$org" remote add origin git@github.com:QualiSoft/platform.git
   : > "$SEEN"
   assert_eq already_connected "$(create | yq -p json .code)" "connected by hand"
@@ -225,6 +233,18 @@ test_connect_repository_refused() {
   connect >/dev/null; assert_eq '"connected"' "$(field .git)" "a newer release: $(tail -2 "$JOURNAL")"
 }
 
+test_connect_races() {
+  fresh; create >/dev/null; rm "$SEEN.used"
+  FAKE_UNIT=lost connect >/dev/null # it runs, and has just started
+  assert_eq busy "$(create | yq -p json .code)" "no second app while the first one is being connected"
+  # Killed while it wrote git's settings: not connected.
+  git -C "$org" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+  assert_eq '"app"' "$(field .git)" "half written"
+  yq -p json -o json -i '.github_until = "1000000000"' "$state"
+  yq -p json -o json -i '.at -= 60' "$QUARANTINE_PANEL_DIR/job.json"
+  failed "panel access manage" "connecting a week later"
+}
+
 test_connect_again() {
   fresh; create >/dev/null
   FAKE_DOCKER_FAILS=1 failed "could not start the runners" "halfway"
@@ -281,7 +301,13 @@ test_first_save() {
   assert_eq "" "$(diff "$laptop/.sops.yaml" "$org/.sops.yaml")" "with its rule"
   ! grep -rq "$(secret '["core"]["zitadel"]["admin_password"]')" "$laptop" || fail "a password is in git"
   out="$(allow)"; assert_eq 0 $? "the server hears of it only when it is deployed: $out"
-  write_refused "already has a server named prod" "a second time"
+  # The deploy never began, and the whole run is asked for again.
+  before="$(tip)"
+  out="$(write)" || fail "a second time: $out"
+  assert_eq "$before" "$(tail -n 1 <<<"$out")" "goes on with the commit that is there"
+  assert_eq "$before" "$(tip)" "and pushes nothing"
+  echo 'X=1' >> "$prepared/settings.env"
+  write_refused "already has a server named prod" "other files under the same name"
   git -C "$org" stash -uq; git -C "$org" fetch -q "$QUARANTINE_ROOT/platform.git" main && git -C "$org" merge -q --ff-only FETCH_HEAD
   assert_eq '"saved"' "$(field .git)" "after the deploy"
   assert_contains "$(allow)" "already in git" "then it is not allowed any more"

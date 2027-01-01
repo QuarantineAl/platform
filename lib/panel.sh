@@ -97,6 +97,8 @@ panel_access() {
   esac
   _panel_installed
   _panel_write access "$1"
+  # A new server that isn't connected to GitHub yet: see github_window.
+  [[ "$1" != manage || ! -f "$(_setup_dir)/setup.json" ]] || github_window
   case "$1" in
     view) log "panels may now only look at this server" ;;
     people) log "panels may now also add and remove people on this server, and change their roles" ;;

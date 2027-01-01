@@ -108,14 +108,14 @@ printf 'core: {zitadel: {masterkey: abc}}\n' | sops --config "$l/.sops.yaml" -e 
 g -C "$l" add -A; g -C "$l" commit -m first; g clone --bare "$l" "$w/origin.git"
 g clone "$w/origin.git" "$w/org"; g clone --depth 1 "file://$w/origin.git" "$w/ci"
 printf 'org: %s\nenv: dev\ndomain: example.test\nemail: owner@example.test\n' "$w/org" > "$w/server.yaml"
-export QUARANTINE_CONFIG_FILE="$w/server.yaml" QUARANTINE_PANEL_DIR="$w/panel"; echo manage > "$w/panel/access"
+export QUARANTINE_CONFIG_FILE="$w/server.yaml" QUARANTINE_PANEL_DIR="$w/panel"; echo '{"step":"done"}' > "$w/setup.json"; echo manage > "$w/panel/access"
 
 seal() { KEY="${2:-SMTP_PASSWORD}" VALUE="$1" yq -n -o json -I0 '{"app": "zitadel", "key": strenv(KEY), "environment": "dev", "at": '"$(date +%s)"', "value": strenv(VALUE)}' | age -r "$pub" | base64 | tr -d '\n'; }
 mail() { # [yq that changes it]
   SEALED="$(seal "${PASS:-hunter2 \"x\"}")" yq -n -o json -I0 '{"values": {"ZITADEL_SMTP_HOST": "smtp.example.com", "ZITADEL_SMTP_PORT": "587", "ZITADEL_SMTP_USER": "mailer", "ZITADEL_SMTP_FROM": "noreply@example.test", "ZITADEL_SMTP_NAME": "QualiSoft Sh.p.k."}, "sealed": strenv(SEALED)} | '"${1:-.}"
 }
 change() { "$core/bin/quarantine" change "$@" 2>&1; }
-allow() { change allow email "${APP:-zitadel}" --asked-at "$(date +%s)" --data "$1"; }
+allow() { FAKE_OUT="${ON:-{\"on\":false\}}" change allow email "${APP:-zitadel}" --asked-at "$(date +%s)" --data "$1"; }
 prepare() { : > "$ASKED"; change prepare email zitadel "$w/new" --data "$1"; }
 write() { QUARANTINE_CONFIG_FILE=/nonexistent QUARANTINE_KEYS_DIR=/nonexistent GITHUB_ACTIONS=true "$core/bin/quarantine" change write --org "$w/ci" --env dev --prepared "$w/new" --data "$1" email zitadel 2>"$base/err"; }
 tip() { git -C "$w/origin.git" rev-parse main; }
@@ -129,6 +129,12 @@ test_change_allow() {
   done
   allow "$(mail ".sealed = \"$(seal x SHOP_KEY)\"")" >/dev/null && fail "a secret for something else"
   APP=n8n allow "$(mail)" >/dev/null && fail "only for zitadel"
+  # Whoever has the mail server can get a new password for every account, also
+  # for the ones a panel may not touch.
+  out="$(ON='{"on":true}' allow "$(mail)")" && fail "one that is on may not be replaced"
+  assert_contains "$out" "already sends email" "says why"
+  ON='{}' allow "$(mail)" >/dev/null && fail "Zitadel did not say"
+  mv "$w/setup.json" "$w/away"; allow "$(mail)" >/dev/null && fail "a server that was not made with setup"; mv "$w/away" "$w/setup.json"
   echo view > "$w/panel/access"; allow "$(mail)" >/dev/null && fail "view"; echo manage > "$w/panel/access"
 }
 

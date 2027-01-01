@@ -134,7 +134,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: QuarantineAl/platform/.github/workflows/deploy-platform.yml@v1.41.0
+    uses: QuarantineAl/platform/.github/workflows/deploy-platform.yml@v1.41.1
     with:
       environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
       ref: ${{ github.sha }}
@@ -146,7 +146,7 @@ jobs:
     if: ${{ !cancelled() && needs.deploy.outputs.unsaved == 'true' }}
     permissions:
       contents: write
-    uses: QuarantineAl/platform/.github/workflows/save-secrets.yml@v1.41.0
+    uses: QuarantineAl/platform/.github/workflows/save-secrets.yml@v1.41.1
     with:
       environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
 ```
@@ -169,9 +169,9 @@ and `pr-sandbox-down.yml` workflows the same way; see
 
 ## Set up a new server
 
-[Use the platform for your organization](start.md) sets up a new
-organization in this layout: the repository in step 1, then each server.
-To add a server for a repository you already have, follow it from step 2.
+[Set up by hand](by-hand.md) sets up a new organization in this layout: the
+repository in step 1, then each server. To add a server for a repository you
+already have, follow it from step 2.
 
 ## Check your repository
 
@@ -180,7 +180,7 @@ of the release you pin. On your laptop, or in your repository's CI, with
 your `core.version` in the `--branch` tag:
 
 ```bash title="Laptop, in qualisoft-platform"
-git clone --depth 1 --branch v1.41.0 https://github.com/QuarantineAl/platform.git ../platform-core
+git clone --depth 1 --branch v1.41.1 https://github.com/QuarantineAl/platform.git ../platform-core
 ../platform-core/bin/quarantine check --org .
 ```
 

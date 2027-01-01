@@ -211,7 +211,7 @@ that change is on `main`:
   deploy.
 
 A `deploy.yml` with the `secrets` job, as in
-[Deploy on every merge](organizations/start.md#deploy-on-every-merge), does
+[Deploy on every merge](organizations/by-hand.md#deploy-on-every-merge), does
 this by itself for every deploy that runs on GitHub: it commits the new
 values to `main`. The steps below are for what is left: other changed files,
 and values made by a command you ran on the server.

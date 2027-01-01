@@ -29,7 +29,7 @@ for f in deploy change; do
   assert_eq "$(grep -c 'uses: QuarantineAl' "$org/.github/workflows/$f.yml")" \
     "$(grep -c "uses: QuarantineAl/platform/.*@v$version\$" "$org/.github/workflows/$f.yml")" "$f.yml names the release"
 done
-assert_eq "$(block organizations/start.md .github/workflows/deploy.yml)" "$(cat "$org/.github/workflows/deploy.yml")" "deploy.yml is the guide's"
+assert_eq "$(block organizations/by-hand.md .github/workflows/deploy.yml)" "$(cat "$org/.github/workflows/deploy.yml")" "deploy.yml is the guide's"
 assert_eq "$(block panel.md .github/workflows/change.yml)" "$(cat "$org/.github/workflows/change.yml")" "change.yml is the guide's"
 
 # A repository made from the template starts a run before it has a server.

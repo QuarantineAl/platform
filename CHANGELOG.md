@@ -5,6 +5,38 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.41.1
+
+What one review of the whole first setup found.
+
+### Changed
+
+- The guide for a new organization starts with the short way, `quarantine
+  setup`. The ten steps are now on their own page:
+  [Set up by hand](docs/site/guides/organizations/by-hand.md).
+- A new server can be connected to GitHub only within a week after its setup, or
+  after `quarantine panel access manage`. Before, someone who took over the
+  panel could have connected it to an organization of theirs at any time.
+- The `panel` and `panel-agent` apps run 0.12.1 unless your manifest names
+  another version.
+
+### Fixed
+
+- Security: a panel at the level `manage` could replace the mail server, and so
+  get the codes for forgotten passwords of every account. Now it can only set
+  the first one, on a server made with `quarantine setup`.
+- The first save on GitHub can be tried again when its deploy never began.
+- `quarantine setup` waits while a new server is still updating itself, adds the
+  DNS records when you choose another domain later, takes a corrected
+  `--domain`, and always says why it stopped.
+- It no longer gets stuck after it was killed while it made the recovery key,
+  or on a test record that stayed on Cloudflare.
+- New passwords are no longer an argument of `yq`, which `ps` shows.
+
+### Do this by hand
+
+Nothing.
+
 ## 1.41.0
 
 ### Added

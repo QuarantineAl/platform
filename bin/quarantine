@@ -549,7 +549,7 @@ generate_secrets() {
     esac
     generated="$(gen_password 32)"
     [[ -n "$generated" ]] || die "gen_password produced an empty value for ${key} (is /dev/urandom available?)"
-    yq eval -i "${key} = \"${generated}\"" "$tmp"
+    GENERATED="$generated" yq eval -i "${key} = strenv(GENERATED)" "$tmp"
   done
 
   # --- generated, complexity-required (Zitadel's own password policy
@@ -557,13 +557,13 @@ generate_secrets() {
   # lacking a symbol) --------------------------------------------------
   generated="$(gen_password_complex 32)"
   [[ -n "$generated" ]] || die "gen_password_complex produced an empty value for .core.zitadel.admin_password"
-  yq eval -i ".core.zitadel.admin_password = \"${generated}\"" "$tmp"
+  GENERATED="$generated" yq eval -i '.core.zitadel.admin_password = strenv(GENERATED)' "$tmp"
 
   # Here and not in `backup init`: then it is in git from the first day, and
   # with the recovery key it is enough to read a backup of a lost server.
   generated="$(gen_password 48)"
   [[ -n "$generated" ]] || die "gen_password produced an empty value for .core.backup.password"
-  yq eval -i ".core.backup.password = \"${generated}\"" "$tmp"
+  GENERATED="$generated" yq eval -i '.core.backup.password = strenv(GENERATED)' "$tmp"
 
   # --- operator-supplied --------------------------------------------------
   # strenv(), not string interpolation into the expression: cf_token is
