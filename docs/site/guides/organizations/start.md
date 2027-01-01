@@ -8,10 +8,9 @@ sidebar:
 You run one command on an empty server and answer three questions. Then a web
 page, [the panel](../panel.md), helps you with the rest.
 
-:::caution[New, and not complete yet]
-This way is tested, but nobody has set up a real organization with it yet, and
-step 2 isn't open: the repository that yours is made from is not public. Until
-this note is gone, use [Set up by hand](by-hand.md) for servers you need.
+:::caution[New]
+This way is tested, but nobody has set up a real organization with it yet.
+Until this note is gone, use [Set up by hand](by-hand.md) for servers you need.
 :::
 
 The examples use a made-up company, QualiSoft, with the domain
