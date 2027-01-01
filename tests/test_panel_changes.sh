@@ -47,6 +47,18 @@ MACHINE_CHANGES="$(change machine.grant "{$MACHINE,\"app\":\"n8n\",\"role\":\"n8
 $(change machine.revoke "{$MACHINE,\"app\":\"n8n\",\"role\":\"n8n:access\"}")
 $(change machine.remove "{$MACHINE}")"
 
+test_panel_changes_smtp() {
+  local out
+  begin people
+  assert_eq not_allowed "$(code "$(api "$(change smtp.test '{"email":"ana@example.com"}')")")" "a test message needs manage"
+  begin manage
+  assert_eq ok "$(code "$(api "$(change smtp.test '{"email":"ana@example.com"}')")")" "a test message"
+  assert_eq 'smtp-test  {"email":"ana@example.com"}' "$(cat "$ASKED")" "what Zitadel's script gets"
+  out="$(FAKE_EXIT=3 FAKE_OUT='{"code":"mail_login"}' api "$(change smtp.test '{"email":"ana@example.com"}' "$OTHER")")"
+  assert_eq mail_login "$(code "$out")" "what the mail server refused"
+  assert_eq bad_request "$(code "$(api "$(change smtp.test '{"email":"ana"}')")")" "not an address"
+}
+
 test_panel_changes_machines() {
   local level req out
   for level in "" view people; do

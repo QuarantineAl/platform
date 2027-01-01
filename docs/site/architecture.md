@@ -179,8 +179,8 @@ One Zitadel instance per environment, served at `https://auth.<domain>`:
 - Two machine users created at bootstrap: `quarantine-provisioner` (its PAT is
   what the CLI uses; it holds `IAM_OWNER` and `ORG_OWNER`) and `login-client`
   (used by the Login V2 UI).
-- **Email**: a new environment cannot send mail. You add an SMTP provider by
-  hand in the Console (Default Settings → SMTP Provider); the CLI does not.
+- **Email**: a new environment cannot send mail until you
+  [set a mail server](cli/smtp.md).
   Until then, the operator hands invite and verification codes over by hand.
   See [Verify a user's email](guides/users/verify-email.md).
 

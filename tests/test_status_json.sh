@@ -76,7 +76,7 @@ test_status_wanted_and_real() {
   assert_eq '"dev"' "$(get "$out" .environment)" "environment"
   assert_eq '"example.test"' "$(get "$out" .domain)" "domain"
   assert_eq "\"$(head -n1 "$root/VERSION")\"" "$(get "$out" .core_version)" "core version"
-  assert_eq '["status","people.list","people.apps","signup.get","deploy.pending","settings.get","machine.list","setup.get","person.add","person.invite","person.grant","person.revoke","person.remove","signup.set","machine.grant","machine.revoke","machine.remove","github.create","github.connect"]' "$(get "$out" .operations)" "operations"
+  assert_eq '["status","people.list","people.apps","signup.get","deploy.pending","settings.get","machine.list","setup.get","person.add","person.invite","person.grant","person.revoke","person.remove","signup.set","machine.grant","machine.revoke","machine.remove","github.create","github.connect","smtp.test","backup.set"]' "$(get "$out" .operations)" "operations"
   assert_eq true "$(comp "$out" uptime-kuma .wanted)" "wanted"
   assert_eq '"2.1.4"' "$(comp "$out" uptime-kuma .version)" "version"
   assert_eq '"https://status.example.test"' "$(comp "$out" uptime-kuma .url)" "url"
@@ -281,12 +281,13 @@ test_status_broken_files() {
   fresh
   mkdir -p "$repo/apps/first-party/bad"
   printf 'services: [\n' > "$repo/apps/first-party/bad/compose.yaml"
-  printf 'apps:\n  - {name: bad, kind: app, title: 2048, summary: 7, compose_path: apps/first-party/bad/compose.yaml}\n  - {name: no-title, kind: app, title: "", compose_path: apps/first-party/none/compose.yaml}\n' > "$repo/catalog.org.yaml"
+  printf 'apps:\n  - {name: bad, kind: app, title: 2048, summary: 7, memory: lots, compose_path: apps/first-party/bad/compose.yaml}\n  - {name: no-title, kind: app, title: "", compose_path: apps/first-party/none/compose.yaml}\n' > "$repo/catalog.org.yaml"
   c uptime-kuma running
   local out; out="$(status)"
   assert_eq 1 "$(comp "$out" uptime-kuma '.containers | length')" "the others are there"
   assert_eq '"2048"' "$(comp "$out" bad .title)" "texts are always strings"
   assert_eq '"7"' "$(comp "$out" bad .summary)" "texts are always strings"
+  assert_eq "0 1200 300" "$(comp "$out" bad .memory) $(comp "$out" signoz .memory) $(comp "$out" n8n .memory)" "how much memory each needs, 0 when nobody said"
   assert_eq '"No title"' "$(comp "$out" no-title .title)" "an empty title"
   # The same file for an app that is on: better no report than a false one.
   printf 'apps: [{name: bad}]\n' > "$manifest"
@@ -314,6 +315,8 @@ test_status_catalog_texts() {
   local bad
   bad="$(yq '.apps[] | select((.title // "") == "" or (.summary // "") == "" or (.summary | length) > 90 or (.category != "tools" and .category != "shared" and .category != "apps")) | .name' "$root/catalog.yaml")"
   assert_eq "" "$bad" "every catalog app has a title, a category and a summary of at most 90 characters"
+  bad="$(yq '.apps[] | select(.name != "panel" and .name != "panel-agent" and (.memory // 0) < 10) | .name' "$root/catalog.yaml")"
+  assert_eq "" "$bad" "every app that can be turned on says how much memory it uses"
 }
 
 test_status_plain_unchanged() {

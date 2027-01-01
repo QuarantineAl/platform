@@ -78,6 +78,22 @@ the server and with you.
 If a step stops, the page says why. Correct it, then press **Check again**. To
 cut a server off, delete its app on GitHub.
 
+## Email and backups
+
+Both are on the same list. You can set them aside and come back later.
+
+- **Email:** the address, name and password of your mail server. Your browser
+  encrypts the password for your server; the panel can't read it. The server
+  sends a test message to your address first, and saves nothing when that
+  fails. It needs GitHub connected, because it is a change like any other.
+  See [quarantine smtp](smtp.md).
+- **Backups:** the address of a [backup storage](../guides/backups.md). The first
+  backup starts at once, then one runs every night. An SFTP storage must let
+  this server in first: the page shows the line to add there. To move to
+  another storage later, use [`quarantine backup init`](backup.md) on the server.
+
+Until backups are on, the map keeps a reminder.
+
 ## Options
 
 | | |

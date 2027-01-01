@@ -225,7 +225,7 @@ panel_list() {
 PANEL_API_MAX=65536
 # What this server can do for a panel; `quarantine status --json` reports it.
 PANEL_READS="status people.list people.apps signup.get deploy.pending settings.get machine.list setup.get"
-PANEL_CHANGES="person.add person.invite person.grant person.revoke person.remove signup.set machine.grant machine.revoke machine.remove github.create github.connect"
+PANEL_CHANGES="person.add person.invite person.grant person.revoke person.remove signup.set machine.grant machine.revoke machine.remove github.create github.connect smtp.test backup.set"
 
 panel_operations() {
   LIST="${PANEL_READS} ${PANEL_CHANGES}" yq -n -o json -I0 'strenv(LIST) | split(" ")'
@@ -259,6 +259,8 @@ _panel_args_ok() {
     signup.set) expr='(.open | type) == "!!bool"' ;;
     github.create) expr='(.organization | (type == "!!str" and test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$"))) and (.code | (type == "!!str" and test("^[A-Za-z0-9_-]{1,100}$")))' ;;
     github.connect) expr='length == 0' ;;
+    smtp.test) expr="$email" ;;
+    backup.set) expr='(length == 0) or ((length == 1) and (.sealed | (type == "!!str" and test("^[A-Za-z0-9+/]+=*$"))))' ;;
     *) return 1 ;;
   esac
   yq -p json -e "(.args | type == \"!!map\") and (.args | (${expr}))" <<<"$2" >/dev/null 2>&1
@@ -382,6 +384,8 @@ _panel_change() {
     github.connect)
       if [[ "$(_github_state)" == app ]]; then reply="$(_panel_job github.connect)"
       else reply="$(_panel_api_error already_connected "there is no new app to connect")"; fi ;;
+    smtp.test) reply="$(_panel_ask smtp-test "$(yq -p json -o json -I0 '.args' <<<"$req")")" ;;
+    backup.set) reply="$(_panel_backup_set "$req")" ;;
     machine.*) reply="$(_panel_ask "$(case "$op" in *.grant) echo machine-role-add ;; *.revoke) echo machine-role-take ;; *) echo machine-drop ;; esac)" \
       "$(yq -p json -o json -I0 '.args' <<<"$req")")" ;;
   esac

@@ -5,6 +5,38 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.40.0
+
+### Added
+
+- Your mail server is now part of the platform's files: five `ZITADEL_SMTP_…`
+  settings and one secret. A rebuilt server has email again. The panel sets it
+  on a new server, and tries it with a real message first. See
+  [quarantine smtp](docs/site/cli/smtp.md).
+- `quarantine smtp test <email>` sends a test message.
+- The panel sets up backups on a new server and starts the first one. See
+  [Email and backups](docs/site/cli/setup.md#email-and-backups).
+- `quarantine backup init --stdin` reads the address from standard input.
+- The catalog says about how much memory each app uses, and the panel shows it
+  before you turn one on.
+
+### Changed
+
+- New environments get their backup password with their other secrets, so it is
+  in git from the first day.
+- `quarantine backup` no longer prints the password in a storage's address.
+- The `panel` and `panel-agent` apps run 0.11.0 unless your manifest names
+  another version.
+
+### Fixed
+
+- The panel no longer takes a mail server that is switched off in Zitadel for a
+  working one.
+
+### Do this by hand
+
+Nothing. A mail server that you added in the Zitadel Console stays as it is.
+
 ## 1.39.0
 
 ### Added

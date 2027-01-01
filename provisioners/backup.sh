@@ -57,7 +57,7 @@
 #   only Postgres backup.
 #
 # Usage:
-#   backup.sh init           <org_root> <env> <secrets> <repository>
+#   backup.sh init           <org_root> <env> <secrets> <repository>|--stdin
 #   backup.sh run            <org_root> <env> <secrets>
 #   backup.sh list           <org_root> <env> <secrets>
 #   backup.sh status         <org_root> <env> <secrets>
@@ -241,7 +241,7 @@ restic() {
   done
 
   RESTIC_PASSWORD="$password" RESTIC_REPOSITORY="$repo_in_container" \
-    docker "${docker_args[@]}" "$RESTIC_IMAGE" "$@"
+    ${RESTIC_TIMEOUT:+timeout "$RESTIC_TIMEOUT"} docker "${docker_args[@]}" "$RESTIC_IMAGE" "$@"
 }
 
 # keep_args — prints restic's --keep-* flags, one word per line.
@@ -585,7 +585,7 @@ _secret_put() {
 # systemd service running `quarantine <command args>`, and its timer.
 _install_unit() {
   local name="$1" description="$2" command="$3"; shift 3
-  cat > "/etc/systemd/system/${name}.service" <<EOF
+  cat > "${QUARANTINE_HOST_ROOT:-}/etc/systemd/system/${name}.service" <<EOF
 [Unit]
 Description=${description} (${env})
 After=docker.service
@@ -600,7 +600,7 @@ EOF
     printf '[Unit]\nDescription=%s\n\n[Timer]\n' "$description"
     printf '%s\n' "$@"
     printf '\n[Install]\nWantedBy=timers.target\n'
-  } > "/etc/systemd/system/${name}.timer"
+  } > "${QUARANTINE_HOST_ROOT:-}/etc/systemd/system/${name}.timer"
 }
 
 _has_systemd() {
@@ -609,9 +609,22 @@ _has_systemd() {
 
 # --- init ------------------------------------------------------------------
 
+# _shown — the repository without the password that its address can hold.
+_shown() { sed -E 's#(://[^:/@]*):[^[:space:]]*@#\1:***@#g' <<<"${1:-$repository}"; }
+
+# do_init <repository>, or do_init --stdin: the address comes on stdin (it can
+# hold a password, and arguments are visible in `ps`), and a storage that
+# doesn't work is an error and is not kept. Exit status 5: an SFTP storage
+# that doesn't let this server in yet.
 do_init() {
-  [[ $# -eq 1 ]] || die "usage: quarantine backup init <repository>   (e.g. rest:http://10.0.0.1:8000/${env}, sftp:backup@10.0.0.1:/srv/backups/${env}, or a local path)"
-  local new_repo="$1"
+  [[ $# -eq 1 && -n "$1" ]] || die "usage: quarantine backup init <repository>   (e.g. rest:http://10.0.0.1:8000/${env}, sftp:backup@10.0.0.1:/srv/backups/${env}, or a local path)"
+  local strict="" said why
+  repository="$1"
+  if [[ "$1" == --stdin ]]; then
+    strict=1
+    IFS= read -r repository && [[ -n "$repository" ]] || die "there is no address on stdin"
+    RESTIC_TIMEOUT=60 # restic itself goes on trying for 15 minutes
+  fi
   acquire_lock "$org_root" "$env"
 
   mkdir -p "$backup_dir"
@@ -624,9 +637,8 @@ do_init() {
     warn "secrets.sops.yaml changed on this host — commit it through a PR before the next deploy"
   fi
 
-  yq_set_inplace "$config_file" '.backup.repository' "$new_repo"
-  repository="$new_repo"
-  log "backup repository: ${repository}"
+  log "backup repository: $(_shown)"
+  [[ -n "$strict" && "$repository" != sftp:* ]] || _save_repository
 
   if [[ "$repository" == sftp:* ]]; then
     require_cmd ssh-keygen
@@ -647,23 +659,38 @@ do_init() {
 
   if restic cat config >/dev/null 2>&1; then
     log "repository already exists and the password opens it"
-  elif restic init >&2; then
+  elif said="$(restic init 2>&1)"; then
+    _shown "$said" >&2
     log "repository created"
   else
-    warn "could not reach the repository yet — fix access, then run 'quarantine backup init ${repository}' again"
-    return 0
+    _shown "$said" >&2
+    if [[ -z "$strict" ]]; then
+      warn "could not reach the repository yet — fix access, then run 'quarantine backup init $(_shown)' again"
+      return 0
+    fi
+    [[ "$said" != *"already exists"* ]] || die "this storage already has backups, made with another password. Choose an empty folder there"
+    [[ "$repository" != sftp:* ]] || exit 5
+    why="$(_shown "$said" | sed -n 's/^Fatal: //p' | tail -n 1)"
+    die "the storage did not work: ${why:-no answer within ${RESTIC_TIMEOUT} seconds}"
   fi
+  [[ -z "$strict" ]] || _save_repository
 
   install_timer
 }
 
+# The address goes through the environment, not through an argument.
+_save_repository() {
+  ADDRESS="$repository" yq -i '.backup.repository = strenv(ADDRESS)' "$config_file" || die "could not write ${config_file}"
+  chmod 600 "$config_file"
+}
+
 # Nightly run through systemd. Skipped where there is no systemd (a laptop).
 install_timer() {
-  if [[ ! -d /run/systemd/system || "$(id -u)" != "0" ]]; then
+  if [[ ! -d "${QUARANTINE_HOST_ROOT:-}/run/systemd/system" || "$(id -u)" != "0" ]]; then
     warn "no systemd here (or not root) — schedule 'quarantine backup run' yourself"
     return 0
   fi
-  cat > /etc/systemd/system/quarantine-backup.service <<EOF
+  cat > "${QUARANTINE_HOST_ROOT:-}/etc/systemd/system/quarantine-backup.service" <<EOF
 [Unit]
 Description=quarantine backup (${env})
 After=docker.service
@@ -674,7 +701,7 @@ Type=oneshot
 Environment=QUARANTINE_CONFIG_FILE=${config_file}
 ExecStart=/usr/local/bin/quarantine backup run
 EOF
-  cat > /etc/systemd/system/quarantine-backup.timer <<'EOF'
+  cat > "${QUARANTINE_HOST_ROOT:-}/etc/systemd/system/quarantine-backup.timer" <<'EOF'
 [Unit]
 Description=Nightly quarantine backup
 
@@ -767,7 +794,7 @@ do_run() {
   mounts+=(--mount "${config_file}:/host/quarantine.yaml:ro")
   paths+=(/host/quarantine.yaml)
 
-  log "uploading to ${repository}"
+  log "uploading to $(_shown)"
   local rc=0 state=complete
   (( failed )) && state=incomplete
   restic "${mounts[@]}" backup --tag "$env" --tag "$state" --exclude /host/vpn/.lock "${paths[@]}" >&2 || rc=$?
@@ -836,7 +863,7 @@ do_status() {
   now="$(date -u +%s)"
   age_hours=$(( (now - $(_iso_to_epoch "$last")) / 3600 ))
   printf 'last successful backup: %s (%s hour(s) ago)\n' "$last" "$age_hours"
-  printf 'repository: %s\n' "$repository"
+  printf 'repository: %s\n' "$(_shown)"
   (( age_hours <= MAX_AGE_HOURS )) || problems+=("last successful backup is older than ${MAX_AGE_HOURS} hours")
 
   if [[ -n "$pitr_repository" ]]; then
