@@ -5,6 +5,30 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.41.0
+
+### Added
+
+- Add a dev server beside prod from the panel. Its Servers page shows one
+  command for an empty server and a code; `install.sh --setup` takes the new
+  options `--join <panel>` and `--domain <name>` for it. See
+  [Add a dev server](docs/site/cli/setup.md#add-a-dev-server).
+
+### Changed
+
+- `quarantine panel join` ends with exit code 4 when the panel refuses the
+  code, so that a script can ask for another one.
+- The `panel` and `panel-agent` apps run 0.12.0 unless your manifest names
+  another version.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing.
+
 ## 1.40.0
 
 ### Added
