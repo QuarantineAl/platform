@@ -71,7 +71,7 @@ files now, and later for its scripts (step 8):
 
 ```bash title="Laptop"
 gh repo create QualiSoft/platform --private
-git clone --branch v1.41.1 https://github.com/QuarantineAl/platform.git platform-core
+git clone --branch v1.41.2 https://github.com/QuarantineAl/platform.git platform-core
 ```
 
 Leave `platform-core` as it is and never commit it into your repository.
@@ -150,7 +150,7 @@ line, and leave **Allow write access** off.
 Then install, still as root on the dev server:
 
 ```bash title="Dev server, as root"
-curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/v1.41.1/install.sh \
+curl -fsSL https://raw.githubusercontent.com/QuarantineAl/platform/v1.41.2/install.sh \
   | QUARANTINE_DEPLOY_KEY=/opt/quarantine/keys/repo_deploy_key \
     bash -s -- --org git@github.com:QualiSoft/platform.git
 ```
@@ -458,7 +458,7 @@ jobs:
   deploy:
     needs: where
     if: needs.where.outputs.environment != ''
-    uses: QuarantineAl/platform/.github/workflows/deploy-platform.yml@v1.41.1
+    uses: QuarantineAl/platform/.github/workflows/deploy-platform.yml@v1.41.2
     with:
       environment: ${{ needs.where.outputs.environment }}
       ref: ${{ github.sha }}
@@ -470,7 +470,7 @@ jobs:
     if: ${{ !cancelled() && needs.deploy.outputs.unsaved == 'true' }}
     permissions:
       contents: write
-    uses: QuarantineAl/platform/.github/workflows/save-secrets.yml@v1.41.1
+    uses: QuarantineAl/platform/.github/workflows/save-secrets.yml@v1.41.2
     with:
       environment: ${{ needs.where.outputs.environment }}
 ```
