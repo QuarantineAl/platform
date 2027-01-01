@@ -73,6 +73,10 @@ source "${QUARANTINE_HOME}/lib/orgtemplate.sh"
 source "${QUARANTINE_HOME}/lib/cloudflare.sh"
 # shellcheck source=../lib/setup.sh
 source "${QUARANTINE_HOME}/lib/setup.sh"
+# shellcheck source=../lib/job.sh
+source "${QUARANTINE_HOME}/lib/job.sh"
+# shellcheck source=../lib/githubapp.sh
+source "${QUARANTINE_HOME}/lib/githubapp.sh"
 # shellcheck source=../lib/change.sh
 source "${QUARANTINE_HOME}/lib/change.sh"
 
@@ -934,6 +938,10 @@ generate_env_file() {
   # secrets.example.yaml's own comment on core.github_runner.pat for why
   # this isn't in REQUIRED_SECRET_KEYS.
   github_runner_pat="$(secrets_get "$plaintext" '.core.github_runner.pat')"
+  # With an app of its own on GitHub, the server uses that one instead. The
+  # runners refuse to start when they get both.
+  github_app_files "$plaintext"
+  [[ -z "$(secrets_get "$plaintext" '.core.github_app.id')" ]] || github_runner_pat=""
 
   # The `quarantine-apps` Zitadel project's id (the original shared project). Not a secret -- it
   # rides in every client-credentials token's `aud` claim -- but this is the
@@ -3283,7 +3291,7 @@ cmd_panel() {
   local sub="${1:-}"
   [[ $# -gt 0 ]] && shift
   case "$sub" in
-    install|join|leave|list|access|api) ;;
+    install|join|leave|list|access|api|job) ;;
     *) usage >&2; die "unknown 'panel' subcommand: ${sub}" ;;
   esac
   # About the server itself (root, systemd), so never from the CI runner:
@@ -3298,6 +3306,7 @@ cmd_panel() {
     list) [[ $# -eq 0 ]] || die "usage: quarantine panel list"; panel_list ;;
     access) [[ $# -le 1 ]] || die "usage: quarantine panel access [view|people|manage]"; panel_access "$@" ;;
     api) [[ $# -eq 0 ]] || die "usage: quarantine panel api"; cmd_panel_api ;;
+    job) [[ $# -eq 1 ]] || die "usage: quarantine panel job <name> (the panel's requests start it)"; load_config; job_run "$1" ;;
   esac
 }
 
@@ -3526,7 +3535,7 @@ EOF
 # Every top-level command handled in main below. A core command always wins
 # over an extension with the same name. tests/test_cli_extensions.sh checks
 # that this list matches main's case.
-_QUARANTINE_CORE_COMMANDS=(setup init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo vpn component panel change core check help)
+_QUARANTINE_CORE_COMMANDS=(setup init start app sandbox user machine signup backup host status version upgrade deploy migrate-to-pinned destroy runner repo github vpn component panel change core check help)
 
 _is_core_command() {
   local c
@@ -3577,6 +3586,7 @@ main() {
     destroy) cmd_destroy "$@" ;;
     runner) cmd_runner "$@" ;;
     repo) cmd_repo "$@" ;;
+    github) cmd_github "$@" ;;
     vpn) cmd_vpn "$@" ;;
     component) cmd_component "$@" ;;
     panel) cmd_panel "$@" ;;

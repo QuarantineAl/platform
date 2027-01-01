@@ -45,25 +45,25 @@ _setup_is_done() {
 # setup_report — how far the first setup is, for the web panel (setup.get).
 # Never the backup's address: it can hold a password.
 setup_report() {
-  local fresh=false git=local repository="" email=false backup=off last="" recipient
+  local fresh=false git repository="" app="" email=false backup=off last="" recipient
   [[ ! -f "$(_setup_dir)/setup.json" ]] || fresh=true
   recipient="$(sealed_recipient)" || return 1
   local -a in_repo=(git -c "safe.directory=${QUARANTINE_REPO}" -C "$QUARANTINE_REPO")
-  repository="$("${in_repo[@]}" remote get-url origin 2>/dev/null)" || repository=""
+  git="$(_github_state)"
+  repository="$("${in_repo[@]}" config remote.origin.url)" || repository=""
   if [[ -n "$repository" ]]; then
-    git=connected
-    ! "${in_repo[@]}" cat-file -e "HEAD:environments/${QUARANTINE_ENV}/secrets.sops.yaml" 2>/dev/null || git=saved
     # Only owner/name: the address can hold a password too.
     if [[ "$repository" =~ [:/]([A-Za-z0-9_-]+/[A-Za-z0-9._-]+)$ ]]; then repository="${BASH_REMATCH[1]%.git}"; else repository=""; fi
   fi
+  app="$(setup_get github_app)"
   [[ "$fresh" != true || "$(_zitadel mail-get </dev/null)" != '{"on":true}' ]] || email=true # it takes a moment, and only a new server's list shows it
   if [[ -n "$(yq '.backup.repository // ""' "$QUARANTINE_CONFIG_FILE")" ]]; then
     backup=on
     last="$(cat "${QUARANTINE_BACKUP_DIR:-/opt/quarantine/backups}/last-success" 2>/dev/null)" || last=""
   fi
-  FRESH="$fresh" GIT="$git" REPO="$repository" MAIL="$email" STATE="$backup" LAST="$last" KEY="$recipient" yq -n -o json -I0 '
-    {"fresh": env(FRESH), "git": strenv(GIT), "app": "", "repository": strenv(REPO), "email": env(MAIL),
-     "backup": {"state": strenv(STATE), "last": strenv(LAST), "public_key": ""}, "job": null, "recipient": strenv(KEY)}'
+  FRESH="$fresh" GIT="$git" REPO="$repository" MAIL="$email" STATE="$backup" LAST="$last" KEY="$recipient" APP="$app" JOB="$(job_report)" yq -n -o json -I0 '
+    {"fresh": env(FRESH), "git": strenv(GIT), "app": strenv(APP), "repository": strenv(REPO), "email": env(MAIL),
+     "backup": {"state": strenv(STATE), "last": strenv(LAST), "public_key": ""}, "job": (strenv(JOB) | @jsond), "recipient": strenv(KEY)}'
 }
 
 # --- the terminal -------------------------------------------------------------
