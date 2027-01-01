@@ -5,6 +5,22 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.41.2
+
+### Changed
+
+- The `panel` and `panel-agent` apps run 0.12.2 unless your manifest names
+  another version. It fixes eight small things in the list of a new server.
+
+### Fixed
+
+- The file `quarantine.yaml` of a new organization links to the guide that
+  everyone can open.
+
+### Do this by hand
+
+Nothing.
+
 ## 1.41.1
 
 What one review of the whole first setup found.
