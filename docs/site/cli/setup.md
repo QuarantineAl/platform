@@ -111,7 +111,7 @@ repository is already there: you only connect the server to it.
 
 Each server has its own key, passwords and accounts, and can't open the other's.
 From now on, a merge deploys dev, and you
-[start prod's deploy yourself](../guides/organizations/start.md#9-do-it-again-for-prod).
+[start prod's deploy yourself](../guides/organizations/by-hand.md#9-do-it-again-for-prod).
 
 Only a dev server can join another server's panel. Prod keeps its own, so that
 someone who gets into dev can't reach prod from there. If your first server is

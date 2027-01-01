@@ -14,7 +14,8 @@ your servers deploy from it.
 
 | Guide | Read it when |
 |---|---|
-| [Use the platform for your organization](start.md) | You are setting up for the first time: repository, dev and prod servers, first app |
+| [Use the platform for your organization](start.md) | You are setting up for the first time: one command, then a web page |
+| [Set up by hand](by-hand.md) | You want to do or script each step yourself, or your servers already run |
 | [Pin a platform release](pinned.md) | You want the details of how your repository pins a release, or a new platform release is out and you want it |
 | [Take a platform update](upgrade.md) | Your repository is a copy of the platform (the fork layout), and a new release is out |
 | [What is yours and what is the platform's](what-goes-where.md) | You want to know which files you may change, where settings and secrets go, or how to add your own commands |

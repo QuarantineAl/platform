@@ -59,6 +59,10 @@ in `environments/<env>/settings.env`.
 
 ## Join a server
 
+An empty server for dev is set up and joined in one go: see
+[Add a dev server](../cli/setup.md#add-a-dev-server). This section is for a
+server that runs the platform already.
+
 On the panel, open **Servers** and press **Make a join code**. The code
 works once, for 15 minutes. Then, on the server:
 
@@ -120,7 +124,7 @@ The panel can't write to your repository. It starts a workflow there:
 ### Set it up
 
 1. In your platform repository, make sure `deploy.yml` has the `secrets` job
-   from [Deploy on every merge](organizations/start.md#deploy-on-every-merge).
+   from [Deploy on every merge](organizations/by-hand.md#deploy-on-every-merge).
    Then add this file, with the same release as `core.version`, and merge it:
 
    ```yaml title=".github/workflows/change.yml"
