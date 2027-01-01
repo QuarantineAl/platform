@@ -3,7 +3,7 @@
 # core, so they are not in catalog.yaml: `quarantine app add` must not offer
 # them. Redis is not listed: nothing starts it.
 #
-#   name, title, summary, category
+#   name, title, summary, category, memory
 #                   as in catalog.yaml.
 #   compose_paths   the compose files whose services belong to it.
 #   wanted          "always", or the manifest.yaml key that turns it on.
@@ -107,6 +107,7 @@ components:
     title: SigNoz
     summary: Logs, traces and alerts.
     category: shared
+    memory: 1200
     compose_paths:
       - infra/observability/otel-collector/compose.yaml
       - infra/observability/signoz/compose.yaml

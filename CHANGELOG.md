@@ -17,6 +17,8 @@ Maintainers: [docs/releasing.md](docs/releasing.md).
 - The panel sets up backups on a new server and starts the first one. See
   [Email and backups](docs/site/cli/setup.md#email-and-backups).
 - `quarantine backup init --stdin` reads the address from standard input.
+- The catalog says about how much memory each app uses, and the panel shows it
+  before you turn one on.
 
 ### Changed
 

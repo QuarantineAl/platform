@@ -71,7 +71,7 @@ _status_components() {
         "wanted": ((.wanted == "always" or $m[.wanted] == true) and ($folders | map(select(.on)) | length) > 0),
         "always_on": (.wanted == "always"),
         "settings": ((.settings // []) | length > 0),
-        "lock": ({"always": "always", "runner": "platform"} | .[$c.wanted] // ""), "default_version": "", "start_note": "",
+        "lock": ({"always": "always", "runner": "platform"} | .[$c.wanted] // ""), "default_version": "", "start_note": "", "memory": ([.memory | select(type == "!!int")] | .[0] // 0),
         "version": "", "subdomain": (.subdomain // ""), "needs": (.needs // []),
         "profile": .wanted, "files": $folders, "overrides": ($folders | map(select(.on) | .folder))}]
     + [(load(strenv(CATALOG)).apps // [])[] | . as $a
@@ -88,7 +88,7 @@ _status_components() {
           + ([$a.name] | map(select(. == "panel" or . == "panel-agent")) | map("platform"))
           + ([$a.name] | map(select(. == "garage" and $bucket_used)) | map("bucket")) | join("")),
         "default_version": ([$defaults | to_entries | .[] | select(.key == $var) | .value] | join("")),
-        "start_note": (.start_note // "" | tostring),
+        "start_note": (.start_note // "" | tostring), "memory": ([.memory | select(type == "!!int")] | .[0] // 0),
         "version": ($entry[0].version // "" | tostring), "subdomain": (.subdomain // ""),
         "needs": ([{"on": .needs_db, "name": "postgres"}, {"on": .needs_oidc, "name": "zitadel"}, {"on": .needs_bucket, "name": "garage"}] | map(select(.on == true) | .name)),
         "profile": .name,
@@ -226,7 +226,7 @@ status_json() {
        "components": [(strenv(COMPONENTS) | @jsond)[] | . as $c | {
          "name": .name, "title": .title, "summary": .summary, "category": .category,
          "wanted": .wanted, "always_on": .always_on, "version": .version,
-         "lock": ([$c.lock, ([$c] | map(select(.name == "vpn" and .wanted == false and strenv(INSTALLED) != "true")) | map("install") | .[])] | join("")), "default_version": .default_version, "start_note": .start_note, "settings": .settings,
+         "lock": ([$c.lock, ([$c] | map(select(.name == "vpn" and .wanted == false and strenv(INSTALLED) != "true")) | map("install") | .[])] | join("")), "default_version": .default_version, "start_note": .start_note, "memory": .memory, "settings": .settings,
          "url": ((select(.subdomain != "") | "https://" + .subdomain + "." + strenv(DOMAIN)) // ""),
          "needs": .needs, "services": ($expected[$c.name] // []),
          "interface_up": ({"vpn": strenv(INTERFACE) == "true"} | .[$c.name]),
