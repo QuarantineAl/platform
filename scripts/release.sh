@@ -14,14 +14,22 @@
 #       After that pull request is merged: checks main, VERSION, the
 #       changelog entry and CI, tags main as vX.Y.Z, pushes the tag and
 #       publishes the GitHub release with the entry as its notes. Then it
-#       prints the commit that organizations pin.
+#       prints the commit that organizations pin, and updates the starter
+#       repository.
+#
+#   scripts/release.sh starter X.Y.Z
+#       Only that last step: writes templates/org, pinned to that release, to
+#       the repository that new organizations start from. `publish` does it
+#       too; this repeats it when it failed.
 #
 # Works with the bash that macOS ships (3.2). Needs git, and gh for publish.
-# RELEASE_REPO names the GitHub repository (default QuarantineAl/platform).
+# RELEASE_REPO names the GitHub repository (default QuarantineAl/platform),
+# STARTER_REPO the one for new organizations (default <owner>/platform-starter).
 
 set -euo pipefail
 
 REPO="${RELEASE_REPO:-QuarantineAl/platform}"
+STARTER_REPO="${STARTER_REPO:-${REPO%/*}/platform-starter}"
 CI_WORKFLOW="lint-and-validate.yml"
 TODO_MARK="TODO(release)"
 
@@ -192,22 +200,60 @@ cmd_publish() {
   printf '  core:\n    version: %s\n    commit: %s\n' "$v" "$head"
   say "and in their workflows' uses: lines, @v$v or @$head # v$v."
   say "in a pinned organization's repo, quarantine core update v$v makes that change."
+  # The release stands, whatever happens to this.
+  (cmd_starter "$v") || say "the starter repository was not updated. Repeat it: scripts/release.sh starter $v"
+}
+
+cmd_starter() {
+  local v="$1" commit url tmp reply
+  commit="$(git rev-parse -q --verify "refs/tags/v$v^{commit}")" || die "there is no release v$v here (git fetch --tags)"
+  if ! reply="$(gh api "repos/$STARTER_REPO" --jq .full_name 2>&1)"; then
+    [[ "$reply" == *404* ]] || die "could not read $STARTER_REPO: $reply"
+    say "$STARTER_REPO does not exist, so there is no starter repository to update."
+    return 0
+  fi
+  # Next to the core's own, so the same login works.
+  url="${STARTER_URL:-$(git remote get-url origin | sed "s#${REPO}\(\.git\)\{0,1\}\$#${STARTER_REPO}.git#")}"
+  tmp="$(mktemp -d)"
+  if ! starter_push "$v" "$commit" "$url" "$tmp"; then
+    rm -rf "$tmp"
+    die "could not write to $STARTER_REPO"
+  fi
+  rm -rf "$tmp"
+  say "the starter repository $STARTER_REPO is at v$v"
+}
+
+# The template of the release itself, not of what is checked out now.
+starter_push() { # <version> <commit> <url> <empty folder>
+  git archive "$2" templates lib .sops.yaml .gitignore | (mkdir "$4/core" && tar -x -C "$4/core") || return 1
+  git clone -q "$3" "$4/repo" || return 1
+  (
+    export QUARANTINE_CORE="$4/core"
+    # shellcheck source=/dev/null
+    source "$4/core/lib/common.sh" && source "$4/core/lib/orgtemplate.sh" && org_template_write "$4/new" "$1" "$2"
+  ) || return 1
+  mv "$4/repo/.git" "$4/new/.git" || return 1
+  cd "$4/new" || return 1
+  git symbolic-ref HEAD refs/heads/main && git add -A || return 1
+  if git rev-parse -q --verify HEAD >/dev/null && git diff --cached --quiet; then return 0; fi
+  git commit -qm "Use platform $1" && git push -q origin main
 }
 
 main() {
   local cmd="${1:-}"
   case "$cmd" in
-    prepare|publish|notes)
+    prepare|publish|notes|starter)
       [[ $# -eq 2 ]] || die "usage: scripts/release.sh $cmd X.Y.Z"
       ;;
     -h|--help|help) usage; return 0 ;;
-    *) usage >&2; die "say prepare, publish or notes" ;;
+    *) usage >&2; die "say prepare, publish, starter or notes" ;;
   esac
   cd "$(git rev-parse --show-toplevel)" || die "not in a git checkout"
   [[ -f VERSION && -f CHANGELOG.md ]] || die "run this in a checkout of the platform core"
   case "$cmd" in
     prepare) cmd_prepare "$2" ;;
     publish) cmd_publish "$2" ;;
+    starter) cmd_starter "$2" ;;
     notes) changelog_entry "$2" | sed -e '/./,$!d' ;;
   esac
 }

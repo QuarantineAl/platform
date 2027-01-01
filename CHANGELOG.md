@@ -5,6 +5,33 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.39.0
+
+### Added
+
+- A new server can be connected to GitHub from the panel, without a deploy key
+  or a personal token: it gets an app of its own, which can only read the
+  platform repository and register the server's runners. Then the server's own
+  files are saved there. It is not open yet: see
+  [Connect GitHub](docs/site/cli/setup.md#connect-github).
+- `quarantine change allow|prepare|write first-save panel`, which the panel's
+  workflow runs for that.
+
+### Changed
+
+- `install.sh --setup` writes the output of Docker's installer to
+  `/opt/quarantine/setup.log` instead of the terminal.
+- The `panel` and `panel-agent` apps run 0.10.0 unless your manifest names
+  another version.
+
+### Fixed
+
+Nothing.
+
+### Do this by hand
+
+Nothing.
+
 ## 1.38.0
 
 ### Added

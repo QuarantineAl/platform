@@ -83,6 +83,19 @@ host ubuntu 24.04 1900000; run --setup; assert_eq "1 0" "$rc $(grep -c '^deps' <
 host ubuntu 24.04 8000000; TTY_FILE=/no/such/tty run --setup; assert_eq "1 0" "$rc $(grep -c '^deps' <<< "$out")" "no terminal"
 FAKE_UID=1000 run --setup; assert_eq 1 "$rc" "not root"
 
+# Docker's own installer prints pages of text. In setup they go to the log.
+docker_says() { # <--setup or ""> <script>
+  QUARANTINE_ROOT="$(mktemp -d "$base/srv.XXXXXX")"; rc=0
+  says="$2"
+  out="$( (source "$root/install.sh"; SETUP="$1"; curl() { echo "$says"; }; install_docker) 2>&1)" || rc=$?
+}
+docker_says 1 'echo pages of text'
+assert_eq "0 pages of text" "$rc $(cat "$QUARANTINE_ROOT/setup.log")" "in the log"
+assert_eq 0 "$(grep -c pages <<< "$out")" "and not in the terminal"
+docker_says 1 'echo no space left >&2; exit 3'
+assert_eq 1 "$rc" "it failed"; assert_contains "$out" "no space left" "and the terminal says why"
+docker_says "" 'echo pages of text'; assert_contains "$out" "pages of text" "without --setup as before"
+
 # --- curl … | bash, in a real terminal ----------------------------------------
 # stdin is the script itself; the next command must not read the rest of it.
 if command -v python3 >/dev/null; then
