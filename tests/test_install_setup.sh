@@ -106,6 +106,21 @@ docker_says 1 'echo no space left >&2; exit 3'
 assert_eq 1 "$rc" "it failed"; assert_contains "$out" "no space left" "and the terminal says why"
 docker_says "" 'echo pages of text'; assert_contains "$out" "pages of text" "without --setup as before"
 
+# A new server is often still updating itself, and holds the lock of apt.
+apt_says() { # <how often it is locked> <what it says>
+  export LOCKS="$base/locks"; echo "$1" > "$LOCKS"; rc=0
+  cat > "$stubs/apt-get" <<A
+#!/usr/bin/env bash
+n="\$(cat "\$LOCKS")"; echo \$((n - 1)) > "\$LOCKS"
+(( n <= 0 )) || { echo "E: $2" >&2; exit 100; }
+A
+  out="$( (export PATH="$stubs:$PATH"; source "$root/install.sh"; sleep() { :; }; apt_update) 2>&1)" || rc=$?
+}
+apt_says 2 "Could not get lock /var/lib/apt/lists/lock. It is held by process 812 (apt-get)"
+assert_eq 0 "$rc" "waits for it: $out"; assert_contains "$out" "updating itself" "and says so"
+apt_says 999 "Could not get lock /var/lib/apt/lists/lock"; assert_eq 1 "$rc" "not for ever"
+apt_says 1 "The repository has no Release file"; assert_eq 1 "$rc" "something else"; assert_contains "$out" "no Release file" "is shown"
+
 # --- curl … | bash, in a real terminal ----------------------------------------
 # stdin is the script itself; the next command must not read the rest of it.
 if command -v python3 >/dev/null; then

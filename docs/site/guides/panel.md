@@ -151,7 +151,7 @@ The panel can't write to your repository. It starts a workflow there:
      change:
        permissions:
          contents: write
-       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.41.0
+       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.41.1
        with:
          environment: ${{ inputs.environment }}
          action: ${{ inputs.action }}

@@ -210,7 +210,7 @@ _step_key() {
   local file secret typed
   file="$(age_key_path "$env")"
   if [[ ! -s "$file" ]]; then
-    ( umask 077; mkdir -p "$QUARANTINE_KEYS_DIR" && age-keygen -o "${file}.new" 2>/dev/null && mv "${file}.new" "$file" ) \
+    ( umask 077; mkdir -p "$QUARANTINE_KEYS_DIR" && rm -f "${file}.new" && age-keygen -o "${file}.new" 2>/dev/null && mv "${file}.new" "$file" ) \
       || die "could not make the recovery key"
   fi
   secret="$(grep '^AGE-SECRET-KEY-' "$file")" || die "${file} holds no key"
@@ -228,8 +228,9 @@ _check_key_end() {
 }
 
 # _setup_run <what> <command...> — its output goes to setup.log; the terminal
-# shows what is being started, and the end of the log when it fails. Returns 4
-# when the command does: then an answer was wrong, and the caller asks again.
+# shows what is being started, and the end of the log when it fails. With
+# SETUP_ASKS=1 it returns 4 when the command does: then an answer was wrong,
+# and the caller asks again.
 _setup_run() {
   local what="$1" log rc=0
   shift
@@ -241,7 +242,7 @@ _setup_run() {
     _say " ✓ ${what}"
     return 0
   fi
-  (( rc != 4 )) || return 4
+  [[ "$rc" != 4 || -z "${SETUP_ASKS:-}" ]] || return 4
   _say " ✗ ${what}: it stopped. The last lines:"
   tail -n 12 "$log" | sed 's/^/   /' >&"$SETUP_OUT"
   die "see ${log}. When the reason is gone, run 'quarantine setup' again; it goes on here"
@@ -249,7 +250,7 @@ _setup_run() {
 _q() { "$BASH" "${QUARANTINE_HOME}/bin/quarantine" "$@"; }
 
 _step_files() {
-  local org dir new
+  local org dir new was="$domain"
   org="$(_setup_dir)/org" dir="$(_setup_dir)/org/environments/${env}"
   if [[ ! -e "$org" ]]; then
     new="$(mktemp -d "${org}.XXXXXX")" || die "could not write to $(_setup_dir)"
@@ -263,6 +264,7 @@ _step_files() {
   if [[ ! -f "${dir}/secrets.sops.yaml" ]]; then
     [[ -f "${dir}/manifest.yaml" ]] || rm -rf "$dir" # stopped while it was being made
     [[ -n "$CF_TOKEN" ]] || _setup_token
+    [[ "$domain" == "$was" ]] || _step_dns # another one was typed there
   fi
   _setup_run "Files" _setup_init "$org" "$dir"
 }
@@ -310,7 +312,7 @@ _setup_join_other() {
     while :; do
       setup_ask code "Join code:" _check_code
       rc=0
-      _setup_run "Panel" _setup_join_with "$code" || rc=$?
+      SETUP_ASKS=1 _setup_run "Panel" _setup_join_with "$code" || rc=$?
       (( rc != 0 )) || break
       _say " ✗ the code is wrong, used or expired. Make a new one on ${join}/servers"
     done
@@ -388,7 +390,13 @@ cmd_setup() {
   if [[ -n "$(setup_get step)" ]]; then
     [[ -z "$env" || "$env" == "$(setup_get env)" ]] || die "setup began with --env $(setup_get env); go on without --env"
     [[ -z "$join" || "$join" == "$(setup_get panel)" ]] || die "setup began without --join ${join}; go on with: quarantine setup"
-    env="$(setup_get env)" domain="$(setup_get domain)" join="$(setup_get panel)"
+    at="$(setup_get domain)"
+    if [[ -z "$domain" ]]; then domain="$at"
+    elif [[ "$domain" != "$at" ]]; then
+      ! _setup_is_done dns || die "setup began with --domain ${at}, and its DNS records are there; go on with: quarantine setup"
+      setup_put domain "$domain"
+    fi
+    env="$(setup_get env)" join="$(setup_get panel)"
     _say " Going on where it stopped."
   fi
   env="${env:-${join:+dev}}" env="${env:-prod}"

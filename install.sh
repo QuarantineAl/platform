@@ -202,6 +202,19 @@ install_docker() {
   fi
 }
 
+# apt_update — a new server is often still updating itself, and holds apt's
+# lock for some minutes. Waits up to five.
+apt_update() {
+  local out waited=0
+  until out="$(apt-get update -qq 2>&1)"; do
+    [[ "$out" == *"ould not get lock"* || "$out" == *"nable to lock"* ]] || die "apt-get update failed: ${out}"
+    (( waited < 300 )) || die "another program still uses apt. Try again in a few minutes: ${out}"
+    (( waited > 0 )) || log "the server is still updating itself; waiting for that"
+    sleep 10
+    waited=$((waited + 10))
+  done
+}
+
 # install_deps — Docker, git, curl, age, sops, yq; checks flock.
 install_deps() {
   case "$(uname -m)" in
@@ -211,13 +224,13 @@ install_deps() {
   esac
 
   log "updating apt package index"
-  apt-get update -qq
+  apt_update
 
   log "installing base packages: git curl age ca-certificates wireguard-tools qrencode"
-  apt-get install -y -qq git curl age ca-certificates wireguard-tools qrencode >/dev/null
+  apt-get -o DPkg::Lock::Timeout=300 install -y -qq git curl age ca-certificates wireguard-tools qrencode >/dev/null
   if [[ -n "$QUARANTINE_DEPLOY_KEY" ]] && ! command -v ssh >/dev/null 2>&1; then
     log "installing openssh-client (for the deploy key)"
-    apt-get install -y -qq openssh-client >/dev/null
+    apt-get -o DPkg::Lock::Timeout=300 install -y -qq openssh-client >/dev/null
   fi
 
   # Cap container logs at 5 files of 20 MB each. Without this Docker keeps every

@@ -16,7 +16,7 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$fakes/flock"
 cat > "$fakes/docker" <<'F'
 #!/usr/bin/env bash
 echo "docker $*" >> "$CALLS"
-[[ "$*" != "exec quarantine-panel"* ]] || echo ABCD-EFGH-JKLM-NPQR
+[[ "$*" != "exec quarantine-panel"* ]] || echo "${FAKE_CODE:-ABCD-EFGH-JKLM-NPQR}"
 F
 chmod +x "$fakes"/*
 
@@ -158,6 +158,19 @@ assert_eq 2 "$(wc -l < "$CF_RECORDS" | xargs)" "each record once"
 assert_eq "panel panel-agent" "$(yq '.apps[].name' "$org/environments/prod/manifest.yaml" | xargs)" "each app once"
 assert_eq 1 "$(grep -c PASSWORD_CHANGE "$org/environments/prod/settings.env")" "each setting once"
 
+# Killed while the key was being made.
+fresh; mkdir -p "$QUARANTINE_KEYS_DIR"; echo half > "$key.new"
+setup "${all[@]}"
+assert_eq "0 done" "$rc $(step)" "the key is made again: $out"
+
+# Its own panel refuses the code it gave: setup says so.
+fresh
+FAKE_CODE=WRNG-EFGH-JKLM-NPQR setup "${all[@]}"
+[[ "$rc" != 0 ]] || fail "went on without its panel"
+assert_contains "$screen$out" "run 'quarantine setup' again" "not without a word"
+setup
+assert_eq "0 done" "$rc $(step)" "and again: $out"
+
 # Stopped while the files were being written.
 fresh
 setup "${all[@]:0:4}" KEY6 >/dev/null
@@ -173,6 +186,14 @@ fresh
 setup "https://$d" nodots "$(tr a-z A-Z <<< "$d")" alice alice@$d wrong-token-0123456789abcdef "$GOOD_TOKEN" y KEY6
 assert_eq "0 done" "$rc $(step)" "asks again after each: $out"
 assert_eq "$d" "$(yq '.domain' "$QUARANTINE_CONFIG_FILE")" "capital letters don't matter"
+# Another domain after the records were added: they are added for it too.
+fresh
+setup "$d" alice@$d "$GOOD_TOKEN" y
+setup KEY6
+assert_eq key "$(step)" "stopped where the token is asked for again"
+setup "" "dev.$d" "$GOOD_TOKEN" y
+assert_eq "0 dev.$d" "$rc $(yq '.domain' "$QUARANTINE_CONFIG_FILE")" "another domain: $out"
+assert_contains "$(cat "$CF_RECORDS")" "\"name\":\"*.dev.$d\"" "its records are added"
 fresh
 setup other.example alice@$d "$GOOD_TOKEN" "" "$d" "$GOOD_TOKEN" y KEY6
 assert_contains "$screen" "other.example" "the token is for another domain"
@@ -241,6 +262,16 @@ SETUP_ARGS="" setup "$code"
 assert_eq "0 done" "$rc $(step)" "goes on: $out"
 assert_eq "$first" "$(cat "$key")" "the same key"
 assert_contains "$(cat "$CALLS")" "panel-join $up" "the same panel"
+
+# The address had a mistake, and the panel made a new command.
+fresh; key="$QUARANTINE_KEYS_DIR/age-dev.txt"
+SETUP_ARGS="--join $up --domain test.$d" setup alice@$d "$GOOD_TOKEN" n
+assert_eq ask "$(step)" "stopped before the records"
+SETUP_ARGS="--join $up --domain dev.$d" setup "$GOOD_TOKEN" y
+assert_eq "dns dev.$d" "$(step) $(yq -p json .domain "$state")" "takes the new one: $out"
+SETUP_ARGS="--join $up --domain other.$d" setup KEY6
+[[ "$rc" != 0 ]] || fail "ignored another --domain"
+assert_contains "$out" "setup began with --domain dev.$d" "says so, once there are records"
 
 # The panel can't be joined like this: said before anything is asked.
 local args

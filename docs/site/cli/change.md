@@ -34,7 +34,7 @@ use [`quarantine app`](app.md) and git.
 | `secret` | `{"key": "BILLING_PAYMENT_KEY", "sealed": "…"}`. `sealed` is encrypted with [age](https://age-encryption.org) for the server |
 | `secret-undo` | `{"key": "BILLING_PAYMENT_KEY", "change": "<id>"}`: the file from before that change |
 | `machine-add` | `{"name": "report-bot", "app": "billing", "role": "billing:access"}`: the machine user and its first role. `<app>` is the app that uses it, or `zitadel` for a program somewhere else |
-| `email` | `{"values": {"ZITADEL_SMTP_HOST": "smtp.example.com", …}, "sealed": "…"}`: all five settings and the password. `<app>` is `zitadel` |
+| `email` | `{"values": {"ZITADEL_SMTP_HOST": "smtp.example.com", …}, "sealed": "…"}`: all five settings and the password. `<app>` is `zitadel`. Only on a server made with [`quarantine setup`](setup.md), and only while it has no mail server |
 | `first-save` | nothing. Puts a new server's own files in git; `<app>` is `panel`. It comes after [connecting GitHub](setup.md#connect-github) |
 
 `--change-id` goes into the commit, so the panel can see which changes

@@ -62,7 +62,8 @@ cf_plan() {
 
 # cf_apply <zone> <domain> <ip> — adds the `new` names of the plan on stdin.
 # Adds nothing when one of them is `other`. With nothing to add it still
-# tries a record and removes it: the certificates need the same right.
+# tries a record and removes it: the certificates need the same right. It is
+# another one each time, or one that stayed behind would be refused.
 cf_apply() {
   local plan kind name added=0 reply id rc=0
   plan="$(cat)"
@@ -74,7 +75,7 @@ cf_apply() {
     added=1
   done <<< "$plan"
   if (( rc == 0 && ! added )); then
-    reply="$(_cf POST "/zones/$1/dns_records" "{\"type\":\"TXT\",\"name\":\"_quarantine-setup.$2\",\"content\":\"\\\"test\\\"\",\"ttl\":60}")" || rc=$?
+    reply="$(_cf POST "/zones/$1/dns_records" "{\"type\":\"TXT\",\"name\":\"_quarantine-setup.$2\",\"content\":\"\\\"test-${RANDOM}${RANDOM}\\\"\",\"ttl\":60}")" || rc=$?
     if (( rc == 0 )); then
       id="$(yq -p json '.result.id' <<< "$reply")"
       _cf DELETE "/zones/$1/dns_records/${id}" >/dev/null || warn "could not remove the test record _quarantine-setup.$2; you can delete it"
