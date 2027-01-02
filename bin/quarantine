@@ -65,6 +65,8 @@ source "${QUARANTINE_HOME}/lib/coreinstall.sh"
 source "${QUARANTINE_HOME}/lib/vpn.sh"
 # shellcheck source=../lib/status.sh
 source "${QUARANTINE_HOME}/lib/status.sh"
+# shellcheck source=../lib/restart.sh
+source "${QUARANTINE_HOME}/lib/restart.sh"
 # shellcheck source=../lib/panel.sh
 source "${QUARANTINE_HOME}/lib/panel.sh"
 # shellcheck source=../lib/orgtemplate.sh
@@ -1124,7 +1126,7 @@ component_services() {
   local env="$1" name="$2" manifest="${QUARANTINE_REPO}/environments/${1}/manifest.yaml" wanted path
   wanted="$(NAME="$name" yq '.components[] | select(.name == strenv(NAME)) | .wanted' "${QUARANTINE_CORE}/components.yaml")" || return 1
   if [[ -z "$wanted" ]]; then
-    [[ "$(NAME="$name" yq '[(.apps // [])[] | select(.name == strenv(NAME))] | length' "$manifest")" == 0 ]] || profile_services "$env" "$name"
+    [[ "$(NAME="$name" yq '[(.apps // [])[] | select(.name == strenv(NAME) and .stopped != true)] | length' "$manifest")" == 0 ]] || profile_services "$env" "$name"
   elif [[ "$wanted" == always || "$(KEY="$wanted" yq '.[strenv(KEY)]' "$manifest")" == true ]]; then
     NAME="$name" yq '.components[] | select(.name == strenv(NAME)) | .compose_paths[]' "${QUARANTINE_CORE}/components.yaml" \
       | while read -r path; do yq '.services | keys | .[]' "${QUARANTINE_CORE}/${path}"; done
@@ -1215,7 +1217,8 @@ restart_stale_configs() {
 # Provisions (db/oidc) and starts every app in the manifest, then stops
 # any catalog app that's running but no longer in the manifest — the
 # "app not in manifest is never started" contract also means "gets
-# stopped if it was started."
+# stopped if it was started." An app with `stopped: true` is treated like
+# one that is not in the manifest.
 reconcile_apps() {
   local org_root="$1" env="$2" manifest="$3" plaintext="$4"
   local count i app_name needs_db needs_oidc needs_bucket p
@@ -1229,12 +1232,13 @@ reconcile_apps() {
   local wants_bucket=false has_garage=false
   for (( i = 0; i < count; i++ )); do
     app_name="$(yq eval ".apps[$i].name" "$manifest")"
+    app_stopped "$manifest" "$app_name" && continue
     [[ "$app_name" == "garage" ]] && has_garage=true
     [[ "$(catalog_field "$app_name" needs_bucket)" == "true" ]] && wants_bucket=true
   done
   if [[ "$wants_bucket" == true ]]; then
     [[ "$has_garage" == true ]] \
-      || die "an app in environments/${env}/manifest.yaml has needs_bucket: true, but 'garage' is not in that manifest — run 'quarantine app add garage'"
+      || die "an app in environments/${env}/manifest.yaml has needs_bucket: true, but 'garage' is not on there — run 'quarantine app add garage' (or 'app start garage' if it is stopped)"
     log "starting garage (needed before provisioning buckets)"
     qcompose "$env" --profile garage up -d garage
     wait_healthy "quarantine-garage"
@@ -1243,6 +1247,7 @@ reconcile_apps() {
   for (( i = 0; i < count; i++ )); do
     app_name="$(yq eval ".apps[$i].name" "$manifest")"
     [[ -z "$app_name" || "$app_name" == "null" ]] && continue
+    app_stopped "$manifest" "$app_name" && continue
 
     needs_db="$(catalog_field "$app_name" needs_db)"
     needs_oidc="$(catalog_field "$app_name" needs_oidc)"
@@ -1353,7 +1358,9 @@ reconcile_apps() {
         && [[ -z "$running" ]]; then
         continue
       fi
-      log "stopping '${catalog_name}' (no longer in manifest): ${svc_list[*]}"
+      local reason="no longer in manifest"
+      app_stopped "$manifest" "$catalog_name" && reason="turned off in the manifest"
+      log "stopping '${catalog_name}' (${reason}): ${svc_list[*]}"
       # Explicit service names, not just --profile: `docker compose
       # --profile X stop` with NO service arguments resolves its scope as
       # "every unprofiled always-on service PLUS profile X's services" —
@@ -1477,6 +1484,7 @@ _app_add_to_manifest() {
       log "'${app_name}' already in manifest — updated version to ${version}"
     else
       log "'${app_name}' already in manifest — no change"
+      ! app_stopped "$manifest" "$app_name" || log "it is turned off; 'quarantine app start ${app_name}' turns it on"
     fi
     return 0
   fi
@@ -1521,6 +1529,37 @@ cmd_app_remove() {
   yq eval -i "del(.apps[] | select(.name == \"${app_name}\"))" "$manifest"
   log "removed '${app_name}' from environments/${QUARANTINE_ENV}/manifest.yaml — run 'quarantine start' to stop it"
   log "remember to git add/commit/push environments/${QUARANTINE_ENV}/manifest.yaml"
+}
+
+# cmd_app_stopped <stop|start> <name> — writes or removes `stopped: true`. The
+# entry stays: an app's next deploy would add a missing one again, and run it.
+cmd_app_stopped() {
+  local action="$1" name="${2:-}" manifest
+  load_config
+  [[ $# -eq 2 ]] || die "usage: quarantine app ${action} <name>"
+  acquire_lock "$QUARANTINE_REPO" "$QUARANTINE_ENV"
+  manifest="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml"
+  _require_catalog_app "$name"
+  [[ "$(NAME="$name" yq '[(.apps // [])[] | select(.name == strenv(NAME))] | length' "$manifest")" != 0 ]] \
+    || die "'${name}' is not in the manifest, so it does not run here"
+  _app_set_stopped "$action" "$name" "$manifest" || die "could not change ${manifest}"
+  log "'${name}' is turned $([[ "$action" == stop ]] && echo off || echo on) in environments/${QUARANTINE_ENV}/manifest.yaml — run 'quarantine start' to apply"
+  log "remember to git add/commit/push environments/${QUARANTINE_ENV}/manifest.yaml"
+}
+
+cmd_app_restart() {
+  local out status=0
+  load_config
+  [[ $# -eq 1 ]] || die "usage: quarantine app restart <name>"
+  out="$(app_restart "$1")" || status=$?
+  [[ "$status" != 0 ]] || { log "restarted $1"; return 0; }
+  case "$out" in
+    *locked*) die "'$1' is not an app here, or it is part of the platform" ;;
+    *changed*) die "'$1' is off" ;;
+    *busy*) die "a deploy or another quarantine command is running; try again when it is done" ;;
+    *no_containers*) die "'$1' has no containers here; run 'quarantine start'" ;;
+    *) die "could not restart '$1'" ;;
+  esac
 }
 
 # ---------------------------------------------------------------------------
@@ -1585,6 +1624,9 @@ workflow does that).
   --health-url  then wait for this URL to answer
   --tenants     then run the org's 'tenant upgrade-all <sha>'
                 (extensions/commands/tenant.sh), when it has one
+
+An app that is turned off (`stopped: true` in the manifest) is not started,
+and that is no error. 'quarantine app start' runs its newest build later.
 EOF
 }
 
@@ -1634,17 +1676,39 @@ cmd_app_deploy() {
     fi
   )
 
-  (
-    # The exact build, not the moving <env> tag: that one may already
-    # point at a newer build by now.
-    export "$(_app_version_var "$app_name")=${ref}"
-    log "starting ${app_name} at ${ref}"
-    # Only this app's file, in the environment's own project: nothing else
-    # (Traefik, Postgres, the runner running this job) is recreated.
-    qcompose_scoped "quarantine-${env}" "$env" "${files[@]}" --profile "$app_name" "${up[@]}"
-  )
+  # Turned off: it stays off. The build has the tag <env> already, so turning
+  # the app on runs the newest one.
+  local manifest="${org}/environments/${env}/manifest.yaml" stopped=false up_status=0
+  ! app_stopped "$manifest" "$app_name" || stopped=true
 
-  [[ -z "$health_url" ]] || _wait_for_url "$health_url"
+  if [[ "$stopped" == false ]]; then
+    (
+      # Nobody restarts the app meanwhile.
+      exec {app_lock}>"$(app_lock_file "$org" "$env" "$app_name")" || exit 1
+      flock -w 180 "$app_lock" || die "'${app_name}' is being restarted for too long; try again"
+      # The exact build, not the moving <env> tag: that one may already
+      # point at a newer build by now.
+      export "$(_app_version_var "$app_name")=${ref}"
+      log "starting ${app_name} at ${ref}"
+      # Only this app's file, in the environment's own project: nothing else
+      # (Traefik, Postgres, the runner running this job) is recreated.
+      qcompose_scoped "quarantine-${env}" "$env" "${files[@]}" --profile "$app_name" "${up[@]}"
+    ) || up_status=$?
+    # Someone may have turned it off while its containers started.
+    if app_stopped "$manifest" "$app_name"; then
+      stopped=true
+      qcompose_scoped "quarantine-${env}" "$env" "${files[@]}" --profile "$app_name" stop
+    elif [[ "$up_status" != 0 ]]; then
+      return "$up_status"
+    fi
+  fi
+  if [[ "$stopped" == true ]]; then
+    log "${app_name} is turned off, so this build does not run. It runs when someone turns the app on."
+    # The workflow makes no release then.
+    [[ -z "${GITHUB_OUTPUT:-}" ]] || echo "stopped=true" >> "$GITHUB_OUTPUT"
+  fi
+
+  [[ "$stopped" == true || -z "$health_url" ]] || _wait_for_url "$health_url"
 
   if [[ "$tenants" == true ]]; then
     local ext
@@ -3385,6 +3449,9 @@ Commands:
   app add <name> [--version V]
                           Add an app from the catalog to this environment.
   app remove <name>       Remove an app from this environment's manifest.
+  app stop|start <name>   Turn an app off or on in the manifest. Its deploys
+                          don't start it while it is off.
+  app restart <name>      Restart an app's containers now, as they are.
   app deploy <name> --ref <sha> [--wait] [--health-url URL] [--tenants]
                           Start a new build of one app (image tag <sha>)
                           and nothing else. Used by the deploy-app
@@ -3621,6 +3688,8 @@ main() {
         add) cmd_app_add "$@" ;;
         deploy) cmd_app_deploy "$@" ;;
         remove) cmd_app_remove "$@" ;;
+        stop|start) cmd_app_stopped "$subcmd" "$@" ;;
+        restart) cmd_app_restart "$@" ;;
         add-redirect) cmd_app_add_redirect "$@" ;;
         remove-redirect) cmd_app_remove_redirect "$@" ;;
         list-redirects) cmd_app_list_redirects "$@" ;;

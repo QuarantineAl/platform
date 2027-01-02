@@ -113,7 +113,8 @@ assemble_compose() {
   local catalog app_list all_apps
   catalog="$(catalog_file "$core_root" "$org_root")" || exit 1
   all_apps="$(yq '.apps[].name' "$catalog")" || die "failed to read the catalog — check for syntax errors"
-  app_list="$(yq '(.apps // [])[].name' "$manifest")" || die "failed to read ${manifest} — check for syntax errors"
+  # Not one that is turned off: a service without a profile would run.
+  app_list="$(yq '(.apps // [])[] | select(.stopped != true) | .name' "$manifest")" || die "failed to read ${manifest} — check for syntax errors"
   local -a app_names=() app_files=()
   local app file
   while IFS= read -r app; do

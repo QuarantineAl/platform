@@ -39,6 +39,10 @@ quarantine app deploy billing --ref 0123456789abcdef0123456789abcdef01234567 --w
    warns if you do not. This is opt-in, for organizations that run
    tenants of an app.
 
+An app that is [turned off](app.md#app-stop--app-start) stays off: the command
+says so, starts nothing, doesn't wait, and ends well. Its tenants are still
+upgraded, and `create_release` makes no release. Turning it on later runs its newest build.
+
 The environment lock is held only for step 2, so a slow image pull does
 not block another app's deploy.
 
@@ -66,7 +70,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: QuarantineAl/platform/.github/workflows/deploy-app.yml@v1.41.2
+    uses: QuarantineAl/platform/.github/workflows/deploy-app.yml@v1.42.0
     with:
       app: billing
       environment: dev

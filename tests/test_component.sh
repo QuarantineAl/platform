@@ -46,6 +46,9 @@ done
 # What a deploy waits for after a change.
 printf 'apps:\n  - name: kuma\nobservability: false\n' > "$manifest"
 assert_eq "kuma" "$(component_services dev kuma)" "an app: its profile"
+yq -i '.apps[0].stopped = true' "$manifest"
+assert_eq "" "$(component_services dev kuma)" "an app that is stopped: nothing"
+yq -i 'del(.apps[0].stopped)' "$manifest"
 assert_eq "postgres" "$(component_services dev postgres)" "always on: its file"
 assert_eq "" "$(component_services dev signoz)" "off: nothing"
 assert_eq "" "$(component_services dev n8n)" "an app that is off: nothing"

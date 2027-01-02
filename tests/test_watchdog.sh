@@ -63,3 +63,16 @@ assert_eq pinned "$(run_unit)" "pinned layout: the unit runs core/current's watc
 rm -rf "$srv"
 out="$(run_unit)" && fail "the unit fails when there is no watchdog.sh"
 assert_contains "$out" "no watchdog.sh" "the unit says what is missing"
+
+# An app that is turned off is not missing.
+cat > "$fakes/docker" <<'FAKE'
+#!/usr/bin/env bash
+echo "$*" >> "$DOCKER_LOG"
+if [[ "$*" == *"config --services"* ]]; then
+  for app in shop wiki; do [[ "$*" != *"--profile $app "* ]] || echo "$app"; done
+fi
+FAKE
+printf 'apps:\n  - {name: shop, stopped: true}\n  - {name: wiki}\n' > "$org/environments/dev/manifest.yaml"
+: > "$DOCKER_LOG"
+out="$(bash "$core/infra/ci/github-runner/watchdog.sh" 2>&1)" || fail "watchdog with a stopped app fails: $out"
+assert_contains "$out" "missing container(s) for: wiki " "only the app that is on is brought back"

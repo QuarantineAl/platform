@@ -35,6 +35,8 @@ if [[ "$1 $2" == "compose ls" ]]; then printf '%s\n' "${COMPOSE_LS:-[]}"; exit 0
 if [[ -n "${LOCK_FILE:-}" && -f "$LOCK_FILE" ]] && ! flock -n "$LOCK_FILE" true; then
   echo "LOCK HELD during docker $*" >> "$STUB_LOG"
 fi
+if [[ -n "${APP_LOCK:-}" ]] && ! flock -n "$APP_LOCK" true; then echo "APP LOCK HELD" >> "$STUB_LOG"; fi
+if [[ -n "${STOP_DURING_UP:-}" && "$*" == *" up -d"* ]]; then yq -i '.apps[0].stopped = true' "$STOP_DURING_UP"; fi
 echo "DB=${DATABASE_NAME_SHOP_DB:-} PREVIEW=${QUARANTINE_PREVIEW:-} SUBDOMAIN=${SUBDOMAIN:-} SHOP_VERSION=${SHOP_VERSION:-} SHOP_ID_VERSION=${SHOP_ID_VERSION:-} S3_KEY=${RCLONE_S3_ACCESS_KEY_ID:-}:${RCLONE_S3_SECRET_ACCESS_KEY:-} | $*" >> "$STUB_LOG"
 EOF
 cat > "$stubs/sops" <<'EOF'
@@ -159,6 +161,29 @@ reset_logs
 "$q" app deploy shop --ref "$sha" --wait >/dev/null 2>&1 || fail "app deploy --wait fails"
 assert_contains "$(cat "$STUB_LOG")" "up -d --wait --wait-timeout 180" "--wait is passed to compose"
 
+# An app that is turned off stays off: its new build is only kept for later.
+printf 'apps:\n  - name: shop\n    version: dev\n    stopped: true\n' > "$manifest"
+before="$(cat "$manifest")"
+reset_logs
+out="$(QUARANTINE_HEALTH_TRIES=1 QUARANTINE_HEALTH_INTERVAL=0 "$q" app deploy shop --ref "$sha" --wait --health-url http://127.0.0.1:1/ 2>&1)" || fail "a deploy of a stopped app must succeed: $out"
+assert_eq "" "$(cat "$STUB_LOG")" "a stopped app is not started, and nothing is waited for"
+assert_contains "$out" "shop is turned off" "says so"
+assert_eq "$before" "$(cat "$manifest")" "and it stays turned off"
+printf 'apps:\n  - name: shop\n    version: dev\n' > "$manifest"
+
+# Someone turns it off while its containers start: it must not stay half on.
+reset_logs
+out="$(STOP_DURING_UP="$manifest" GITHUB_OUTPUT="$base/outputs" "$q" app deploy shop --ref "$sha" 2>&1)" || fail "turned off during the deploy: $out"
+assert_contains "$(tail -n 1 "$STUB_LOG")" "--profile shop stop" "what just started is stopped again"
+assert_contains "$out" "shop is turned off" "says so"
+assert_eq "stopped=true" "$(cat "$base/outputs")" "the workflow hears it, and makes no release"
+printf 'apps:\n  - name: shop\n    version: dev\n' > "$manifest"
+
+# A restart leaves an app alone while its deploy starts it.
+reset_logs
+APP_LOCK="$org/.quarantine-locks/dev-app-shop.lock" "$q" app deploy shop --ref "$sha" >/dev/null 2>&1 || fail "app deploy fails"
+assert_contains "$(cat "$STUB_LOG")" "APP LOCK HELD" "the app's own lock is held while compose runs"
+
 # Bad input is refused before anything runs.
 reset_logs
 assert_fails "a short --ref is refused" "$q" app deploy shop --ref abc123
@@ -192,6 +217,11 @@ printf 'echo "tenant $* $QUARANTINE_ENV" >> "$STUB_LOG"\n' > "$org/extensions/co
 reset_logs
 "$q" app deploy shop --ref "$sha" --tenants >/dev/null 2>&1 || fail "app deploy --tenants fails"
 assert_eq "tenant upgrade-all $sha dev" "$(tail -n 1 "$STUB_LOG")" "tenants are upgraded to --ref, last"
+yq -i '(.apps[] | select(.name == "shop") | .stopped) = true' "$manifest"
+reset_logs
+"$q" app deploy shop --ref "$sha" --tenants >/dev/null 2>&1 || fail "app deploy --tenants of a stopped app fails"
+assert_eq "tenant upgrade-all $sha dev" "$(cat "$STUB_LOG")" "tenants are installs of their own: upgraded also while the app is off"
+yq -i 'del(.apps[].stopped)' "$manifest"
 reset_logs
 "$q" app deploy shop --ref "$sha" >/dev/null 2>&1 || fail "app deploy fails"
 [[ "$(cat "$STUB_LOG")" != *tenant* ]] || fail "tenants are left alone without --tenants"

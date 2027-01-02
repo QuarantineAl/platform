@@ -39,7 +39,8 @@ _status_containers() {
 # (the platform needs it), platform (part of it), own (the organization's own
 # app; its own deploys add it), bucket (an app keeps files in it, so it can't
 # be turned off), or nothing. status_json adds install: the VPN, on a server
-# where it was never installed.
+# where it was never installed. `stopped`: turned off, and its entry stays in
+# the manifest (`stopped: true`); `wanted` is false then.
 _status_components() {
   local manifest="$1" org_apps='[]' disabled='[]' org_catalog settings catalog defaults
   org_catalog="$(catalog_org_path "$QUARANTINE_REPO")"
@@ -83,7 +84,7 @@ _status_components() {
         "title": ([(.title // "" | tostring), (.name | sub("-", " ") | (match("^.").string | upcase) + sub("^.", ""))] | map(select(. != "")) | .[0]),
         "summary": (.summary // "" | tostring),
         "category": (.category // ({"true": "apps", "false": "tools"} | .[$is_org | tostring])),
-        "wanted": ($entry | length > 0), "always_on": false, "settings": ((.settings // []) | length > 0),
+        "wanted": ([$entry[] | select(.stopped != true)] | length > 0), "stopped": ([$entry[] | select(.stopped == true)] | length > 0), "always_on": false, "settings": ((.settings // []) | length > 0),
         "lock": (([$is_org] | map(select(.)) | map("own"))
           + ([$a.name] | map(select(. == "panel" or . == "panel-agent")) | map("platform"))
           + ([$a.name] | map(select(. == "garage" and $bucket_used)) | map("bucket")) | join("")),
@@ -225,7 +226,7 @@ status_json() {
        "changes": (strenv(CHANGES) | @jsond), "access": strenv(ACCESS), "operations": (strenv(OPERATIONS) | @jsond), "host": (strenv(HOST) | @jsond),
        "components": [(strenv(COMPONENTS) | @jsond)[] | . as $c | {
          "name": .name, "title": .title, "summary": .summary, "category": .category,
-         "wanted": .wanted, "always_on": .always_on, "version": .version,
+         "wanted": .wanted, "stopped": (.stopped // false), "always_on": .always_on, "version": .version,
          "lock": ([$c.lock, ([$c] | map(select(.name == "vpn" and .wanted == false and strenv(INSTALLED) != "true")) | map("install") | .[])] | join("")), "default_version": .default_version, "start_note": .start_note, "memory": .memory, "settings": .settings,
          "url": ((select(.subdomain != "") | "https://" + .subdomain + "." + strenv(DOMAIN)) // ""),
          "needs": .needs, "services": ($expected[$c.name] // []),

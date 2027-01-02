@@ -521,6 +521,27 @@ confirm_typed() {
   [[ "$input" == "$expected" ]]
 }
 
+# app_stopped <manifest> <app> — the manifest has the app with `stopped: true`:
+# it is turned off, and its deploys don't start it.
+app_stopped() {
+  local n
+  n="$(NAME="$2" yq '[(.apps // [])[] | select(.name == strenv(NAME) and .stopped == true)] | length' "$1")" || die "failed to read $1"
+  [[ "$n" != 0 ]]
+}
+
+# app_lock_file <org_root> <env> <app> — held while the app's containers
+# start or restart. Not the environment's lock: that may take long.
+app_lock_file() { echo "$1/.quarantine-locks/$2-app-$3.lock"; }
+
+# _app_set_stopped <stop|start> <app> <manifest>
+_app_set_stopped() {
+  if [[ "$1" == stop ]]; then
+    NAME="$2" yq -i '(.apps[] | select(.name == strenv(NAME)) | .stopped) = true' "$3"
+  else
+    NAME="$2" yq -i 'del(.apps[] | select(.name == strenv(NAME)) | .stopped)' "$3"
+  fi
+}
+
 # urlencode <value> — percent-encodes for safe embedding in one URI
 # component (e.g. a Postgres DSN's password segment). gen_password()'s own
 # output never needs this (plain alphanumeric), but a restore-flow secrets

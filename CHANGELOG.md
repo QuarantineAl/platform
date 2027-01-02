@@ -5,6 +5,27 @@ hand" part of every release between your version and the one you take; see
 [Take a platform update](docs/site/guides/organizations/upgrade.md).
 Maintainers: [docs/releasing.md](docs/releasing.md).
 
+## 1.42.0
+
+### Added
+
+- Turn your own apps off and on, on the panel or with `quarantine app stop` and
+  `app start`. The app stays in the manifest with `stopped: true`. Its deploys
+  still build the new version, but don't start it. See
+  [app stop](docs/site/cli/app.md#app-stop--app-start).
+- Restart an app as it is, on the panel or with `quarantine app restart`.
+
+### Changed
+
+- To turn something off on prod from the panel, type its name instead of `prod`.
+- The `panel` and `panel-agent` apps run 0.13.0 unless your manifest names
+  another version.
+
+### Do this by hand
+
+- To turn apps off and on from the panel, take the new release in your
+  `change.yml` too.
+
 ## 1.41.2
 
 ### Changed

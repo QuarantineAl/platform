@@ -55,7 +55,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: QuarantineAl/platform/.github/workflows/deploy-app.yml@v1.41.2
+    uses: QuarantineAl/platform/.github/workflows/deploy-app.yml@v1.42.0
     with:
       app: billing
       environment: prod
