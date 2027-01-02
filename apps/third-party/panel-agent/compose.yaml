@@ -16,7 +16,7 @@
 
 services:
   panel-agent:
-    image: ghcr.io/quarantineal/panel:${PANEL_AGENT_VERSION:-0.12.2}
+    image: ghcr.io/quarantineal/panel:${PANEL_AGENT_VERSION:-0.13.0}
     container_name: quarantine-panel-agent
     restart: unless-stopped
     profiles: [panel-agent]

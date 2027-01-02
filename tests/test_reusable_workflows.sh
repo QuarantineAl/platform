@@ -172,3 +172,7 @@ for f in "$change" "$wf/save-secrets.yml"; do
   assert_contains "$(get_release "$f" $'core:\n  version: 1.2.3\n  source: https://example.test/x.git\n  commit: '"$sha")" "https://example.test/x.git v1.2.3" "$name: core.source wins"
   assert_contains "$(get_release "$f" $'core:\n  version: 1.2.3\n  commit: other' || true)" "not the commit" "$name: another commit is refused"
 done
+
+# A release means "this is what the server runs": none for an app that is off.
+assert_eq '${{ steps.deploy.outputs.stopped }}' "$(yq '.jobs.deploy.outputs.stopped' "$wf/deploy-app.yml")" "deploy-app says whether the app is off"
+assert_contains "$(yq '.jobs.release.if' "$wf/deploy-app.yml")" "needs.deploy.outputs.stopped != 'true'" "and then makes no release"

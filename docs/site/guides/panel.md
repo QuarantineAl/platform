@@ -83,6 +83,16 @@ page follows the change step by step, and when it fails it shows why, with
 **Undo** and **Try again**. A change also fails when the app does not stay up.
 Turning off keeps the data.
 
+**Your own apps** can be turned off and on too, once they were deployed there.
+Their version comes from their own deploys. While an app is off, its deploys
+still build the new version, but don't start it. Turning it on runs the newest
+one.
+
+**Restart** restarts an app as it is, in a few seconds. It doesn't go through
+git, needs no GitHub connection, and is in the history like every change. The
+parts that everything depends on, such as Postgres and Traefik, can't be
+restarted from the page.
+
 You can also switch SigNoz and the VPN:
 
 - **SigNoz** needs about 1.2 GB of memory. The page shows how much the server
@@ -151,7 +161,7 @@ The panel can't write to your repository. It starts a workflow there:
      change:
        permissions:
          contents: write
-       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.41.2
+       uses: QuarantineAl/platform/.github/workflows/change-component.yml@v1.42.0
        with:
          environment: ${{ inputs.environment }}
          action: ${{ inputs.action }}
@@ -178,10 +188,10 @@ Think before you do the last step on prod. Whoever breaks into the panel could
 then turn apps off there, and deploy what is already merged.
 
 On prod the page first lists everything that is merged and not deployed there,
-because it goes along, and you type `prod` to start.
+because it goes along, and you type `prod` to start. To turn something off or
+restart it there, you type its name.
 
-These stay on the command line: your own apps, whose own deploys set their
-version; the runner; and the panel itself.
+These stay on the command line: the runner and the panel itself.
 
 Each change uses one or two of your GitHub minutes, or none if you let
 [your own servers](#write-to-git-from-your-own-servers) do it. If your `main` branch is

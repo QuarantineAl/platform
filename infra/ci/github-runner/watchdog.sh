@@ -95,6 +95,7 @@ app_count="$(yq eval '.apps | length' "$manifest")"
 for (( i = 0; i < app_count; i++ )); do
   app_name="$(yq eval ".apps[$i].name" "$manifest")"
   [[ -z "$app_name" || "$app_name" == "null" ]] && continue
+  app_stopped "$manifest" "$app_name" && continue
   add_profile "$app_name"
 done
 

@@ -54,8 +54,8 @@ _CHANGE_NEW=app.sops.env
 _CHANGE_MACHINE_RE='^[a-z][a-z0-9-]{0,62}$'
 
 # change_lock <app> — why a panel may not change it: always (the platform
-# needs it), platform (part of it), own (the organization's own app, which
-# its own deploys add), bucket (an app keeps files in it: can't be turned
+# needs it), platform (part of it), own (the organization's own app: only off
+# and on again, its own deploys do the rest), bucket (an app keeps files in it: can't be turned
 # off), or nothing.
 change_lock() {
   local manifest="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml" components
@@ -107,10 +107,20 @@ _change_valid() {
   case "$lock" in
     "") ;;
     bucket) [[ "$1" != off ]] || die "'$2' can't be turned off: an app keeps files in it" ;;
-    own) die "'$2' is your own app: its own deploys turn it on and set its version" ;;
+    own) _change_own_valid "$1" "$2" "$3" ;;
     *) die "'$2' is part of the platform and can't be changed from a panel" ;;
   esac
   [[ -z "$(_change_switch "$2")" || ( "$1" != version && -z "$3" ) ]] || die "'$2' has no version of its own"
+}
+
+# _change_own_valid <action> <app> <version> — an organization's own app can go
+# off and on again. Everything else about it is its own deploys' business.
+_change_own_valid() {
+  local manifest="${QUARANTINE_REPO}/environments/${QUARANTINE_ENV}/manifest.yaml"
+  [[ "$1" != version ]] || die "'$2' is your own app: its own deploys set its version"
+  _change_is_on "$2" "$manifest" || die "'$2' is not on here. It is your own app: its first deploy turns it on"
+  [[ -z "$3" || "$3" == "$(NAME="$2" yq '.apps[] | select(.name == strenv(NAME)) | .version' "$manifest")" ]] \
+    || die "'$2' is your own app: its own deploys set its version"
 }
 
 # _change_set_valid <app> <data> — every value must be for a setting that this
@@ -389,9 +399,16 @@ _change_edit() {
     KEY="$key" ON="$([[ "$1" == on ]] && echo true || echo false)" yq -i '.[strenv(KEY)] = env(ON)' "$4"
     return
   fi
+  # An own app's entry stays, or its next deploy would turn it on again. Its
+  # version is not this change's business.
+  if [[ "$(change_lock "$2")" == own ]]; then
+    _app_set_stopped "$([[ "$1" == off ]] && echo stop || echo start)" "$2" "$4"
+    return
+  fi
   case "$1" in
     off) NAME="$2" yq -i 'del(.apps[] | select(.name == strenv(NAME)))' "$4" ;;
     *)
+      [[ "$1" != on ]] || _app_set_stopped start "$2" "$4" || return 1
       if ! _change_is_on "$2" "$4"; then
         [[ "$1" == on ]] || die "'$2' is off; turn it on first"
         NAME="$2" yq -i '.apps += [{"name": strenv(NAME)}]' "$4" || return 1
@@ -486,7 +503,7 @@ change_write() {
     _change_valid "$action" "$app" "$version" "$data"
     if [[ "$action" == on || "$action" == version ]] && [[ -z "$(_change_switch "$app")" ]]; then
       needs="$(APP="$app" yq '.apps[] | select(.name == strenv(APP)) | .needs_bucket // false' "$(catalog_file "$QUARANTINE_CORE" "$QUARANTINE_REPO")")"
-      [[ "$needs" != true ]] || _change_is_on garage "${QUARANTINE_REPO}/${file}" \
+      [[ "$needs" != true ]] || { _change_is_on garage "${QUARANTINE_REPO}/${file}" && ! app_stopped "${QUARANTINE_REPO}/${file}" garage; } \
         || die "'${app}' keeps files, so it needs Garage: turn that on first"
       # Without its line there, it would run nothing, and say nothing.
       compose="${QUARANTINE_REPO}/environments/${env}/compose.yaml"
@@ -537,7 +554,7 @@ change_write() {
       return 0
     fi
     if (( try == 1 )); then
-      if [[ -n "$version" ]]; then
+      if [[ -n "$version" && "$(change_lock "$app")" != own ]]; then
         image="$(_change_image "$app" "$version")" || exit 1
         docker manifest inspect "$image" >/dev/null 2>&1 || die "there is no image ${image}"
       fi

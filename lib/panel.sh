@@ -227,7 +227,7 @@ panel_list() {
 PANEL_API_MAX=65536
 # What this server can do for a panel; `quarantine status --json` reports it.
 PANEL_READS="status people.list people.apps signup.get deploy.pending settings.get machine.list setup.get"
-PANEL_CHANGES="person.add person.invite person.grant person.revoke person.remove signup.set machine.grant machine.revoke machine.remove github.create github.connect smtp.test backup.set"
+PANEL_CHANGES="person.add person.invite person.grant person.revoke person.remove signup.set machine.grant machine.revoke machine.remove github.create github.connect smtp.test backup.set app.restart"
 
 panel_operations() {
   LIST="${PANEL_READS} ${PANEL_CHANGES}" yq -n -o json -I0 'strenv(LIST) | split(" ")'
@@ -249,6 +249,7 @@ _panel_args_ok() {
   local expr
   case "$1" in
     people.apps|signup.get|deploy.pending|machine.list|setup.get) return 0 ;;
+    app.restart) expr='(length == 1) and (.app | (type == "!!str" and test("^[a-z][a-z0-9-]{0,62}$")))' ;;
     settings.get) expr='.app | (type == "!!str" and test("^[a-z][a-z0-9-]{0,62}$"))' ;;
     people.list) expr="(.group == \"team\" or .group == \"apps\") and (.search | (${text} and test(\"^.{0,100}\$\")))
       and (.offset | (type == \"!!int\" and . >= 0 and . <= 1000000)) and (.limit | (type == \"!!int\" and . >= 1 and . <= 50))" ;;
@@ -329,6 +330,14 @@ _panel_github_create() {
   fi
 }
 
+_panel_app_restart() {
+  local out status=0
+  out="$(app_restart "$(yq -p json '.args.app' <<<"$1")")" || status=$?
+  if [[ "$status" == 0 ]]; then printf '{"ok":true,"result":{}}'
+  elif [[ "$status" == 3 && "$out" =~ ^\{\"code\":\"([a-z_]+)\"\}$ ]]; then _panel_api_error "${BASH_REMATCH[1]}" "refused"
+  else _panel_api_error internal "it did not work; the server's journal says why"; fi
+}
+
 # _panel_job <name> [data] — starts it (lib/job.sh); setup.get says how it goes.
 _panel_job() {
   if job_start "$@"; then printf '{"ok":true,"result":{"job":"%s"}}' "$1"; else _panel_api_error busy "another job is running"; fi
@@ -388,6 +397,7 @@ _panel_change() {
       else reply="$(_panel_api_error already_connected "there is no new app to connect")"; fi ;;
     smtp.test) reply="$(_panel_ask smtp-test "$(yq -p json -o json -I0 '.args' <<<"$req")")" ;;
     backup.set) reply="$(_panel_backup_set "$req")" ;;
+    app.restart) reply="$(_panel_app_restart "$req")" ;;
     machine.*) reply="$(_panel_ask "$(case "$op" in *.grant) echo machine-role-add ;; *.revoke) echo machine-role-take ;; *) echo machine-drop ;; esac)" \
       "$(yq -p json -o json -I0 '.args' <<<"$req")")" ;;
   esac

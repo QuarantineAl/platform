@@ -94,6 +94,8 @@ jobs:
     runs-on: [self-hosted, "quarantine-${{ inputs.environment }}"]
     env:
       QUARANTINE_CONFIG_FILE: /opt/quarantine/quarantine.yaml
+    outputs:
+      stopped: ${{ steps.deploy.outputs.stopped }} # true: the app is turned off
     steps:
       - name: Check out the app
         uses: actions/checkout@v7
@@ -163,6 +165,7 @@ jobs:
       # the <ref> image, then the health check and tenants when asked.
       # See `quarantine app deploy --help`.
       - name: Deploy
+        id: deploy
         env:
           APP: ${{ inputs.app }}
           REF: ${{ inputs.ref }}
@@ -177,15 +180,15 @@ jobs:
           [[ "$TENANTS" != true ]] || extra+=(--tenants)
           "$Q" app deploy "$APP" --ref "$REF" "${extra[@]}"
 
-  # Only after a good deploy, so a release means "this is what the server
-  # runs". Tags are CalVer: v<YYYY.MM.DD>-<n>. Needs contents: write from
+  # Only after a good deploy of an app that is on, so a release means "this is
+  # what the server runs". Tags are CalVer: v<YYYY.MM.DD>-<n>. Needs contents: write from
   # the caller; a called workflow cannot ask for more than it was given.
   # On the server's own runner, like the deploy: it uses no Actions minutes,
   # so a billing problem at GitHub cannot leave a deploy without its release.
   release:
     timeout-minutes: 5
     needs: deploy
-    if: ${{ inputs.create_release }}
+    if: ${{ inputs.create_release && needs.deploy.outputs.stopped != 'true' }}
     runs-on: [self-hosted, "quarantine-${{ inputs.environment }}"]
     steps:
       - name: Tag the deployed commit and publish a release

@@ -1,13 +1,15 @@
 ---
 title: quarantine app
-description: Add and remove catalog apps, manage OIDC redirect URIs and project roles.
+description: Add, remove, stop, start and restart apps, manage OIDC redirect URIs and project roles.
 sidebar:
   order: 2
 ---
 
-`quarantine app` has two halves:
+`quarantine app` has three parts:
 
-- `add` / `remove` edit this environment's `manifest.yaml` (desired state).
+- `add`, `remove`, `stop` and `start` edit this environment's `manifest.yaml`
+  (desired state).
+- `restart` restarts an app's containers and changes no file.
 - `add-redirect`, `remove-redirect`, `list-redirects`, `add-role`,
   `list-roles` act on the app's Zitadel application and the app's own
   Zitadel project (named after the app unless its catalog entry sets
@@ -20,6 +22,8 @@ Run on the VM. Every command acts on the VM's own environment.
 |---|---|---|
 | `app add <name> [--version V]` | `manifest.yaml` | yes |
 | `app remove <name>` | `manifest.yaml` | yes |
+| `app stop <name>`, `app start <name>` | `manifest.yaml` | yes |
+| `app restart <name>` | nothing: restarts the containers | no, but refuses while something else has it |
 | `app deploy <name> --ref <sha>` | `manifest.yaml`, then starts the app at that build ([app deploy](app-deploy.md)) | only for the manifest edit |
 | `app add-redirect <name> <uri>` | Zitadel application | no (own per-application lock) |
 | `app remove-redirect <name> <uri>` | Zitadel application | no |
@@ -98,6 +102,57 @@ quarantine start
 ```
 
 If the app is not in the manifest: `'searxng' is not in the manifest — nothing to do`.
+
+## app stop / app start
+
+```text
+quarantine app stop <name>
+quarantine app start <name>
+```
+
+Turns an app off, and on again, without taking it out of the manifest. Use it
+for your own apps: the next deploy of an app that you *removed* adds it again.
+From platform 1.42.0.
+
+```bash title="On the VM"
+quarantine app stop billing
+quarantine start
+```
+
+`stop` writes one line into the app's entry, and `start` takes it away:
+
+```yaml title="environments/dev/manifest.yaml"
+apps:
+  - name: billing
+    version: dev
+    stopped: true
+```
+
+Like `add`, both only edit the file: commit it, then run `quarantine start` or
+deploy. While an app is stopped:
+
+- its data, secrets, roles and login stay;
+- its deploys still build the new version, but don't start it, and say so;
+- `app start` then runs the newest build.
+
+## app restart
+
+```text
+quarantine app restart <name>
+```
+
+Restarts the app's containers at once, with the version and settings they
+have. Nothing in git changes. From platform 1.42.0.
+
+| Error | Fix |
+|---|---|
+| `'postgres' is not an app here, or it is part of the platform` | Postgres, Zitadel, Traefik, the runner, the panel, SigNoz and the VPN can't be restarted this way |
+| `'billing' is off` | Turn it on first: `quarantine app start` |
+| `a deploy or another quarantine command is running; try again when it is done` | Wait for it |
+| `'billing' has no containers here; run 'quarantine start'` | Run that |
+
+A restart reads no new settings. After a change in `settings.env` or in a
+secret, run `quarantine start`.
 
 ## app add-redirect / app remove-redirect
 

@@ -76,7 +76,7 @@ test_status_wanted_and_real() {
   assert_eq '"dev"' "$(get "$out" .environment)" "environment"
   assert_eq '"example.test"' "$(get "$out" .domain)" "domain"
   assert_eq "\"$(head -n1 "$root/VERSION")\"" "$(get "$out" .core_version)" "core version"
-  assert_eq '["status","people.list","people.apps","signup.get","deploy.pending","settings.get","machine.list","setup.get","person.add","person.invite","person.grant","person.revoke","person.remove","signup.set","machine.grant","machine.revoke","machine.remove","github.create","github.connect","smtp.test","backup.set"]' "$(get "$out" .operations)" "operations"
+  assert_eq '["status","people.list","people.apps","signup.get","deploy.pending","settings.get","machine.list","setup.get","person.add","person.invite","person.grant","person.revoke","person.remove","signup.set","machine.grant","machine.revoke","machine.remove","github.create","github.connect","smtp.test","backup.set","app.restart"]' "$(get "$out" .operations)" "operations"
   assert_eq true "$(comp "$out" uptime-kuma .wanted)" "wanted"
   assert_eq '"2.1.4"' "$(comp "$out" uptime-kuma .version)" "version"
   assert_eq '"https://status.example.test"' "$(comp "$out" uptime-kuma .url)" "url"
@@ -214,6 +214,12 @@ YAML
   assert_eq '["my-app","extra"]' "$(comp "$out" my-app '[.containers[].service]')" "override's service too"
   assert_eq 'A "quoted" <b>line</b>' "$(printf '%s' "$out" | yq -p json -r '.components[] | select(.name == "my-app") | .summary')" "summary"
   assert_eq 'Quali & Söhne "AG"' "$(printf '%s' "$out" | yq -p json -r .org_title)" "org title"
+  assert_eq 'true false' "$(comp "$out" my-app '(.wanted | tostring) + " " + (.stopped | tostring)' | tr -d '"')" "on"
+  assert_eq false "$(comp "$out" not-there .stopped)" "never deployed here is not stopped"
+  printf 'apps: [{name: my-app, version: dev, stopped: true}]\n' > "$manifest"
+  out="$(status)"
+  assert_eq 'false true dev own' "$(comp "$out" my-app '[.wanted, .stopped, .version, .lock] | join(" ")' | tr -d '"')" "turned off: its entry stays"
+  assert_eq '["my-app","extra"]' "$(comp "$out" my-app '[.containers[].service]')" "what still runs is its own"
   assert_eq '[]' "$(comp "$out" not-there .containers)" "a missing compose file does not stop the report"
 }
 

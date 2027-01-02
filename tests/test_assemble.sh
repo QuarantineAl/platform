@@ -61,6 +61,16 @@ assert_eq "blue" "$(yq -p json '.services.shop.environment.COLOUR' <<< "$cfg")" 
 assert_eq "2" "$(yq '[.include[] | select(.path | tag == "!!seq")] | length' "$generated")" "each override becomes a path list"
 rm -rf "$env_dir/overrides"
 
+# --- stopped_app_is_left_out ----------------------------------------------
+# Also what its override adds: without a profile, that would always run.
+mkdir -p "$env_dir/overrides"
+printf 'services:\n  shop-extra:\n    image: busybox\n' > "$env_dir/overrides/shop.yaml"
+yq -i '(.apps[] | select(.name == "shop") | .stopped) = true' "$env_dir/manifest.yaml"
+assemble >/dev/null || fail "assemble_compose failed with a stopped app"
+assert_eq "0" "$(services "$generated" | tr ' ' '\n' | grep -c '^shop')" "a stopped app is not in the file"
+yq -i 'del(.apps[].stopped)' "$env_dir/manifest.yaml"
+rm -rf "$env_dir/overrides"
+
 # --- disable_drops_component ----------------------------------------------
 printf 'schema: 1\ndisable: [redis]\n' > "$org/quarantine.yaml"
 assemble >/dev/null || fail "assemble_compose failed with disable"

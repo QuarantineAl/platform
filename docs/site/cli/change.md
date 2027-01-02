@@ -7,6 +7,8 @@ sidebar:
 
 Turns an app of the platform's catalog, `signoz` or `vpn` on or off, or changes
 an app's version, by changing one entry in the environment's manifest on `main`.
+One of your own apps stays in the manifest when it is off, with
+[`stopped: true`](app.md#app-stop--app-start).
 `set` changes [settings](../guides/apps/settings.md), in `settings.env`, and
 `secret` a [secret](../guides/apps/settings.md#secrets) of an app.
 `machine-add` makes a [machine user](machine.md), and `email` sets the
@@ -45,7 +47,8 @@ have reached the server.
 - An app outside the platform's catalog, and one that is part of the
   platform: Postgres, Zitadel, Traefik, the runner and the panel itself.
 - Turning on the VPN on a server where `quarantine vpn install` never ran.
-- Your own apps. Their own deploys add them and set their version.
+- A new version for one of your own apps, and turning one on that was never
+  deployed there. Their own deploys do that.
 - Turning off Garage while an app keeps files in it.
 - A setting that the catalog doesn't declare, a value that doesn't fit it, and
   a Postgres cache of more than half its memory limit.

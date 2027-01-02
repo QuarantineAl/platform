@@ -77,13 +77,17 @@ test_change_allow() {
   AT="1; id" allow on uptime-kuma >/dev/null && fail "a time that is none"
   AT="" change allow on uptime-kuma >/dev/null && fail "no time"
   local app
-  for app in traefik postgres zitadel runner panel panel-agent shop nothere '../x' 'a"b' 'A'; do
+  for app in traefik postgres zitadel runner panel panel-agent nothere '../x' 'a"b' 'A'; do
     allow off "$app" >/dev/null && fail "off $app must be refused"
     allow on "$app" >/dev/null && fail "on $app must be refused"
   done
   allow restart n8n >/dev/null && fail "an unknown change"
   for app in '1 2' '$(id)' '-x' 'a/b' "$(printf 'a%.0s' {1..129})"; do allow version n8n --version "$app" >/dev/null && fail "version '$app'"; done
-  assert_contains "$(allow off shop || true)" "your own app" "why an own app is refused"
+  out="$(allow off shop)" || fail "your own app can go off: $out"
+  out="$(allow on shop)" || fail "and on: $out"
+  out="$(allow on shop --version dev)" || fail "with the version it has: $out"
+  allow on shop --version 9.1 >/dev/null && fail "not with another one"
+  assert_contains "$(allow version shop --version 9.1 || true)" "its own deploys set its version" "why its version is refused"
 }
 
 test_change_allow_switches() {
@@ -109,6 +113,9 @@ test_change_garage() {
   g -C "$w/org" pull
   assert_contains "$(allow off garage || true)" "an app keeps files" "garage in use"
   allow version garage --version v9.0.0 >/dev/null || fail "its version may change"
+  push eval 'printf "apps:\n  - name: shop\n    stopped: true\n  - name: garage\n    stopped: true\n" > "$w/laptop/$M"'
+  write on shop >/dev/null && fail "a stopped Garage keeps no files"
+  assert_contains "$(said)" "needs Garage" "says so, before anything is in git"
 }
 
 test_change_write() {
@@ -136,10 +143,31 @@ test_change_write() {
   assert_contains "$(said)" "no image louislam/uptime-kuma:1.0" "says which"
   write version portainer --version 9.1 >/dev/null && fail "portainer is off"
   write on portainer --version 9.1 >/dev/null && fail "portainer has no version of its own"
-  write off shop >/dev/null && fail "an own app"
   write on vpn-ui >/dev/null && fail "the check refuses it: no VPN"
   assert_contains "$(said)" "nothing was changed" "says nothing was changed"
   assert_eq "$before" "$(tip)" "nothing was committed"
+}
+
+# An own app keeps its entry, or its next deploy would turn it on again.
+test_change_write_own() {
+  local before
+  fresh
+  before="$(main $M)"
+  write off shop >/dev/null || fail "off: $(said)"
+  assert_eq "Turn off shop on dev" "$(subject)" "the commit names the change"
+  assert_eq "dev true" "$(main $M | yq '.apps[] | select(.name == "shop") | .version + " " + (.stopped | tostring)')" "off, and its version is kept"
+  write off shop >/dev/null || fail "a repeat: $(said)"
+  : > "$base/images"
+  write on shop --version dev >/dev/null || fail "on: $(said)"
+  assert_eq "$before" "$(main $M)" "on again: the file is as it was"
+  assert_eq "" "$(cat "$base/images")" "its image is its deploys' business"
+  push eval 'printf "apps:\n  - name: n8n\n    stopped: true\n" > "$w/laptop/$M"'
+  g -C "$w/org" pull
+  assert_contains "$(allow on shop || true)" "first deploy" "never deployed here: nothing to turn on"
+  assert_contains "$(allow off shop || true)" "not on" "nor off"
+  write on shop >/dev/null && fail "also not when it is written"
+  write on n8n >/dev/null || fail "a tool that someone stopped by hand: $(said)"
+  assert_eq "null" "$(main $M | yq '.apps[] | select(.name == "n8n") | .stopped')" "goes on again"
 }
 
 ID=0b8f6a52-7f0a-4c1e-9d55-0123456789ab
