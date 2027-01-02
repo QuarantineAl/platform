@@ -21,6 +21,10 @@ Maintainers: [docs/releasing.md](docs/releasing.md).
 - The `panel` and `panel-agent` apps run 0.13.0 unless your manifest names
   another version.
 
+### Fixed
+
+Nothing.
+
 ### Do this by hand
 
 - To turn apps off and on from the panel, take the new release in your
